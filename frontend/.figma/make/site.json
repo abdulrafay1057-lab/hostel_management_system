@@ -1,0 +1,10 @@
+{
+  "description": "A responsive hostel management dashboard for staff to manage student records and track rooms, payments, maintenance, and check-ins in one place.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
