@@ -1,22 +1,25 @@
 
-// Import Express
 const express = require('express');
+const dotenv = require('dotenv');
+const connectDB = require('./config/db');
 
-// Create Express application
+const studentRoutes = require('./routes/studentRoutes');
+
+dotenv.config();
+
 const app = express();
 
-// Define server port
-const PORT = 5000;
-
-// Middleware to parse JSON requests
+// Middleware
 app.use(express.json());
 
-// Basic test route
+// Student API routes
+app.use('/api/students', studentRoutes);
+
+// Test route
 app.get('/', (req, res) => {
     res.send('Hostel Management System API is running!');
 });
 
-// Test API route
 app.get('/api/test', (req, res) => {
     res.json({
         success: true,
@@ -24,7 +27,15 @@ app.get('/api/test', (req, res) => {
     });
 });
 
-// Start the server
-app.listen(PORT, () => {
-    console.log(`HMS Server is running on port ${PORT}`);
-});
+// Start server after database connection
+const startServer = async () => {
+    await connectDB();
+
+    const PORT = process.env.PORT || 5000;
+
+    app.listen(PORT, () => {
+        console.log(`HMS Server is running on port ${PORT}`);
+    });
+};
+
+startServer();
