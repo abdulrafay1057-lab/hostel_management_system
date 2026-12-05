@@ -207,3 +207,60 @@ The reports document proposed test cases and procedures. Test execution results,
 ## Updating the Reports
 
 Before execution, confirm the test cases and expected outcomes against the approved requirements and implementation. Record the build, environment, tools, test data, tester, execution date, results, and evidence. Log defects with severity, owner, and retest status. Update the test summary after execution and record the authorized UAT decision.
+
+## Student Account Registration
+
+An administrator can generate a one-time registration code for an existing, unlinked student with `POST /api/auth/registration-codes/:studentId` using an admin Bearer token. The plaintext code is returned only in that response; store/share it securely. Repeated code generation creates another valid code and does not revoke earlier unexpired codes. Once one is redeemed, the student is linked and outstanding codes for that student can no longer create another account.
+
+Student signup uses `POST /api/auth/register` with JSON fields `registrationCode`, `email`, and `password`. The email must match the existing Student record. The backend supplies the account name, `student` role, and Student link; clients cannot choose `studentId` or a privileged role.
+
+Registration codes expire after 24 hours by default. Set `REGISTRATION_CODE_TTL_HOURS` to an integer from 1 through 720 to configure the period. Codes are generated from cryptographic randomness, stored as SHA-256 hashes, and atomically marked consumed when redeemed.
+
+### MongoDB index and transaction prerequisites
+
+Before starting the API, provision and verify these indexes separately from application startup:
+
+```javascript
+db.users.createIndex({ email: 1 }, { unique: true })
+db.users.createIndex({ studentId: 1 }, { unique: true, sparse: true })
+db.registrationcodes.createIndex({ codeHash: 1 }, { unique: true })
+```
+
+The server disables Mongoose automatic index creation and checks that compatible indexes exist before it listens. It fails startup with the missing/incompatible index names and does not create, replace, or drop indexes. Before creating unique indexes, inspect for duplicate emails, duplicate non-missing `studentId` values (including explicit null values), and duplicate `codeHash` values. Resolve duplicates through an approved data-remediation procedure and inspect existing index definitions before changing them; do not delete or merge account records automatically.
+
+For example, use read-only aggregation checks before index deployment:
+
+```javascript
+db.users.aggregate([
+  { $group: { _id: { $toLower: "$email" }, count: { $sum: 1 }, ids: { $push: "$_id" } } },
+  { $match: { count: { $gt: 1 } } }
+])
+db.users.aggregate([
+  { $match: { studentId: { $exists: true } } },
+  { $group: { _id: "$studentId", count: { $sum: 1 }, ids: { $push: "$_id" } } },
+  { $match: { count: { $gt: 1 } } }
+])
+db.registrationcodes.aggregate([
+  { $group: { _id: "$codeHash", count: { $sum: 1 }, ids: { $push: "$_id" } } },
+  { $match: { count: { $gt: 1 } } }
+])
+```
+
+Student registration uses a MongoDB transaction for code consumption and User creation. The database must be a replica set or sharded deployment with transaction support. Standalone MongoDB deployments are not supported for this flow; the API returns a safe service-unavailable response instead of attempting non-transactional registration.
+
+The repository's automated registration/index tests use mocked collections and sessions and never connect to MongoDB. They verify controller decisions and rollback/error handling, but do not prove MongoDB transaction isolation or actual index enforcement. Run integration tests against a dedicated, disposable replica-set test database before production deployment; never point these tests at the project or production database.
+
+### Database model indexes and seed data
+
+Mongoose automatic index creation is disabled (`autoIndex: false`). The registration indexes above are checked by the server's startup readiness gate. Other schema-declared indexes are not automatically created or startup-gated; deploy them through a reviewed database migration after inspecting current index definitions and duplicate data. Current model indexes include:
+
+- `students`: unique `registrationNumber` and `email` (existing model constraints).
+- `rooms`: unique `number` (existing model constraint).
+- `checkinrecords`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for student history and recent-record queries.
+- `payments`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for linked payment history and recent-record queries.
+- `maintenancetickets`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for linked requests and recent-record queries.
+- `activities`: `{ createdAt: -1 }` for recent activity queries.
+
+Before applying unique indexes to an existing database, inspect duplicates under the model's normalization rules (including case-normalized Student email), and resolve conflicts through an approved, backed-up data migration. Never drop or replace production indexes just to make deployment pass. Non-unique history indexes can be added separately after checking the production query plan and operational impact.
+
+Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine inserts into a collection only when that collection is empty; it does not create, modify, or promote User accounts. Sample payments are linked to matching Student records and skipped if their referenced sample registration number is absent. The command is not run during normal server startup.
