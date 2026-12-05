@@ -39,6 +39,7 @@ const maintenanceController = require('../controllers/maintenanceController');
 const accountController = require('../controllers/accountController');
 const connectDB = require('../config/db');
 const { allocateIdentifier } = require('../utils/identifiers');
+const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
 
 const responseHarness = () => ({
     statusCode: 200,
@@ -1289,14 +1290,207 @@ test('payment creation stores the canonical Student reference and legacy string 
     }
 });
 
+test('payment creation rejects malformed deterministic inputs before lookup, allocation, persistence, or activity', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
+    let lookupCalls = 0;
+    let allocationCalls = 0;
+    let createCalls = 0;
+    let activityCalls = 0;
+    Student.findOne = async () => { lookupCalls += 1; return { _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' }; };
+    IdentifierCounter.findOneAndUpdate = async () => { allocationCalls += 1; return { sequence: allocationCalls }; };
+    Payment.create = async () => { createCalls += 1; return { _id: new mongoose.Types.ObjectId() }; };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const base = { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 10, date: '2024-02-29' };
+        const invalidAmounts = [true, false, '', '   ', '10', '1e3', '0x10', null, [], {}, -1, NaN, Infinity, -Infinity];
+        for (const amount of invalidAmounts) {
+            const res = responseHarness();
+            await paymentController.createPayment({ user: { role: 'staff' }, body: { ...base, amount } }, res);
+            assert.equal(res.statusCode, 400, `Expected amount ${String(amount)} to be rejected.`);
+            assert.equal(res.body.message, 'Amount must be a finite non-negative number.');
+        }
+
+        for (const date of ['2023-02-29', '2024-02-30', 'not-a-date', 20240229, null]) {
+            const res = responseHarness();
+            await paymentController.createPayment({ user: { role: 'staff' }, body: { ...base, date } }, res);
+            assert.equal(res.statusCode, 400, `Expected date ${String(date)} to be rejected.`);
+        }
+
+        for (const status of ['Cancelled', '', null, 1, {}]) {
+            const res = responseHarness();
+            await paymentController.createPayment({ user: { role: 'staff' }, body: { ...base, status } }, res);
+            assert.equal(res.statusCode, 400, `Expected status ${String(status)} to be rejected.`);
+        }
+
+        for (const override of [
+            { student: 42 }, { reg: ['REG-1'] }, { description: {} },
+            { student: '   ' }, { reg: '   ' }, { description: '   ' }
+        ]) {
+            const res = responseHarness();
+            await paymentController.createPayment({ user: { role: 'staff' }, body: { ...base, ...override } }, res);
+            assert.equal(res.statusCode, 400);
+            assert.equal(res.body.message, 'All payment fields are required.');
+        }
+
+        const missingAmount = responseHarness();
+        await paymentController.createPayment({ user: { role: 'staff' }, body: { ...base, amount: undefined } }, missingAmount);
+        assert.equal(missingAmount.statusCode, 400);
+        assert.equal(lookupCalls, 0);
+        assert.equal(allocationCalls, 0);
+        assert.equal(createCalls, 0);
+        assert.equal(activityCalls, 0);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('payment creation accepts zero, integer, and decimal numbers with valid calendar dates and default status', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
+    const student = { _id: new mongoose.Types.ObjectId(), name: 'Canonical Student', registrationNumber: 'REG-1' };
+    const stored = [];
+    let sequence = 0;
+    Student.findOne = async (filter) => { assert.deepEqual(filter, { registrationNumber: 'REG-1' }); return student; };
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: ++sequence });
+    Payment.create = async (document) => { stored.push(document); return { ...document, _id: new mongoose.Types.ObjectId() }; };
+    Activity.create = async () => {};
+    try {
+        for (const amount of [0, 7, 12.75]) {
+            const res = responseHarness();
+            await paymentController.createPayment({
+                user: { role: 'staff' },
+                body: { student: 'Student', reg: ' REG-1 ', description: ' Rent ', amount, date: '2024-02-29' }
+            }, res);
+            assert.equal(res.statusCode, 201);
+            assert.equal(res.body.data.amount, amount);
+            assert.equal(res.body.data.status, 'Upcoming');
+            assert.equal(res.body.data.date, '2024-02-29');
+        }
+        assert.deepEqual(stored.map((payment) => payment.amount), [0, 7, 12.75]);
+        assert.equal(sequence, 3);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('payment creation maps unexpected lookup and persistence failures to sanitized 500 responses', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
+    const secret = 'private database diagnostic';
+    const payload = { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 10, date: '2024-02-29' };
+    let allocationCalls = 0;
+    let activityCalls = 0;
+    try {
+        Student.findOne = async () => { throw new Error(secret); };
+        IdentifierCounter.findOneAndUpdate = async () => { allocationCalls += 1; return { sequence: allocationCalls }; };
+        Payment.create = async () => { throw new Error('must not persist after lookup failure'); };
+        Activity.create = async () => { activityCalls += 1; };
+        const lookupFailure = responseHarness();
+        await paymentController.createPayment({ user: { role: 'staff' }, body: payload }, lookupFailure);
+        assert.equal(lookupFailure.statusCode, 500);
+        assert.equal(JSON.stringify(lookupFailure.body).includes(secret), false);
+        assert.equal(allocationCalls, 0);
+
+        Student.findOne = async () => ({ _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' });
+        for (const makeError of [
+            () => new Error(secret),
+            () => { const error = new Error(secret); error.code = 11000; return error; }
+        ]) {
+            const persistenceError = makeError();
+            Payment.create = async () => { throw persistenceError; };
+            const persistenceFailure = responseHarness();
+            await paymentController.createPayment({ user: { role: 'staff' }, body: payload }, persistenceFailure);
+            assert.equal(persistenceFailure.statusCode, 500);
+            assert.equal(JSON.stringify(persistenceFailure.body).includes(secret), false);
+            assert.equal(JSON.stringify(persistenceFailure.body).includes('11000'), false);
+        }
+        assert.equal(activityCalls, 0);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('payment status update rejects malformed ObjectIds before querying and keeps valid missing IDs at 404', async () => {
+    const originals = { find: Payment.findByIdAndUpdate, activity: Activity.create };
+    let queries = 0;
+    let updateCall;
+    let activityCalls = 0;
+    const updatedPayment = { _id: new mongoose.Types.ObjectId(), transactionId: 'TX-original' };
+    Payment.findByIdAndUpdate = async (...args) => {
+        queries += 1;
+        updateCall = args;
+        return queries === 1 ? null : updatedPayment;
+    };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const malformed = responseHarness();
+        await paymentController.updatePaymentStatus({ user: { role: 'staff' }, params: { id: 'not-an-object-id' }, body: { status: 'Paid' } }, malformed);
+        assert.equal(malformed.statusCode, 400);
+        assert.equal(queries, 0);
+
+        const nonexistent = responseHarness();
+        await paymentController.updatePaymentStatus({ user: { role: 'staff' }, params: { id: new mongoose.Types.ObjectId().toString() }, body: { status: 'Paid' } }, nonexistent);
+        assert.equal(nonexistent.statusCode, 404);
+        assert.equal(queries, 1);
+
+        const valid = responseHarness();
+        const id = new mongoose.Types.ObjectId().toString();
+        await paymentController.updatePaymentStatus({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            params: { id },
+            body: { status: 'Paid', transactionId: 'TX-forged', amount: 1, studentId: new mongoose.Types.ObjectId() }
+        }, valid);
+        assert.equal(valid.statusCode, 200);
+        assert.equal(queries, 2);
+        assert.equal(updateCall[0], id);
+        assert.deepEqual(updateCall[1], { status: 'Paid' });
+        assert.deepEqual(updateCall[2], { new: true, runValidators: true });
+        assert.equal(activityCalls, 1);
+    } finally {
+        Payment.findByIdAndUpdate = originals.find;
+        Activity.create = originals.activity;
+    }
+});
+
+test('payment creation keeps Activity logging best-effort after persistence', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
+    Student.findOne = async () => ({ _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' });
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: 1 });
+    Payment.create = async (document) => ({ ...document, _id: new mongoose.Types.ObjectId() });
+    Activity.create = async () => { throw new Error('activity unavailable'); };
+    try {
+        const res = responseHarness();
+        await paymentController.createPayment({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 0, date: '2024-02-29' }
+        }, res);
+        assert.equal(res.statusCode, 201);
+        assert.ok(res.body.data.transactionId);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
 test('payment creation rejects a client-supplied transaction ID without creating a record', async () => {
-    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create };
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
     let studentLookupCalls = 0;
     let counterCalls = 0;
     let paymentCreateCalls = 0;
+    let activityCalls = 0;
     Student.findOne = async () => { studentLookupCalls += 1; return { _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' }; };
     IdentifierCounter.findOneAndUpdate = async () => { counterCalls += 1; return { sequence: 1 }; };
     Payment.create = async () => { paymentCreateCalls += 1; };
+    Activity.create = async () => { activityCalls += 1; };
     try {
         const res = responseHarness();
         await paymentController.createPayment({
@@ -1308,10 +1502,12 @@ test('payment creation rejects a client-supplied transaction ID without creating
         assert.equal(studentLookupCalls, 0);
         assert.equal(counterCalls, 0);
         assert.equal(paymentCreateCalls, 0);
+        assert.equal(activityCalls, 0);
     } finally {
         Student.findOne = originals.findOne;
         IdentifierCounter.findOneAndUpdate = originals.counter;
         Payment.create = originals.create;
+        Activity.create = originals.activity;
     }
 });
 
@@ -1455,6 +1651,376 @@ test('admin and staff may still choose maintenance priority on creation', async 
     }
 });
 
+test('maintenance creation rejects deterministic invalid fields before lookup, allocation, persistence, or activity', async () => {
+    const originals = {
+        exists: Student.exists,
+        counter: IdentifierCounter.findOneAndUpdate,
+        create: MaintenanceTicket.create,
+        activity: Activity.create
+    };
+    let lookupCalls = 0;
+    let allocationCalls = 0;
+    let createCalls = 0;
+    let activityCalls = 0;
+    Student.exists = async () => { lookupCalls += 1; return true; };
+    IdentifierCounter.findOneAndUpdate = async () => { allocationCalls += 1; return { sequence: allocationCalls }; };
+    MaintenanceTicket.create = async () => { createCalls += 1; return {}; };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const base = { room: '101', issue: 'Light broken' };
+        const invalidPayloads = [
+            ...[123, true, [], {}, null, '   '].map((room) => ({ ...base, room })),
+            ...[123, false, [], {}, null, ' \t '].map((issue) => ({ ...base, issue })),
+            ...[123, false, [], {}, null].map((notes) => ({ ...base, notes })),
+            ...['', null, false, 0, [], {}, '2024-02-30', '2023-02-29'].map((date) => ({ ...base, date })),
+            ...['Urgent', '', null, true, [], {}].map((priority) => ({ ...base, priority }))
+        ];
+
+        for (const body of invalidPayloads) {
+            const res = responseHarness();
+            await maintenanceController.createTicket({ user: { role: 'staff' }, body }, res);
+            assert.equal(res.statusCode, 400, `Expected invalid payload to be rejected: ${JSON.stringify(body)}`);
+        }
+
+        for (const body of [{ issue: 'Missing room' }, { room: '101' }, null, []]) {
+            const res = responseHarness();
+            await maintenanceController.createTicket({ user: { role: 'staff' }, body }, res);
+            assert.equal(res.statusCode, 400);
+        }
+
+        assert.equal(lookupCalls, 0);
+        assert.equal(allocationCalls, 0);
+        assert.equal(createCalls, 0);
+        assert.equal(activityCalls, 0);
+    } finally {
+        Student.exists = originals.exists;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('maintenance creation preserves default values, trimming, leap dates, ignored IDs, and allowed priority', async () => {
+    const originals = {
+        counter: IdentifierCounter.findOneAndUpdate,
+        create: MaintenanceTicket.create,
+        activity: Activity.create
+    };
+    const inserted = [];
+    let sequence = 0;
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: ++sequence });
+    MaintenanceTicket.create = async (document) => {
+        inserted.push(document);
+        return { ...document, _id: new mongoose.Types.ObjectId() };
+    };
+    Activity.create = async () => {};
+    try {
+        const admin = responseHarness();
+        const forgedStudentId = new mongoose.Types.ObjectId();
+        await maintenanceController.createTicket({
+            user: { role: 'admin', _id: new mongoose.Types.ObjectId() },
+            body: {
+                room: ' Laundry ', issue: ' Broken light ', priority: 'High', status: 'Resolved',
+                date: '2024-02-29', notes: ' note ', ticketId: 'MR-client', studentId: forgedStudentId
+            }
+        }, admin);
+        assert.equal(admin.statusCode, 201);
+        assert.equal(inserted[0].room, 'Laundry');
+        assert.equal(inserted[0].issue, 'Broken light');
+        assert.equal(inserted[0].priority, 'High');
+        assert.equal(inserted[0].status, 'Open');
+        assert.equal(inserted[0].date, '2024-02-29');
+        assert.equal(inserted[0].notes, 'note');
+        assert.equal(inserted[0].ticketId, 'MR-32');
+        assert.equal(inserted[0].studentId, undefined);
+
+        const expectedToday = new Date().toISOString().slice(0, 10);
+        const staff = responseHarness();
+        await maintenanceController.createTicket({
+            user: { role: 'staff', _id: new mongoose.Types.ObjectId() },
+            body: { room: 'Kitchen', issue: 'Fan noise', notes: '' }
+        }, staff);
+        assert.equal(staff.statusCode, 201);
+        assert.equal(inserted[1].priority, 'Medium');
+        assert.equal(inserted[1].status, 'Open');
+        assert.equal(inserted[1].date, expectedToday);
+        assert.equal(inserted[1].notes, '');
+        assert.equal(sequence, 2);
+    } finally {
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('maintenance creation distinguishes missing Student links from lookup failures and internal persistence errors', async () => {
+    const originals = {
+        exists: Student.exists,
+        counter: IdentifierCounter.findOneAndUpdate,
+        create: MaintenanceTicket.create,
+        activity: Activity.create
+    };
+    const studentId = new mongoose.Types.ObjectId();
+    const secret = 'private database diagnostic';
+    const body = { room: '101', issue: 'Light broken' };
+    let allocationCalls = 0;
+    let createCalls = 0;
+    let activityCalls = 0;
+    Student.exists = async () => false;
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: ++allocationCalls });
+    MaintenanceTicket.create = async () => { createCalls += 1; return {}; };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const missingLink = responseHarness();
+        await maintenanceController.createTicket({ user: { role: 'student' }, body }, missingLink);
+        assert.equal(missingLink.statusCode, 403);
+        const missingStudent = responseHarness();
+        await maintenanceController.createTicket({ user: { role: 'student', studentId }, body }, missingStudent);
+        assert.equal(missingStudent.statusCode, 403);
+        assert.equal(allocationCalls, 0);
+
+        Student.exists = async () => { throw new Error(secret); };
+        const lookupFailure = responseHarness();
+        await maintenanceController.createTicket({ user: { role: 'student', studentId }, body }, lookupFailure);
+        assert.equal(lookupFailure.statusCode, 500);
+        assert.equal(JSON.stringify(lookupFailure.body).includes(secret), false);
+        assert.equal(allocationCalls, 0);
+
+        Student.exists = async () => true;
+        const persistenceErrors = [
+            Object.assign(new Error(secret), { code: 11000 }),
+            Object.assign(new Error(secret), { name: 'ValidationError' }),
+            new Error(secret)
+        ];
+        for (const error of persistenceErrors) {
+            MaintenanceTicket.create = async () => { throw error; };
+            const failure = responseHarness();
+            await maintenanceController.createTicket({ user: { role: 'student', studentId }, body }, failure);
+            assert.equal(failure.statusCode, 500);
+            assert.equal(JSON.stringify(failure.body).includes(secret), false);
+            assert.equal(JSON.stringify(failure.body).includes('11000'), false);
+        }
+        assert.equal(allocationCalls, persistenceErrors.length);
+        assert.equal(createCalls, 0);
+        assert.equal(activityCalls, 0);
+
+        IdentifierCounter.findOneAndUpdate = async () => null;
+        const unavailableCounter = responseHarness();
+        await maintenanceController.createTicket({ user: { role: 'staff' }, body }, unavailableCounter);
+        assert.equal(unavailableCounter.statusCode, 503);
+        assert.equal(createCalls, 0);
+        assert.equal(activityCalls, 0);
+    } finally {
+        Student.exists = originals.exists;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('maintenance updates validate IDs and fields before query and preserve the mutable-field whitelist', async () => {
+    const originals = { update: MaintenanceTicket.findByIdAndUpdate, activity: Activity.create };
+    const validId = new mongoose.Types.ObjectId().toString();
+    const protectedStudentId = new mongoose.Types.ObjectId();
+    const ticket = {
+        _id: validId,
+        ticketId: 'MR-original',
+        studentId: protectedStudentId,
+        date: '2024-02-29',
+        room: '101',
+        issue: 'Light broken',
+        priority: 'Medium',
+        status: 'Open',
+        notes: 'Original note'
+    };
+    const queries = [];
+    let result = null;
+    let activityCalls = 0;
+    MaintenanceTicket.findByIdAndUpdate = async (...args) => { queries.push(args); return result; };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const malformedId = responseHarness();
+        await maintenanceController.updateTicket({ user: { role: 'admin' }, params: { id: 'bad-id' }, body: { room: '102' } }, malformedId);
+        assert.equal(malformedId.statusCode, 400);
+
+        const invalidBodies = [
+            { room: 102 }, { room: '   ' }, { issue: [] }, { issue: null },
+            { priority: 'Urgent' }, { priority: 1 }, { status: 'Unknown' },
+            { status: null }, { notes: 42 }, { notes: {} }, null, []
+        ];
+        for (const body of invalidBodies) {
+            const res = responseHarness();
+            await maintenanceController.updateTicket({ user: { role: 'staff' }, params: { id: validId }, body }, res);
+            assert.equal(res.statusCode, 400, `Expected invalid update body to be rejected: ${JSON.stringify(body)}`);
+        }
+        assert.equal(queries.length, 0);
+
+        const missing = responseHarness();
+        await maintenanceController.updateTicket({ user: { role: 'admin' }, params: { id: validId }, body: { status: 'Open' } }, missing);
+        assert.equal(missing.statusCode, 404);
+        assert.equal(queries.length, 1);
+
+        result = ticket;
+        const partial = responseHarness();
+        await maintenanceController.updateTicket({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'admin' },
+            params: { id: validId },
+            body: {
+                room: ' 102 ', ticketId: 'MR-forged', studentId: new mongoose.Types.ObjectId(),
+                date: 'not-a-date', password: 'ignored'
+            }
+        }, partial);
+        assert.equal(partial.statusCode, 200);
+        assert.deepEqual(queries[1][1], { room: '102' });
+        assert.deepEqual(queries[1][2], { new: true, runValidators: true });
+        assert.equal(ticket.ticketId, 'MR-original');
+        assert.equal(ticket.studentId, protectedStudentId);
+        assert.equal(ticket.date, '2024-02-29');
+        assert.equal(activityCalls, 1);
+
+        result = null;
+        MaintenanceTicket.findByIdAndUpdate = async () => { throw new Error('private update diagnostic'); };
+        const persistenceFailure = responseHarness();
+        await maintenanceController.updateTicket({ user: { role: 'staff' }, params: { id: validId }, body: { notes: 'updated' } }, persistenceFailure);
+        assert.equal(persistenceFailure.statusCode, 500);
+        assert.equal(JSON.stringify(persistenceFailure.body).includes('private update diagnostic'), false);
+    } finally {
+        MaintenanceTicket.findByIdAndUpdate = originals.update;
+        Activity.create = originals.activity;
+    }
+});
+
+test('Student maintenance cancellation rejects malformed IDs before transactions and preserves transaction error handling', async () => {
+    const originals = {
+        startSession: mongoose.startSession,
+        update: MaintenanceTicket.findOneAndUpdate,
+        activity: Activity.create
+    };
+    const studentId = new mongoose.Types.ObjectId();
+    const validTicketId = new mongoose.Types.ObjectId().toString();
+    let sessionStarts = 0;
+    let query;
+    let sessionsEnded = 0;
+    let activityCalls = 0;
+    mongoose.startSession = async () => {
+        sessionStarts += 1;
+        return { sessionId: sessionStarts, withTransaction: async (callback) => callback(), endSession: async () => { sessionsEnded += 1; } };
+    };
+    MaintenanceTicket.findOneAndUpdate = async (filter, update, options) => {
+        query = { filter, update, options };
+        return null;
+    };
+    Activity.create = async () => { activityCalls += 1; };
+    try {
+        const malformed = responseHarness();
+        await maintenanceController.cancelOwnTicket({ user: { role: 'student', studentId }, params: { id: 'bad-id' } }, malformed);
+        assert.equal(malformed.statusCode, 400);
+        assert.equal(sessionStarts, 0);
+        assert.equal(query, undefined);
+
+        const notFound = responseHarness();
+        await maintenanceController.cancelOwnTicket({ user: { role: 'student', studentId }, params: { id: validTicketId } }, notFound);
+        assert.equal(notFound.statusCode, 404);
+        assert.equal(String(query.filter._id), validTicketId);
+        assert.equal(String(query.filter.studentId), String(studentId));
+        assert.equal(query.filter.status, 'Open');
+        assert.deepEqual(query.update, { $set: { status: 'Cancelled' } });
+        assert.equal(query.options.session.sessionId, 1);
+        assert.equal(sessionsEnded, 1);
+        assert.equal(activityCalls, 0);
+
+        const unavailable = responseHarness();
+        mongoose.startSession = async () => { throw Object.assign(new Error('transactions unsupported'), { code: 20 }); };
+        await maintenanceController.cancelOwnTicket({ user: { role: 'student', studentId }, params: { id: validTicketId } }, unavailable);
+        assert.equal(unavailable.statusCode, 503);
+        assert.equal(JSON.stringify(unavailable.body).includes('transactions unsupported'), false);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        MaintenanceTicket.findOneAndUpdate = originals.update;
+        Activity.create = originals.activity;
+    }
+});
+
+test('required cancellation Activity failures propagate as sanitized transaction failures (mocked rollback only)', async () => {
+    const originals = { startSession: mongoose.startSession, update: MaintenanceTicket.findOneAndUpdate, activity: Activity.create };
+    const ticket = { _id: new mongoose.Types.ObjectId(), status: 'Open' };
+    let aborted = false;
+    let ended = false;
+    const session = {
+        async withTransaction(callback) {
+            const previousStatus = ticket.status;
+            try {
+                return await callback(session);
+            } catch (error) {
+                ticket.status = previousStatus;
+                aborted = true;
+                throw error;
+            }
+        },
+        async endSession() { ended = true; }
+    };
+    mongoose.startSession = async () => session;
+    MaintenanceTicket.findOneAndUpdate = async (filter, update, options) => {
+        assert.equal(options.session, session);
+        ticket.status = update.$set.status;
+        return ticket;
+    };
+    Activity.create = async (_documents, options) => {
+        assert.equal(options.session, session);
+        throw new Error('private activity diagnostic');
+    };
+    try {
+        const res = responseHarness();
+        await maintenanceController.cancelOwnTicket({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'student', studentId: new mongoose.Types.ObjectId() },
+            params: { id: ticket._id.toString() }
+        }, res);
+        assert.equal(res.statusCode, 500);
+        assert.equal(JSON.stringify(res.body).includes('private activity diagnostic'), false);
+        assert.equal(ticket.status, 'Open');
+        assert.equal(aborted, true);
+        assert.equal(ended, true);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        MaintenanceTicket.findOneAndUpdate = originals.update;
+        Activity.create = originals.activity;
+    }
+});
+
+test('ordinary maintenance creation and administrative updates keep Activity logging best-effort', async () => {
+    const originals = {
+        counter: IdentifierCounter.findOneAndUpdate,
+        create: MaintenanceTicket.create,
+        update: MaintenanceTicket.findByIdAndUpdate,
+        activity: Activity.create
+    };
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: 1 });
+    MaintenanceTicket.create = async (document) => ({ ...document, _id: new mongoose.Types.ObjectId() });
+    MaintenanceTicket.findByIdAndUpdate = async () => ({ _id: new mongoose.Types.ObjectId(), status: 'Open' });
+    Activity.create = async () => { throw new Error('activity store unavailable'); };
+    try {
+        const created = responseHarness();
+        await maintenanceController.createTicket({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: { room: '101', issue: 'Light broken' }
+        }, created);
+        assert.equal(created.statusCode, 201);
+
+        const updated = responseHarness();
+        await maintenanceController.updateTicket({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'admin' },
+            params: { id: new mongoose.Types.ObjectId().toString() },
+            body: { notes: 'Updated note' }
+        }, updated);
+        assert.equal(updated.statusCode, 200);
+    } finally {
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        MaintenanceTicket.findByIdAndUpdate = originals.update;
+        Activity.create = originals.activity;
+    }
+});
+
 test('atomic identifier allocator returns unique formatted values and propagates the supplied session', async () => {
     const original = IdentifierCounter.findOneAndUpdate;
     const sequences = { payment: 0, maintenance: 0 };
@@ -1510,9 +2076,12 @@ test('new Room creation initializes occupancy fields and rejects client occupanc
     const originals = { startSession: mongoose.startSession, save: Room.prototype.save, activity: Activity.create };
     const session = makeTransactionSession();
     const createdRooms = [];
+    let saveFailure;
     mongoose.startSession = async () => session;
     Room.prototype.save = async function save(options) {
         assert.equal(options.session, session);
+        if (saveFailure) throw saveFailure;
+        await this.validate();
         createdRooms.push(this.toObject());
         return this;
     };
@@ -1533,9 +2102,79 @@ test('new Room creation initializes occupancy fields and rejects client occupanc
             assert.equal(rejected.statusCode, 400);
             assert.equal(createdRooms.length, 1);
         }
+
+        for (const [index, invalidBody] of [
+            { number: '903', type: 'Double', floor: 9, capacity: 0 },
+            { number: '904', floor: 9, capacity: 2 }
+        ].entries()) {
+            const invalid = responseHarness();
+            await createRoom({ user: { role: 'staff' }, body: invalidBody }, invalid);
+            assert.equal(invalid.statusCode, 400, `invalid Room case ${index}`);
+            assert.equal(invalid.body.message, 'Room details are invalid.');
+            assert.equal(createdRooms.length, 1);
+        }
+
+        saveFailure = Object.assign(new Error('duplicate room'), { code: 11000 });
+        const duplicate = responseHarness();
+        await createRoom({ user: { role: 'staff' }, body: { number: '905', type: 'Double', floor: 9, capacity: 2 } }, duplicate);
+        assert.equal(duplicate.statusCode, 400);
+
+        saveFailure = new Error('private database detail');
+        const unexpected = responseHarness();
+        await createRoom({ user: { role: 'staff' }, body: { number: '906', type: 'Double', floor: 9, capacity: 2 } }, unexpected);
+        assert.equal(unexpected.statusCode, 500);
+        assert.equal(unexpected.body.message, 'Unable to process the room request.');
+        assert.doesNotMatch(JSON.stringify(unexpected.body), /private database detail/);
     } finally {
         mongoose.startSession = originals.startSession;
         Room.prototype.save = originals.save;
+        Activity.create = originals.activity;
+    }
+});
+
+test('Admin and Staff Student creation rejects malformed emails and stores normalized valid emails', async () => {
+    const originals = { save: Student.prototype.save, activity: Activity.create };
+    const savedStudents = [];
+    Student.prototype.save = async function save() {
+        savedStudents.push(this.toObject());
+        return this;
+    };
+    Activity.create = async () => [];
+    try {
+        const createStudent = require('../controllers/studentController').createStudent;
+        const valid = responseHarness();
+        await createStudent({
+            user: { role: 'staff' },
+            body: {
+                name: 'Email Validation Student',
+                registrationNumber: 'EMAIL-VALID-1',
+                email: '  Mixed.Case@Example.Test  ',
+                phone: '03000000000',
+                department: 'Testing'
+            }
+        }, valid);
+        assert.equal(valid.statusCode, 201);
+        assert.equal(savedStudents.length, 1);
+        assert.equal(savedStudents[0].email, 'mixed.case@example.test');
+
+        for (const [index, email] of ['not-an-email', 'has space@example.test', 'name@invalid', '', null].entries()) {
+            const invalid = responseHarness();
+            await createStudent({
+                user: { role: 'admin' },
+                body: {
+                    name: 'Invalid Email Student',
+                    registrationNumber: `EMAIL-INVALID-${index}`,
+                    email,
+                    phone: '03000000000',
+                    department: 'Testing'
+                }
+            }, invalid);
+            assert.equal(invalid.statusCode, 400);
+            assert.equal(invalid.body.message, 'A valid email address is required.');
+        }
+        assert.equal(savedStudents.length, 1);
+    } finally {
+        Student.prototype.save = originals.save;
         Activity.create = originals.activity;
     }
 });
@@ -2009,6 +2648,226 @@ test('room bed claim uses a conditional capacity update under the supplied sessi
     }
 });
 
+test('all five Room aggregation helpers pass the Mongoose 9 updatePipeline option and session', async () => {
+    const {
+        blockRoomBed,
+        claimRoomBed,
+        releaseStudentFromCurrentRoom,
+        releaseUnavailableBed,
+        updateStudentNameInCurrentRoom
+    } = require('../utils/roomHelpers');
+    const originalFindOneAndUpdate = Room.findOneAndUpdate;
+    const originalActivityCreate = Activity.create;
+    const session = { id: 'room-pipeline-session' };
+    const calls = [];
+    const activities = [];
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        calls.push({ filter, pipeline, options });
+        return { _id: 'room-record-id', number: '101' };
+    };
+    Activity.create = async (documents, options) => { activities.push({ documents, options }); return []; };
+    try {
+        await releaseStudentFromCurrentRoom({ roomNumber: '101', name: '$Student' }, { session });
+        await updateStudentNameInCurrentRoom({ roomNumber: '101', name: '$Renamed Student' }, '$Student', { session });
+        await claimRoomBed('101', { name: '$Student' }, { session, actor: { _id: 'actor-id', role: 'staff' } });
+        await blockRoomBed('101', { session });
+        await releaseUnavailableBed('101', { session });
+
+        assert.equal(calls.length, 5);
+        for (const { pipeline, options } of calls) {
+            assert.ok(Array.isArray(pipeline));
+            assert.equal(options.updatePipeline, true);
+            assert.equal(options.session, session);
+            assert.equal(options.new, true);
+        }
+        assert.deepEqual(calls[0].filter, { number: '101', occupied: { $gt: 0 }, occupants: '$Student' });
+        assert.deepEqual(calls[1].filter, { number: '101', occupied: { $gt: 0 }, occupants: '$Student' });
+        const releaseOccupants = calls[0].pipeline[0].$set.occupants.$let;
+        assert.deepEqual(releaseOccupants.vars.index.$indexOfArray[1], { $literal: '$Student' });
+        const releasePrefix = releaseOccupants.in.$cond[1].$concatArrays[0].$cond;
+        assert.deepEqual(releasePrefix[1], { $slice: ['$$names', 0, '$$index'] });
+        assert.deepEqual(releasePrefix[2], []);
+        assert.equal(releasePrefix[0].$gt[1], 0);
+        assert.deepEqual(calls[0].pipeline[0].$set.occupied, { $max: [0, { $subtract: ['$occupied', 1] }] });
+        assert.equal(Object.hasOwn(calls[0].pipeline[0].$set, 'unavailable'), false);
+        const renameOccupants = calls[1].pipeline[0].$set.occupants.$let;
+        assert.deepEqual(renameOccupants.vars.index.$indexOfArray[1], { $literal: '$Student' });
+        const renamePrefix = renameOccupants.in.$cond[1].$concatArrays[0].$cond;
+        assert.deepEqual(renamePrefix[1], { $slice: ['$$names', 0, '$$index'] });
+        assert.deepEqual(renamePrefix[2], []);
+        assert.equal(renamePrefix[0].$gt[1], 0);
+        assert.deepEqual(renameOccupants.in.$cond[1].$concatArrays[1], [{ $literal: '$Renamed Student' }]);
+        assert.deepEqual(calls[2].pipeline[0].$set.occupants.$concatArrays[1], [{ $literal: '$Student' }]);
+        assert.equal(calls[2].filter.number, '101');
+        assert.ok(calls[2].filter.$expr.$lt);
+        assert.equal(calls[3].filter.number, '101');
+        assert.ok(calls[3].filter.$expr.$lt);
+        assert.deepEqual(calls[4].filter, { number: '101', unavailable: { $gt: 0 } });
+        assert.equal(activities.length, 2);
+        assert.ok(activities.every(({ options }) => options.session === session));
+        assert.equal(activities[0].documents[0].action, 'room.student_release');
+        assert.equal(activities[1].documents[0].action, 'room.student_assign');
+    } finally {
+        Room.findOneAndUpdate = originalFindOneAndUpdate;
+        Activity.create = originalActivityCreate;
+    }
+});
+
+const evaluateRoomAggregationExpression = (expression, context, sliceCounts = []) => {
+    if (Array.isArray(expression)) return expression.map((entry) => evaluateRoomAggregationExpression(entry, context, sliceCounts));
+    if (typeof expression === 'string') {
+        if (expression.startsWith('$$')) return context.variables[expression.slice(2)];
+        if (expression.startsWith('$')) return context.document[expression.slice(1)];
+        return expression;
+    }
+    if (!expression || typeof expression !== 'object') return expression;
+    if (Object.hasOwn(expression, '$literal')) return expression.$literal;
+    if (Object.hasOwn(expression, '$let')) {
+        const variables = { ...context.variables };
+        for (const [name, value] of Object.entries(expression.$let.vars)) {
+            variables[name] = evaluateRoomAggregationExpression(value, context, sliceCounts);
+        }
+        return evaluateRoomAggregationExpression(expression.$let.in, { ...context, variables }, sliceCounts);
+    }
+    if (Object.hasOwn(expression, '$ifNull')) {
+        const [candidate, fallback] = expression.$ifNull.map((value) => evaluateRoomAggregationExpression(value, context, sliceCounts));
+        return candidate === null || candidate === undefined ? fallback : candidate;
+    }
+    if (Object.hasOwn(expression, '$indexOfArray')) {
+        const [array, value] = expression.$indexOfArray.map((item) => evaluateRoomAggregationExpression(item, context, sliceCounts));
+        return array.indexOf(value);
+    }
+    if (Object.hasOwn(expression, '$gte')) {
+        const [left, right] = expression.$gte.map((item) => evaluateRoomAggregationExpression(item, context, sliceCounts));
+        return left >= right;
+    }
+    if (Object.hasOwn(expression, '$gt')) {
+        const [left, right] = expression.$gt.map((item) => evaluateRoomAggregationExpression(item, context, sliceCounts));
+        return left > right;
+    }
+    if (Object.hasOwn(expression, '$cond')) {
+        const [condition, whenTrue, whenFalse] = expression.$cond;
+        return evaluateRoomAggregationExpression(condition, context, sliceCounts)
+            ? evaluateRoomAggregationExpression(whenTrue, context, sliceCounts)
+            : evaluateRoomAggregationExpression(whenFalse, context, sliceCounts);
+    }
+    if (Object.hasOwn(expression, '$slice')) {
+        const [array, position, count] = expression.$slice.map((item) => evaluateRoomAggregationExpression(item, context, sliceCounts));
+        assert.ok(count > 0, `Three-argument $slice count must be positive; received ${count}.`);
+        sliceCounts.push({ position, count });
+        return array.slice(position, position + count);
+    }
+    if (Object.hasOwn(expression, '$size')) {
+        return evaluateRoomAggregationExpression(expression.$size, context, sliceCounts).length;
+    }
+    if (Object.hasOwn(expression, '$add')) {
+        return expression.$add.map((item) => evaluateRoomAggregationExpression(item, context, sliceCounts)).reduce((sum, value) => sum + value, 0);
+    }
+    if (Object.hasOwn(expression, '$concatArrays')) {
+        return expression.$concatArrays.flatMap((item) => evaluateRoomAggregationExpression(item, context, sliceCounts));
+    }
+    throw new Error(`Unsupported expression in offline room-pipeline evaluator: ${Object.keys(expression)[0]}`);
+};
+
+test('room release pipeline handles first, last, middle, only, and duplicate occupants (mocked expression evaluation)', async () => {
+    const { releaseStudentFromCurrentRoom, updateStudentNameInCurrentRoom } = require('../utils/roomHelpers');
+    const originalFindOneAndUpdate = Room.findOneAndUpdate;
+    const originalActivityCreate = Activity.create;
+    const calls = [];
+    const activities = [];
+    const session = { id: 'slice-boundary-session' };
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        calls.push({ filter, pipeline, options });
+        return { _id: 'room-record-id', number: filter.number };
+    };
+    Activity.create = async (documents, options) => { activities.push({ documents, options }); return []; };
+    try {
+        await releaseStudentFromCurrentRoom({ roomNumber: '101', name: '$Target' }, { session });
+        const pipeline = calls[0].pipeline;
+        const occupantsExpression = pipeline[0].$set.occupants;
+        const removeOne = (occupants) => {
+            const sliceCounts = [];
+            const result = evaluateRoomAggregationExpression(occupantsExpression, {
+                document: { occupants },
+                variables: {}
+            }, sliceCounts);
+            return { result, sliceCounts };
+        };
+        const cases = [
+            { label: 'only occupant', occupants: ['$Target'], expected: [], slices: [{ position: 1, count: 1 }] },
+            { label: 'first occupant', occupants: ['$Target', 'Second', 'Third'], expected: ['Second', 'Third'], slices: [{ position: 1, count: 3 }] },
+            { label: 'last occupant', occupants: ['First', 'Second', '$Target'], expected: ['First', 'Second'], slices: [{ position: 0, count: 2 }, { position: 3, count: 3 }] },
+            { label: 'middle occupant', occupants: ['First', '$Target', 'Last'], expected: ['First', 'Last'], slices: [{ position: 0, count: 1 }, { position: 2, count: 3 }] },
+            { label: 'one duplicated name', occupants: ['First', '$Target', '$Target', 'Last'], expected: ['First', '$Target', 'Last'], slices: [{ position: 0, count: 1 }, { position: 2, count: 4 }] }
+        ];
+
+        for (const { label, occupants, expected, slices: expectedSlices } of cases) {
+            const { result, sliceCounts } = removeOne(occupants);
+            assert.deepEqual(result, expected, `${label} removal must preserve order and remove one matching occurrence.`);
+            assert.deepEqual(sliceCounts, expectedSlices, `${label} must use the expected prefix/suffix slice positions and counts.`);
+            assert.ok(sliceCounts.every(({ count }) => count > 0), `${label} removal must never evaluate a nonpositive $slice count.`);
+        }
+
+        await updateStudentNameInCurrentRoom({ roomNumber: '101', name: '$Renamed' }, '$Target', { session });
+        const renamePipeline = calls[1].pipeline;
+        const renameOccupantsExpression = renamePipeline[0].$set.occupants;
+        assert.deepEqual(renameOccupantsExpression.$let.vars.index.$indexOfArray[1], { $literal: '$Target' });
+        const renameSlices = [];
+        const renamedOnly = evaluateRoomAggregationExpression(renameOccupantsExpression, {
+            document: { occupants: ['$Target'] }, variables: {}
+        }, renameSlices);
+        assert.deepEqual(renamedOnly, ['$Renamed']);
+        assert.deepEqual(renameSlices, [{ position: 1, count: 1 }]);
+        const renameCases = [
+            { label: 'only', occupants: ['$Target'], expected: ['$Renamed'], slices: [{ position: 1, count: 1 }] },
+            { label: 'first', occupants: ['$Target', 'Second', 'Third'], expected: ['$Renamed', 'Second', 'Third'], slices: [{ position: 1, count: 3 }] },
+            { label: 'last', occupants: ['First', 'Second', '$Target'], expected: ['First', 'Second', '$Renamed'], slices: [{ position: 0, count: 2 }, { position: 3, count: 3 }] },
+            { label: 'middle', occupants: ['First', '$Target', 'Last'], expected: ['First', '$Renamed', 'Last'], slices: [{ position: 0, count: 1 }, { position: 2, count: 3 }] },
+            { label: 'first duplicate', occupants: ['First', '$Target', '$Target', 'Last'], expected: ['First', '$Renamed', '$Target', 'Last'], slices: [{ position: 0, count: 1 }, { position: 2, count: 4 }] }
+        ];
+        for (const { label, occupants, expected, slices } of renameCases) {
+            const evaluatedSlices = [];
+            const result = evaluateRoomAggregationExpression(renameOccupantsExpression, {
+                document: { occupants }, variables: {}
+            }, evaluatedSlices);
+            assert.deepEqual(result, expected, `${label} rename must preserve order and replace one occurrence.`);
+            assert.deepEqual(evaluatedSlices, slices);
+            assert.ok(evaluatedSlices.every(({ count }) => count > 0));
+        }
+        for (const call of calls) {
+            assert.equal(call.options.updatePipeline, true);
+            assert.equal(call.options.session, session);
+        }
+        assert.deepEqual(calls[0].pipeline[0].$set.occupied, { $max: [0, { $subtract: ['$occupied', 1] }] });
+        assert.equal(Object.hasOwn(calls[0].pipeline[0].$set, 'unavailable'), false);
+        assert.ok(calls[0].pipeline[1].$set.status.$cond);
+        assert.equal(activities.length, 1);
+        assert.equal(activities[0].documents[0].action, 'room.student_release');
+        assert.equal(activities[0].options.session, session);
+    } finally {
+        Room.findOneAndUpdate = originalFindOneAndUpdate;
+        Activity.create = originalActivityCreate;
+    }
+});
+
+test('Mongoose accepts a Room update pipeline only when updatePipeline is enabled (offline)', () => {
+    const pipeline = [{ $set: { occupied: 1 } }];
+    const session = { id: 'offline-query-session' };
+    assert.throws(
+        () => Room.findOneAndUpdate({ number: 'offline' }, pipeline, { new: true, session }),
+        /Cannot pass an array to query updates unless the `updatePipeline` option is set/
+    );
+
+    const query = Room.findOneAndUpdate(
+        { number: 'offline' }, pipeline, { new: true, session, updatePipeline: true }
+    );
+    assert.ok(query instanceof mongoose.Query);
+    assert.equal(query.op, 'findOneAndUpdate');
+    assert.equal(query._mongooseOptions.updatePipeline, true);
+    assert.equal(query.getOptions().session.id, session.id);
+    assert.equal(query.getOptions().new, true);
+});
+
 test('room assignment rejects missing, empty, or malformed canonical Student IDs before database work', async () => {
     const originals = { startSession: mongoose.startSession, studentFindById: Student.findById, studentFindOne: Student.findOne };
     let sessionCalls = 0;
@@ -2355,6 +3214,112 @@ test('checkout damage-ticket identifier allocation failure rolls back prior writ
         MaintenanceTicket.countDocuments = originals.ticketCount;
         IdentifierCounter.findOneAndUpdate = originals.counterUpdate;
         Activity.create = originals.activityCreate;
+    }
+});
+
+test('check-in and checkout reject malformed IDs, invalid dates, and non-boolean key confirmation before transactions (mocked)', async () => {
+    const originalStartSession = mongoose.startSession;
+    const originalStudentFindById = Student.findById;
+    let sessionStarts = 0;
+    mongoose.startSession = async () => { sessionStarts += 1; throw new Error('Invalid request reached transaction startup.'); };
+    Student.findById = () => { throw new Error('Invalid request reached database lookup.'); };
+    const controller = require('../controllers/checkInController');
+
+    try {
+        const validId = '507f1f77bcf86cd799439011';
+        const checkInBase = { studentId: validId, date: '2024-02-29', idDocument: 'ID', roomNumber: '101', bed: 'A' };
+        const checkOutBase = { studentId: validId, date: '2000-02-29', keysReturned: true };
+        const invalidIds = ['', 'not-an-object-id', '507f1f77bcf86cd79943901', '507f1f77bcf86cd7994390111', 123, null, [], {}];
+        for (const studentId of invalidIds) {
+            const checkIn = responseHarness();
+            await controller.processCheckIn({ user: { role: 'staff' }, body: { ...checkInBase, studentId } }, checkIn);
+            assert.equal(checkIn.statusCode, 400, `Check-in ID ${JSON.stringify(studentId)}`);
+            const checkOut = responseHarness();
+            await controller.processCheckOut({ user: { role: 'staff' }, body: { ...checkOutBase, studentId } }, checkOut);
+            assert.equal(checkOut.statusCode, 400, `Check-out ID ${JSON.stringify(studentId)}`);
+        }
+
+        const missingCheckInId = responseHarness();
+        await controller.processCheckIn({ user: { role: 'staff' }, body: { ...checkInBase, studentId: undefined } }, missingCheckInId);
+        assert.equal(missingCheckInId.statusCode, 400);
+        const missingCheckOutId = responseHarness();
+        await controller.processCheckOut({ user: { role: 'staff' }, body: { ...checkOutBase, studentId: undefined } }, missingCheckOutId);
+        assert.equal(missingCheckOutId.statusCode, 400);
+
+        const invalidDates = ['2026-02-30', '1900-02-29', '2024-2-09', 'not-a-date', 20240229, null, [], {}];
+        for (const date of invalidDates) {
+            const checkIn = responseHarness();
+            await controller.processCheckIn({ user: { role: 'staff' }, body: { ...checkInBase, date } }, checkIn);
+            assert.equal(checkIn.statusCode, 400, `Check-in date ${JSON.stringify(date)}`);
+            const checkOut = responseHarness();
+            await controller.processCheckOut({ user: { role: 'staff' }, body: { ...checkOutBase, date } }, checkOut);
+            assert.equal(checkOut.statusCode, 400, `Check-out date ${JSON.stringify(date)}`);
+        }
+
+        for (const keysReturned of [false, 'false', 'true', 0, 1, null, [], {}]) {
+            const response = responseHarness();
+            await controller.processCheckOut({ user: { role: 'staff' }, body: { ...checkOutBase, keysReturned } }, response);
+            assert.equal(response.statusCode, 400, `keysReturned ${JSON.stringify(keysReturned)}`);
+        }
+        const missingKeys = responseHarness();
+        const withoutKeys = { ...checkOutBase };
+        delete withoutKeys.keysReturned;
+        await controller.processCheckOut({ user: { role: 'staff' }, body: withoutKeys }, missingKeys);
+        assert.equal(missingKeys.statusCode, 400);
+
+        assert.equal(sessionStarts, 0, 'All invalid payloads must be rejected before transaction startup.');
+        assert.equal(isObjectIdString(validId), true);
+        assert.equal(isDateOnly('2000-02-29'), true);
+        assert.equal(isDateOnly('2024-02-29'), true);
+        assert.equal(isDateOnly('1900-02-28'), true);
+        assert.equal(isDateOnly('1900-02-29'), false);
+    } finally {
+        mongoose.startSession = originalStartSession;
+        Student.findById = originalStudentFindById;
+    }
+});
+
+test('valid nonexistent Student ObjectId retains the not-found response (mocked)', async () => {
+    const originalStartSession = mongoose.startSession;
+    const originalStudentFindById = Student.findById;
+    let lookupId;
+    const session = {
+        async withTransaction(callback) { return callback(); },
+        async endSession() {}
+    };
+    mongoose.startSession = async () => session;
+    Student.findById = (id) => {
+        lookupId = id;
+        return { session: async (providedSession) => { assert.equal(providedSession, session); return null; } };
+    };
+    try {
+        const id = '507f1f77bcf86cd799439011';
+        const response = responseHarness();
+        await require('../controllers/checkInController').processCheckIn({
+            user: { role: 'staff' },
+            body: { studentId: id, date: '2024-02-29', idDocument: 'ID', roomNumber: '101', bed: 'A' }
+        }, response);
+        assert.equal(response.statusCode, 404);
+        assert.equal(lookupId, id);
+    } finally {
+        mongoose.startSession = originalStartSession;
+        Student.findById = originalStudentFindById;
+    }
+});
+
+test('unexpected transaction/database failures remain generic server errors (mocked)', async () => {
+    const originalStartSession = mongoose.startSession;
+    mongoose.startSession = async () => { throw new Error('simulated database connection failure'); };
+    try {
+        const response = responseHarness();
+        await require('../controllers/checkInController').processCheckIn({
+            user: { role: 'staff' },
+            body: { studentId: '507f1f77bcf86cd799439011', date: '2024-02-29', idDocument: 'ID', roomNumber: '101', bed: 'A' }
+        }, response);
+        assert.equal(response.statusCode, 500);
+        assert.equal(response.body.message, 'Unable to process the check-in request.');
+    } finally {
+        mongoose.startSession = originalStartSession;
     }
 });
 
