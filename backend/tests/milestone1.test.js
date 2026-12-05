@@ -16,7 +16,8 @@ process.env.CORS_ORIGINS = 'http://localhost:5173';
 process.env.REGISTRATION_CODE_TTL_HOURS = '24';
 
 const { validateEnvironment } = require('../config/env');
-const { verifyIndexReadiness } = require('../config/indexReadiness');
+const { REQUIRED_INDEXES, verifyIndexReadiness } = require('../config/indexReadiness');
+const { numericSuffixSequence, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('../config/databaseReadiness');
 const { hashPassword, signToken, verifyPassword, verifyToken } = require('../utils/auth');
 const User = require('../models/User');
 const Student = require('../models/Student');
@@ -76,6 +77,21 @@ const indexCollection = (indexes) => ({
     listIndexes() {
         return { toArray: async () => indexes };
     }
+});
+
+const completeIndexCollections = () => ({
+    User: indexCollection([
+        { key: { email: 1 }, unique: true },
+        { key: { studentId: 1 }, unique: true, sparse: true }
+    ]),
+    RegistrationCode: indexCollection([{ key: { codeHash: 1 }, unique: true }]),
+    Student: indexCollection([
+        { key: { email: 1 }, unique: true },
+        { key: { registrationNumber: 1 }, unique: true }
+    ]),
+    Room: indexCollection([{ key: { number: 1 }, unique: true }]),
+    Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
+    MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
 
 test('server fails clearly when JWT_SECRET is missing', () => {
@@ -556,37 +572,43 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all required index definitions without creating indexes', async () => {
+test('index readiness accepts all eight required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
-    const collections = {
-        User: indexCollection([
-            { key: { email: 1 }, unique: true },
-            { key: { studentId: 1 }, unique: true, sparse: true }
-        ]),
-        RegistrationCode: indexCollection([{ key: { codeHash: 1 }, unique: true }])
-    };
+    const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
+    assert.equal(REQUIRED_INDEXES.length, 8);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
 
 test('index readiness rejects missing and incompatible required indexes', async () => {
-    const collections = {
-        User: indexCollection([
-            { key: { email: 1 }, unique: false },
-            { key: { studentId: 1 }, unique: true, sparse: false }
-        ]),
-        RegistrationCode: indexCollection([])
-    };
+    const collections = completeIndexCollections();
+    collections.User = indexCollection([
+        { key: { email: 1 }, unique: false },
+        { key: { studentId: 1 }, unique: true, sparse: false }
+    ]);
+    collections.RegistrationCode = indexCollection([]);
+    collections.Student = indexCollection([
+        { key: { email: 1 }, unique: true, partialFilterExpression: { email: { $exists: true } } },
+        { key: { registrationNumber: 1 }, unique: true, expireAfterSeconds: 60 }
+    ]);
+    collections.Room = indexCollection([{ key: { number: 1 }, unique: true, collation: { locale: 'en' } }]);
+    collections.Payment = indexCollection([]);
+    collections.MaintenanceTicket = indexCollection([]);
 
     await assert.rejects(verifyIndexReadiness(collections), (error) => {
         assert.equal(error.name, 'IndexReadinessError');
         assert.match(error.message, /User\.email/);
         assert.match(error.message, /User\.studentId/);
         assert.match(error.message, /RegistrationCode\.codeHash/);
+        assert.match(error.message, /Student\.email/);
+        assert.match(error.message, /Student\.registrationNumber/);
+        assert.match(error.message, /Room\.number/);
+        assert.match(error.message, /Payment\.transactionId/);
+        assert.match(error.message, /MaintenanceTicket\.ticketId/);
         assert.match(error.message, /will not create, replace, or drop indexes/);
         return true;
     });
@@ -595,20 +617,207 @@ test('index readiness rejects missing and incompatible required indexes', async 
 test('server does not listen or accept registration traffic when index readiness fails', async () => {
     let listenCalled = false;
     let disconnectCalled = false;
-    const incompleteCollections = {
-        User: indexCollection([]),
-        RegistrationCode: indexCollection([])
-    };
+    const incompleteCollections = completeIndexCollections();
+    incompleteCollections.Room = indexCollection([]);
 
     await assert.rejects(startServer({
         connect: async () => {},
+        verifyTransactions: async () => true,
         verifyIndexes: () => verifyIndexReadiness(incompleteCollections),
+        verifyCounters: async () => true,
         disconnect: async () => { disconnectCalled = true; },
         listen: async () => { listenCalled = true; },
         port: 0
     }), /Database index readiness failed/);
     assert.equal(listenCalled, false);
     assert.equal(disconnectCalled, true);
+});
+
+const transactionReadinessConnection = (hello, { probeError, endError } = {}) => {
+    const events = [];
+    const session = {
+        async withTransaction(work, options) {
+            events.push(['transaction', options]);
+            if (probeError) throw probeError;
+            return work();
+        },
+        async endSession() {
+            events.push(['endSession']);
+            if (endError) throw endError;
+        }
+    };
+    const connection = {
+        db: {
+            admin: () => ({ command: async () => hello }),
+            collection: (name) => ({
+                findOne: async (_filter, options) => {
+                    events.push(['findOne', name, options]);
+                    return null;
+                }
+            })
+        },
+        startSession: async () => {
+            events.push(['startSession']);
+            return session;
+        }
+    };
+    return { connection, events };
+};
+
+test('transaction readiness accepts writable replica sets and mongos after read-only transaction probes', async () => {
+    for (const hello of [
+        { setName: 'hmsRs', isWritablePrimary: true },
+        { msg: 'isdbgrid', isWritablePrimary: true }
+    ]) {
+        const { connection, events } = transactionReadinessConnection(hello);
+        assert.equal(await verifyTransactionReadiness({ connection }), true);
+        assert.deepEqual(events.map(([name]) => name), ['startSession', 'transaction', 'findOne', 'endSession']);
+        assert.equal(events[2][1], User.collection.collectionName);
+        assert.equal(events[2][2].projection._id, 1);
+        assert.equal(events[3][0], 'endSession');
+    }
+});
+
+test('transaction readiness rejects standalone and non-writable topologies before opening a session', async () => {
+    for (const hello of [
+        { isWritablePrimary: true },
+        { setName: 'hmsRs', isWritablePrimary: false },
+        { msg: 'isdbgrid', isWritablePrimary: false }
+    ]) {
+        const { connection, events } = transactionReadinessConnection(hello);
+        await assert.rejects(verifyTransactionReadiness({ connection }), /standalone MongoDB is unsupported/);
+        assert.deepEqual(events, []);
+    }
+});
+
+test('transaction probe failures are sanitized and always close the session', async () => {
+    const { connection, events } = transactionReadinessConnection(
+        { setName: 'hmsRs', isWritablePrimary: true },
+        { probeError: new Error('private database detail') }
+    );
+    await assert.rejects(verifyTransactionReadiness({ connection }), (error) => {
+        assert.equal(error.name, 'DatabaseReadinessError');
+        assert.match(error.message, /read-only transaction probe did not complete/);
+        assert.doesNotMatch(error.message, /private database detail/);
+        return true;
+    });
+    assert.equal(events.at(-1)[0], 'endSession');
+
+    const cleanupFailure = transactionReadinessConnection(
+        { setName: 'hmsRs', isWritablePrimary: true },
+        { probeError: new Error('private database detail'), endError: new Error('cleanup detail') }
+    );
+    await assert.rejects(verifyTransactionReadiness({ connection: cleanupFailure.connection }), (error) => {
+        assert.match(error.message, /probe session also could not be closed/);
+        assert.doesNotMatch(error.message, /private database detail|cleanup detail/);
+        return true;
+    });
+});
+
+const mockCollection = (records) => ({
+    find(_filter, options) {
+        const field = Object.keys(options.projection).find((key) => options.projection[key] === 1);
+        return {
+            async *[Symbol.asyncIterator]() {
+                for (const value of records) yield { [field]: value };
+            },
+            async close() {}
+        };
+    }
+});
+
+const counterReadinessMocks = ({ paymentSequence = 0, maintenanceSequence = 0, payments = [], tickets = [], missingCounter } = {}) => {
+    const sequences = { payment: paymentSequence, maintenance: maintenanceSequence };
+    return {
+        counterCollection: {
+            async findOne({ _id }) {
+                if (_id === missingCounter) return null;
+                return { _id, sequence: sequences[_id] };
+            }
+        },
+        paymentCollection: mockCollection(payments),
+        maintenanceCollection: mockCollection(tickets)
+    };
+};
+
+test('counter readiness requires both documents and valid nonnegative safe-integer sequences', async () => {
+    await assert.rejects(verifyIdentifierCounterReadiness(counterReadinessMocks({ missingCounter: 'payment' })), /required payment counter is missing/);
+    await assert.rejects(verifyIdentifierCounterReadiness(counterReadinessMocks({ missingCounter: 'maintenance' })), /required maintenance counter is missing/);
+    for (const invalidSequence of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '4']) {
+        await assert.rejects(
+            verifyIdentifierCounterReadiness(counterReadinessMocks({ paymentSequence: invalidSequence })),
+            /nonnegative safe integer/
+        );
+    }
+    await assert.rejects(
+        verifyIdentifierCounterReadiness(counterReadinessMocks({ maintenanceSequence: -1 })),
+        /maintenance counter sequence must be a nonnegative safe integer/
+    );
+});
+
+test('counter readiness rejects lagging counters and unsafe existing identifier suffixes', async () => {
+    await assert.rejects(
+        verifyIdentifierCounterReadiness(counterReadinessMocks({ paymentSequence: 8957, payments: ['TX-10000'] })),
+        /payment counter is behind existing TX- identifiers/
+    );
+    await assert.rejects(
+        verifyIdentifierCounterReadiness(counterReadinessMocks({ payments: ['TX-9007199254740992'] })),
+        /unsafe numeric suffix/
+    );
+});
+
+test('counter readiness compares numeric suffixes and preserves valid counters ahead of existing identifiers', async () => {
+    assert.ok(numericSuffixSequence('TX-11000', { prefix: 'TX-', offset: 1042 })
+        > numericSuffixSequence('TX-9999', { prefix: 'TX-', offset: 1042 }));
+    const result = await verifyIdentifierCounterReadiness(counterReadinessMocks({
+        paymentSequence: 9000,
+        maintenanceSequence: 80,
+        payments: ['TX-9999', 'TX-10000'],
+        tickets: ['MR-99', 'MR-100']
+    }));
+    assert.equal(result.payment.sequence, 9000);
+    assert.equal(result.payment.minimumSequence, 8958);
+    assert.equal(result.payment.nextIdentifier, 'TX-10043');
+    assert.equal(result.maintenance.sequence, 80);
+    assert.equal(result.maintenance.minimumSequence, 69);
+    assert.equal(result.maintenance.nextIdentifier, 'MR-112');
+});
+
+test('server verifies readiness in order and never listens after a failed prerequisite', async () => {
+    const events = [];
+    await startServer({
+        connect: async () => { events.push('connect'); },
+        verifyTransactions: async () => { events.push('transactions'); },
+        verifyIndexes: async () => { events.push('indexes'); },
+        verifyCounters: async () => { events.push('counters'); },
+        listen: async () => { events.push('listen'); return 'server'; },
+        port: 0
+    });
+    assert.deepEqual(events, ['connect', 'transactions', 'indexes', 'counters', 'listen']);
+
+    for (const failureAt of ['transactions', 'indexes', 'counters']) {
+        const failedEvents = [];
+        await assert.rejects(startServer({
+            connect: async () => { failedEvents.push('connect'); },
+            verifyTransactions: async () => {
+                failedEvents.push('transactions');
+                if (failureAt === 'transactions') throw new Error('transaction readiness failed safely');
+            },
+            verifyIndexes: async () => {
+                failedEvents.push('indexes');
+                if (failureAt === 'indexes') throw new Error('index readiness failed safely');
+            },
+            verifyCounters: async () => {
+                failedEvents.push('counters');
+                if (failureAt === 'counters') throw new Error('counter readiness failed safely');
+            },
+            disconnect: async () => { failedEvents.push('disconnect'); },
+            listen: async () => { failedEvents.push('listen'); },
+            port: 0
+        }), /readiness failed safely/);
+        assert.equal(failedEvents.includes('listen'), false);
+        assert.equal(failedEvents.at(-1), 'disconnect');
+    }
 });
 
 test('staff and students receive 403 when attempting to generate registration codes', async (t) => {
