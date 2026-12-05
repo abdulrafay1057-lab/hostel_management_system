@@ -44,10 +44,22 @@ Checkout damage tickets share the `maintenance` counter with ordinary
 maintenance requests. Their counter increment participates in the checkout
 MongoDB transaction, so allocation rolls back if that transaction aborts.
 
-Counter documents have to exist before the server accepts those creation
-operations; missing counters cause a safe service-unavailable response. The
-counter's `_id` uses MongoDB's required unique `_id_` index; the application
-does not create or alter indexes.
+Counter documents must exist before the server accepts creation operations.
+Startup now checks that both documents exist, their `sequence` values are
+nonnegative safe integers, and neither is behind the highest existing valid
+numeric suffix in its identifier series. Startup is read-only: it does not
+create, increment, reset, replace, or repair counters. A missing, invalid, or
+lagging counter blocks startup; resolve it through the controlled deployment
+procedure while writes are quiesced, then restart. Never enable identifier
+writes with a counter that fails readiness.
+
+Payment suffixes are compared numerically against the `TX-` series and
+maintenance suffixes numerically against the `MR-` series; string/lexicographic
+ordering is not used. Unsafe numeric suffixes and sequences that cannot produce
+a safe next identifier block startup. Checkout damage tickets are included in
+the maintenance suffix scan and share the same counter. The counter's `_id`
+uses MongoDB's required unique `_id_` index; the application does not create or
+alter indexes.
 
 If a transaction is active, the increment uses that same session and rolls back
 with the business operation. Nontransactional payment and maintenance creation
