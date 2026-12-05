@@ -34,11 +34,16 @@ const releaseStudentFromCurrentRoom = async (student, { session, actor } = {}) =
                     occupied: { $max: [0, { $subtract: ['$occupied', 1] }] },
                     occupants: {
                         $let: {
-                            vars: { names: { $ifNull: ['$occupants', []] }, index: { $indexOfArray: [{ $ifNull: ['$occupants', []] }, student.name] } },
+                            vars: { names: { $ifNull: ['$occupants', []] }, index: { $indexOfArray: [{ $ifNull: ['$occupants', []] }, { $literal: student.name }] } },
                             in: {
                                 $cond: [
                                     { $gte: ['$$index', 0] },
-                                    { $concatArrays: [{ $slice: ['$$names', 0, '$$index'] }, { $slice: ['$$names', { $add: ['$$index', 1] }, { $size: '$$names' }] }] },
+                                    {
+                                        $concatArrays: [
+                                            { $cond: [{ $gt: ['$$index', 0] }, { $slice: ['$$names', 0, '$$index'] }, []] },
+                                            { $slice: ['$$names', { $add: ['$$index', 1] }, { $size: '$$names' }] }
+                                        ]
+                                    },
                                     '$$names'
                                 ]
                             }
@@ -48,7 +53,7 @@ const releaseStudentFromCurrentRoom = async (student, { session, actor } = {}) =
             },
             roomStatusPipelineStage()
         ],
-        { new: true, session }
+        { new: true, session, updatePipeline: true }
     );
     if (!prevRoom) {
         throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
@@ -73,11 +78,17 @@ const updateStudentNameInCurrentRoom = async (student, previousName, { session }
                 $set: {
                     occupants: {
                         $let: {
-                            vars: { names: { $ifNull: ['$occupants', []] }, index: { $indexOfArray: [{ $ifNull: ['$occupants', []] }, previousName] } },
+                            vars: { names: { $ifNull: ['$occupants', []] }, index: { $indexOfArray: [{ $ifNull: ['$occupants', []] }, { $literal: previousName }] } },
                             in: {
                                 $cond: [
                                     { $gte: ['$$index', 0] },
-                                    { $concatArrays: [{ $slice: ['$$names', 0, '$$index'] }, [{ $literal: student.name }], { $slice: ['$$names', { $add: ['$$index', 1] }, { $size: '$$names' }] }] },
+                                    {
+                                        $concatArrays: [
+                                            { $cond: [{ $gt: ['$$index', 0] }, { $slice: ['$$names', 0, '$$index'] }, []] },
+                                            [{ $literal: student.name }],
+                                            { $slice: ['$$names', { $add: ['$$index', 1] }, { $size: '$$names' }] }
+                                        ]
+                                    },
                                     '$$names'
                                 ]
                             }
@@ -86,7 +97,7 @@ const updateStudentNameInCurrentRoom = async (student, previousName, { session }
                 }
             }
         ],
-        { new: true, session }
+        { new: true, session, updatePipeline: true }
     );
     if (!room) {
         throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
@@ -109,12 +120,12 @@ const claimRoomBed = async (number, student, { session, actor } = {}) => {
         {
             $set: {
                 occupied: { $add: [{ $ifNull: ['$occupied', 0] }, 1] },
-                occupants: { $concatArrays: [{ $ifNull: ['$occupants', []] }, [student.name]] }
+                occupants: { $concatArrays: [{ $ifNull: ['$occupants', []] }, [{ $literal: student.name }]] }
             }
         },
         roomStatusPipelineStage()
     ],
-        { new: true, session }
+        { new: true, session, updatePipeline: true }
     );
     if (room) {
         await logActivity('Student assigned to room', 'brand', {
@@ -143,7 +154,7 @@ const blockRoomBed = async (number, { session } = {}) => Room.findOneAndUpdate(
         { $set: { unavailable: { $add: [{ $ifNull: ['$unavailable', 0] }, 1] } } },
         roomStatusPipelineStage()
     ],
-    { new: true, session }
+    { new: true, session, updatePipeline: true }
 );
 
 const releaseUnavailableBed = async (number, { session } = {}) => Room.findOneAndUpdate(
@@ -152,7 +163,7 @@ const releaseUnavailableBed = async (number, { session } = {}) => Room.findOneAn
         { $set: { unavailable: { $subtract: ['$unavailable', 1] } } },
         roomStatusPipelineStage()
     ],
-    { new: true, session }
+    { new: true, session, updatePipeline: true }
 );
 
 module.exports = { blockRoomBed, claimRoomBed, computeRoomStatus, releaseStudentFromCurrentRoom, releaseUnavailableBed, roomStatusPipelineStage, updateStudentNameInCurrentRoom };
