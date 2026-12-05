@@ -7,6 +7,7 @@ const { claimRoomBed, releaseStudentFromCurrentRoom } = require('../utils/roomHe
 const { denyUnlessRole } = require('../utils/accessControl');
 const { sendTransactionError, withTransaction } = require('../utils/transactions');
 const { allocateIdentifier } = require('../utils/identifiers');
+const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
 
 const staffOnly = (req, res) => denyUnlessRole(req, res, 'admin', 'staff');
 
@@ -28,9 +29,15 @@ const getCheckInRecords = async (req, res) => {
 const processCheckIn = async (req, res) => {
     if (staffOnly(req, res)) return;
     try {
-        const { studentId, date, idDocument, roomNumber, bed, notes } = req.body;
+        const { studentId, date, idDocument, roomNumber, bed, notes } = req.body || {};
         if (!studentId || !date || !idDocument || !roomNumber || !bed) {
             return res.status(400).json({ success: false, message: 'Student, arrival date, ID document, room, and bed are required.' });
+        }
+        if (!isObjectIdString(studentId)) {
+            return res.status(400).json({ success: false, message: 'A valid student ID is required.' });
+        }
+        if (!isDateOnly(date)) {
+            return res.status(400).json({ success: false, message: 'Date must be a valid YYYY-MM-DD calendar date.' });
         }
 
         const { student, room, record } = await withTransaction(async (session) => {
@@ -74,11 +81,17 @@ const processCheckIn = async (req, res) => {
 const processCheckOut = async (req, res) => {
     if (staffOnly(req, res)) return;
     try {
-        const { studentId, date, keysReturned, condition, notes } = req.body;
+        const { studentId, date, keysReturned, condition, notes } = req.body || {};
         if (!studentId || !date) {
             return res.status(400).json({ success: false, message: 'Student and departure date are required.' });
         }
-        if (!keysReturned) {
+        if (!isObjectIdString(studentId)) {
+            return res.status(400).json({ success: false, message: 'A valid student ID is required.' });
+        }
+        if (!isDateOnly(date)) {
+            return res.status(400).json({ success: false, message: 'Date must be a valid YYYY-MM-DD calendar date.' });
+        }
+        if (keysReturned !== true) {
             return res.status(400).json({ success: false, message: 'Confirm keys and access card were returned.' });
         }
 
