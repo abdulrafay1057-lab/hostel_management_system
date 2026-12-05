@@ -1,19 +1,44 @@
 
+// Load and validate configuration before importing modules that read it.
+require('./config/env');
 const express = require('express');
-const dotenv = require('dotenv');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { verifyIndexReadiness } = require('./config/indexReadiness');
 
+const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
-
-dotenv.config();
+const roomRoutes = require('./routes/roomRoutes');
+const checkInRoutes = require('./routes/checkInRoutes');
+const paymentRoutes = require('./routes/paymentRoutes');
+const maintenanceRoutes = require('./routes/maintenanceRoutes');
+const activityRoutes = require('./routes/activityRoutes');
+const accountRoutes = require('./routes/accountRoutes');
+const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
 
-// Middleware
-app.use(express.json());
+const configuredOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:8443')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
-// Student API routes
+app.disable('x-powered-by');
+app.use(securityHeaders);
+app.use(cors(new Set(configuredOrigins)));
+
+// Middleware
+app.use(express.json({ limit: '32kb' }));
+
+// API routes
+app.use('/api/auth', authRoutes);
 app.use('/api/students', studentRoutes);
+app.use('/api/rooms', roomRoutes);
+app.use('/api/checkin', checkInRoutes);
+app.use('/api/payments', paymentRoutes);
+app.use('/api/maintenance', maintenanceRoutes);
+app.use('/api/activity', activityRoutes);
+app.use('/api/accounts', accountRoutes);
 
 // Test route
 app.get('/', (req, res) => {
@@ -27,15 +52,44 @@ app.get('/api/test', (req, res) => {
     });
 });
 
+app.use((req, res, next) => {
+    const error = new Error('Route not found.');
+    error.status = 404;
+    next(error);
+});
+
+app.use(errorHandler);
+
 // Start server after database connection
-const startServer = async () => {
-    await connectDB();
+const startServer = async ({
+    connect = connectDB,
+    verifyIndexes = verifyIndexReadiness,
+    disconnect = () => mongoose.disconnect(),
+    listen = (port, callback) => app.listen(port, callback),
+    port = process.env.PORT || 5000
+} = {}) => {
+    await connect();
+    try {
+        await verifyIndexes();
+    } catch (error) {
+        try {
+            await disconnect();
+        } catch {
+            // Preserve the readiness failure as the startup error.
+        }
+        throw error;
+    }
 
-    const PORT = process.env.PORT || 5000;
-
-    app.listen(PORT, () => {
-        console.log(`HMS Server is running on port ${PORT}`);
+    return listen(port, () => {
+        console.log(`HMS Server is running on port ${port}`);
     });
 };
 
-startServer();
+if (require.main === module) {
+    startServer().catch((error) => {
+        console.error('HMS server failed to start:', error.message);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { app, startServer };
