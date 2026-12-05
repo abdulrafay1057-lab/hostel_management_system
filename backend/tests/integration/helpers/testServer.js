@@ -1,0 +1,124 @@
+'use strict';
+
+const { once } = require('node:events');
+const database = require('./testDatabase');
+
+const HTTP_TIMEOUT_MS = 10_000;
+const SERVER_CLOSE_TIMEOUT_MS = 10_000;
+
+const closeHttpServer = async (server) => {
+    if (!server || !server.listening) return;
+    await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+            if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        }, SERVER_CLOSE_TIMEOUT_MS);
+        timeout.unref();
+        server.close((error) => {
+            clearTimeout(timeout);
+            if (error) reject(error);
+            else resolve();
+        });
+    });
+};
+
+const withTestServer = async (work) => {
+    let context;
+    let server;
+    let fixtures;
+    let result;
+    const failures = [];
+
+    try {
+        // Validate and set test-only process configuration before the app (and
+        // its dotenv-dependent modules) is imported.
+        database.configureIntegrationEnvironment();
+        context = await database.connectTestDatabase();
+        await database.prepareRequiredIndexes(context.db);
+        const indexes = await database.verifyRequiredIndexes(context.db);
+        if (!indexes.ready) {
+            throw new Error(`Required integration indexes are not ready: ${indexes.missing.join(', ')}.`);
+        }
+        const counters = await database.prepareIdentifierCounters(context.db);
+        if (!counters.payment || !counters.maintenance) {
+            throw new Error('Payment and maintenance integration counters are not ready.');
+        }
+        // Registration activity is written within its transaction, so create
+        // this collection outside that transaction before HTTP requests begin.
+        await database.ensureTestCollection(context.db, 'Activity');
+
+        const appPath = require.resolve('../../../server');
+        if (require.cache[appPath]) {
+            throw new Error('The Express application was imported before test environment configuration.');
+        }
+        const { app } = require(appPath);
+        server = app.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        fixtures = database.createFixtureManager(context.db);
+
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('The test HTTP server did not bind an ephemeral TCP port.');
+        const baseUrl = `http://127.0.0.1:${address.port}`;
+
+        const request = async (path, { method = 'GET', body, token, headers = {}, timeoutMs = HTTP_TIMEOUT_MS } = {}) => {
+            const requestHeaders = { accept: 'application/json', ...headers };
+            if (body !== undefined && !Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'content-type')) {
+                requestHeaders['content-type'] = 'application/json';
+            }
+            if (token) requestHeaders.authorization = `Bearer ${token}`;
+
+            const response = await fetch(new URL(path, baseUrl), {
+                method,
+                headers: requestHeaders,
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                signal: AbortSignal.timeout(timeoutMs)
+            });
+            const text = await response.text();
+            let responseBody = null;
+            if (text) {
+                try {
+                    responseBody = JSON.parse(text);
+                } catch {
+                    responseBody = text;
+                }
+            }
+            return { status: response.status, headers: response.headers, body: responseBody };
+        };
+
+        result = await work({
+            app,
+            baseUrl,
+            db: context.db,
+            models: context.models,
+            fixtures,
+            request
+        });
+    } catch (error) {
+        failures.push(error);
+    }
+
+    try {
+        await closeHttpServer(server);
+    } catch (error) {
+        failures.push(new Error('Could not close the integration HTTP server.', { cause: error }));
+    }
+    if (fixtures) {
+        try {
+            await fixtures.cleanup();
+        } catch (error) {
+            failures.push(error);
+        }
+    }
+    if (context) {
+        try {
+            await database.disconnectTestDatabase(context);
+        } catch (error) {
+            failures.push(new Error('Could not close the integration database connection.', { cause: error }));
+        }
+    }
+
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, 'HTTP integration work or cleanup failed.');
+    return result;
+};
+
+module.exports = { HTTP_TIMEOUT_MS, withTestServer };
