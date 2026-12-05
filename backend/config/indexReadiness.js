@@ -1,15 +1,28 @@
 const User = require('../models/User');
 const RegistrationCode = require('../models/RegistrationCode');
+const Student = require('../models/Student');
+const Room = require('../models/Room');
+const Payment = require('../models/Payment');
+const MaintenanceTicket = require('../models/MaintenanceTicket');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', field: 'email', unique: true, sparse: false },
     { model: 'User', field: 'studentId', unique: true, sparse: true },
-    { model: 'RegistrationCode', field: 'codeHash', unique: true, sparse: false }
+    { model: 'RegistrationCode', field: 'codeHash', unique: true, sparse: false },
+    { model: 'Student', field: 'email', unique: true, sparse: false },
+    { model: 'Student', field: 'registrationNumber', unique: true, sparse: false },
+    { model: 'Room', field: 'number', unique: true, sparse: false },
+    { model: 'Payment', field: 'transactionId', unique: true, sparse: false },
+    { model: 'MaintenanceTicket', field: 'ticketId', unique: true, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
     User: User.collection,
-    RegistrationCode: RegistrationCode.collection
+    RegistrationCode: RegistrationCode.collection,
+    Student: Student.collection,
+    Room: Room.collection,
+    Payment: Payment.collection,
+    MaintenanceTicket: MaintenanceTicket.collection
 });
 
 const hasRequiredIndex = (indexes, requirement) => indexes.some((index) => {
