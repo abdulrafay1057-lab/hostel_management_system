@@ -20,11 +20,16 @@ const createStudent = async (req, res) => {
             roomNumber
         } = req.body;
 
+        const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({ success: false, message: 'A valid email address is required.' });
+        }
+
         let savedStudent;
         const requestedRoom = typeof roomNumber === 'string' ? roomNumber.trim() : '';
         if (requestedRoom) {
             savedStudent = await withTransaction(async (session) => {
-                const student = new Student({ name, registrationNumber, email, phone, department, roomNumber: null });
+                const student = new Student({ name, registrationNumber, email: normalizedEmail, phone, department, roomNumber: null });
                 await student.save({ session });
                 const target = await Room.findOne({ number: requestedRoom }).session(session);
                 if (!target) throw Object.assign(new Error('Room not found.'), { status: 404 });
@@ -39,7 +44,7 @@ const createStudent = async (req, res) => {
                 return student;
             });
         } else {
-            const student = new Student({ name, registrationNumber, email, phone, department, roomNumber: null });
+            const student = new Student({ name, registrationNumber, email: normalizedEmail, phone, department, roomNumber: null });
             savedStudent = await student.save();
             await logActivity('Student record created', 'brand', {
                 actor: req.user, action: 'student.create', resourceType: 'student', resourceId: student._id
