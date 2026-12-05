@@ -8,9 +8,12 @@
     "test": "tests"
   },
   "scripts": {
- "start": "node server.js",
-  "dev": "nodemon server.js" 
- },
+    "start": "node backend/server.js",
+    "dev": "nodemon backend/server.js",
+    "test": "node --test backend/tests/*.test.js",
+    "seed:dev": "node backend/seed.js",
+    "provision:admin": "node backend/provisionAdmin.js"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/abdulrafay1057-lab/hostel_management_system.git"
