@@ -44,6 +44,9 @@ const createRoom = async (req, res) => {
         res.status(201).json({ success: true, data: saved });
     } catch (error) {
         if (error.code === 11000) return res.status(400).json({ success: false, message: 'Unable to process the room request.' });
+        if (error instanceof mongoose.Error.ValidationError) {
+            return res.status(400).json({ success: false, message: 'Room details are invalid.' });
+        }
         return sendTransactionError(res, error, 'Unable to process the room request.');
     }
 };
