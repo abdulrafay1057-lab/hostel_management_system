@@ -1,8 +1,15 @@
 
 const Student = require('../models/Student');
+const User = require('../models/User');
+const Room = require('../models/Room');
+const { denyUnlessRole, ownsStudentRecord } = require('../utils/accessControl');
+const { claimRoomBed, releaseStudentFromCurrentRoom, updateStudentNameInCurrentRoom } = require('../utils/roomHelpers');
+const { isTransactionUnavailable, sendTransactionError, withTransaction } = require('../utils/transactions');
+const logActivity = require('../utils/logActivity');
 
 // Register a new student
 const createStudent = async (req, res) => {
+    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
     try {
         const {
             name,
@@ -13,16 +20,31 @@ const createStudent = async (req, res) => {
             roomNumber
         } = req.body;
 
-        const student = new Student({
-            name,
-            registrationNumber,
-            email,
-            phone,
-            department,
-            roomNumber
-        });
-
-        const savedStudent = await student.save();
+        let savedStudent;
+        const requestedRoom = typeof roomNumber === 'string' ? roomNumber.trim() : '';
+        if (requestedRoom) {
+            savedStudent = await withTransaction(async (session) => {
+                const student = new Student({ name, registrationNumber, email, phone, department, roomNumber: null });
+                await student.save({ session });
+                const target = await Room.findOne({ number: requestedRoom }).session(session);
+                if (!target) throw Object.assign(new Error('Room not found.'), { status: 404 });
+                const room = await claimRoomBed(requestedRoom, student, { session, actor: req.user });
+                if (!room) throw Object.assign(new Error(`Room ${requestedRoom} has no available beds.`), { status: 400 });
+                student.roomNumber = room.number;
+                await student.save({ session });
+                await logActivity('Student record created with room assignment', 'brand', {
+                    session, required: true, actor: req.user, action: 'student.create',
+                    resourceType: 'student', resourceId: student._id
+                });
+                return student;
+            });
+        } else {
+            const student = new Student({ name, registrationNumber, email, phone, department, roomNumber: null });
+            savedStudent = await student.save();
+            await logActivity('Student record created', 'brand', {
+                actor: req.user, action: 'student.create', resourceType: 'student', resourceId: student._id
+            });
+        }
 
         res.status(201).json({
             success: true,
@@ -31,15 +53,18 @@ const createStudent = async (req, res) => {
         });
 
     } catch (error) {
+        if (error.code === 11000) return res.status(400).json({ success: false, message: 'Unable to process the student request.' });
+        if (error.status || isTransactionUnavailable(error)) return sendTransactionError(res, error, 'Unable to process the student request.');
         res.status(400).json({
             success: false,
-            message: error.message
+            message: 'Unable to process the student request.'
         });
     }
 };
 
 // Get all students
 const getStudents = async (req, res) => {
+    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
     try {
         const students = await Student.find();
 
@@ -52,7 +77,7 @@ const getStudents = async (req, res) => {
     } catch (error) {
         res.status(500).json({
             success: false,
-            message: error.message
+            message: 'Unable to process the student request.'
         });
     }
 };
@@ -60,6 +85,10 @@ const getStudents = async (req, res) => {
 // Get single student by ID
 const getStudentById = async (req, res) => {
     try {
+        if (!['admin', 'staff'].includes(req.user?.role)
+            && !ownsStudentRecord(req.user, req.params.id)) {
+            return res.status(req.user ? 404 : 401).json({ success: false, message: 'Student not found' });
+        }
         const student = await Student.findById(req.params.id);
 
         if (!student) {
@@ -77,7 +106,7 @@ const getStudentById = async (req, res) => {
     } catch (error) {
         res.status(500).json({
             success: false,
-            message: error.message
+            message: 'Unable to process the student request.'
         });
     }
 };
@@ -85,6 +114,104 @@ const getStudentById = async (req, res) => {
 // Update student
 const updateStudent = async (req, res) => {
     try {
+        if (req.user?.role === 'student') {
+            if (!ownsStudentRecord(req.user, req.params.id)) {
+                return res.status(404).json({ success: false, message: 'Student not found' });
+            }
+            const fields = Object.keys(req.body || {});
+            if (!fields.length || fields.some((field) => !['phone', 'email'].includes(field))) {
+                return res.status(400).json({ success: false, message: 'Students may update only their own contact details.' });
+            }
+            if (Object.hasOwn(req.body, 'email')) {
+                const normalizedEmail = String(req.body.email || '').trim().toLowerCase();
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+                    return res.status(400).json({ success: false, message: 'A valid email address is required.' });
+                }
+                req.body.email = normalizedEmail;
+            }
+            if (Object.hasOwn(req.body, 'email')) {
+                const student = await withTransaction(async (session) => {
+                    const updatedStudent = await Student.findOneAndUpdate(
+                        { _id: req.user.studentId }, { $set: req.body },
+                        { new: true, runValidators: true, session }
+                    );
+                    if (!updatedStudent) throw Object.assign(new Error('Student not found.'), { status: 404 });
+                    const updatedUser = await User.findOneAndUpdate(
+                        { _id: req.user._id, studentId: req.user.studentId, role: 'student' },
+                        { $set: { email: req.body.email } },
+                        { new: true, runValidators: true, session }
+                    );
+                    if (!updatedUser) throw Object.assign(new Error('Student account not found.'), { status: 404 });
+                    await logActivity('Student contact details updated', 'brand', {
+                        session, required: true, actor: req.user, action: 'student.contact.update',
+                        resourceType: 'student', resourceId: updatedStudent._id
+                    });
+                    return updatedStudent;
+                });
+                return res.status(200).json({ success: true, message: 'Student updated successfully', data: student });
+            }
+            const student = await Student.findOneAndUpdate(
+                { _id: req.user.studentId }, { $set: req.body }, { new: true, runValidators: true }
+            );
+            if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+            await logActivity('Student contact details updated', 'brand', {
+                actor: req.user, action: 'student.contact.update', resourceType: 'student', resourceId: student._id
+            });
+            return res.status(200).json({ success: true, message: 'Student updated successfully', data: student });
+        }
+        if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+        const updates = { ...(req.body || {}) };
+        const hasRoomNumber = Object.hasOwn(updates, 'roomNumber');
+        if (Object.hasOwn(updates, 'email')) {
+            updates.email = String(updates.email || '').trim().toLowerCase();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(updates.email)) {
+                return res.status(400).json({ success: false, message: 'A valid email address is required.' });
+            }
+        }
+        const hasEmail = Object.hasOwn(updates, 'email');
+        const hasName = Object.hasOwn(updates, 'name');
+        if (hasRoomNumber || hasEmail || hasName) {
+            const requestedRoom = hasRoomNumber
+                ? (typeof updates.roomNumber === 'string' ? updates.roomNumber.trim() : '')
+                : undefined;
+            const roomNumber = requestedRoom ? requestedRoom : null;
+            delete updates.roomNumber;
+            const student = await withTransaction(async (session) => {
+                const current = await Student.findById(req.params.id).session(session);
+                if (!current) throw Object.assign(new Error('Student not found'), { status: 404 });
+                const previousName = current.name;
+                const roomChanged = hasRoomNumber && current.roomNumber !== roomNumber;
+                if (roomChanged) {
+                    await releaseStudentFromCurrentRoom(current, { session, actor: req.user });
+                }
+                current.set(updates);
+                if (roomChanged && roomNumber) {
+                    const target = await Room.findOne({ number: roomNumber }).session(session);
+                    if (!target) throw Object.assign(new Error('Room not found.'), { status: 404 });
+                    const claimed = await claimRoomBed(roomNumber, current, { session, actor: req.user });
+                    if (!claimed) throw Object.assign(new Error(`Room ${roomNumber} has no available beds.`), { status: 400 });
+                    current.roomNumber = claimed.number;
+                } else if (roomChanged) {
+                    current.roomNumber = null;
+                } else if (current.roomNumber && current.name !== previousName) {
+                    await updateStudentNameInCurrentRoom(current, previousName, { session });
+                }
+                await current.save({ session });
+                if (Object.hasOwn(updates, 'email')) {
+                    await User.updateOne(
+                        { studentId: current._id },
+                        { $set: { email: updates.email } },
+                        { runValidators: true, session }
+                    );
+                }
+                await logActivity('Student profile updated', 'brand', {
+                    session, required: true, actor: req.user, action: 'student.profile.update',
+                    resourceType: 'student', resourceId: current._id
+                });
+                return current;
+            });
+            return res.status(200).json({ success: true, message: 'Student updated successfully', data: student });
+        }
         const student = await Student.findByIdAndUpdate(
             req.params.id,
             req.body,
@@ -101,6 +228,10 @@ const updateStudent = async (req, res) => {
             });
         }
 
+        await logActivity('Student profile updated', 'brand', {
+            actor: req.user, action: 'student.profile.update', resourceType: 'student', resourceId: student._id
+        });
+
         res.status(200).json({
             success: true,
             message: 'Student updated successfully',
@@ -108,9 +239,13 @@ const updateStudent = async (req, res) => {
         });
 
     } catch (error) {
+        if (error.code === 11000) return res.status(409).json({ success: false, message: 'An account or student record already uses that email address.' });
+        if (req.user?.role === 'student' || error.status || isTransactionUnavailable(error)) {
+            return sendTransactionError(res, error, 'Unable to process the student request.');
+        }
         res.status(500).json({
             success: false,
-            message: error.message
+            message: 'Unable to process the student request.'
         });
     }
 };
@@ -118,7 +253,24 @@ const updateStudent = async (req, res) => {
 // Delete student
 const deleteStudent = async (req, res) => {
     try {
-        const student = await Student.findByIdAndDelete(req.params.id);
+        if (denyUnlessRole(req, res, 'admin')) return;
+        const student = await withTransaction(async (session) => {
+            const student = await Student.findById(req.params.id).session(session);
+            if (!student) return null;
+            await releaseStudentFromCurrentRoom(student, { session, actor: req.user });
+            await User.updateMany(
+                { studentId: student._id },
+                { $set: { isActive: false }, $unset: { studentId: '' } },
+                { session }
+            );
+            const deleted = await Student.findOneAndDelete({ _id: student._id }).session(session);
+            if (!deleted) throw Object.assign(new Error('Student not found.'), { status: 404 });
+            await logActivity('Student record deleted', 'red', {
+                session, required: true, actor: req.user, action: 'student.delete',
+                resourceType: 'student', resourceId: student._id
+            });
+            return deleted;
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -134,10 +286,7 @@ const deleteStudent = async (req, res) => {
         });
 
     } catch (error) {
-        res.status(500).json({
-            success: false,
-            message: error.message
-        });
+        return sendTransactionError(res, error, 'Unable to process the student request.');
     }
 };
 
