@@ -5,6 +5,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { verifyIndexReadiness } = require('./config/indexReadiness');
+const { verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
 
 const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
@@ -63,19 +64,27 @@ app.use(errorHandler);
 // Start server after database connection
 const startServer = async ({
     connect = connectDB,
+    verifyTransactions = verifyTransactionReadiness,
     verifyIndexes = verifyIndexReadiness,
+    verifyCounters = verifyIdentifierCounterReadiness,
     disconnect = () => mongoose.disconnect(),
     listen = (port, callback) => app.listen(port, callback),
     port = process.env.PORT || 5000
 } = {}) => {
-    await connect();
+    let connected = false;
     try {
+        await connect();
+        connected = true;
+        await verifyTransactions();
         await verifyIndexes();
+        await verifyCounters();
     } catch (error) {
-        try {
-            await disconnect();
-        } catch {
-            // Preserve the readiness failure as the startup error.
+        if (connected) {
+            try {
+                await disconnect();
+            } catch {
+                // Preserve the sanitized readiness failure as the startup error.
+            }
         }
         throw error;
     }
