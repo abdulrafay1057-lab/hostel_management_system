@@ -23,6 +23,17 @@ The helper validates the connection and independently checks the actual
 database name, one healthy expected member, replica-set name, and writable
 primary status before permitting setup writes.
 
+Production startup additionally requires a transaction-capable writable
+replica-set primary or a writable sharded deployment through mongos. It runs a
+read-only transaction probe, verifies all eight required unique indexes, and
+checks both identifier counters against existing Payment and MaintenanceTicket
+IDs before listening. Startup readiness creates, changes, or drops neither
+indexes nor counter documents. Standalone MongoDB, missing/incompatible
+indexes, and missing, invalid, or lagging counters block startup with an
+actionable error. Resolve duplicate data before deploying unique indexes and
+use the initialize-once procedure in [COUNTER_INITIALIZATION.md](./COUNTER_INITIALIZATION.md)
+for counters; never repair these prerequisites automatically at startup.
+
 Do not point this suite at port `27017`, a development database, or production.
 The test script must be run only when the isolated test replica set is available.
 
@@ -264,6 +275,14 @@ Missing or invalid counters are blockers to resolve through the approved
 deployment procedure, never by bypassing the allocator or counting records.
 These writes are not run by importing the helper. Tests that invoke them remain
 separate from syntax and pure configuration-guard checks.
+
+The database suite also invokes the production read-only readiness checks
+against this isolated replica set. It verifies the transaction probe, all
+eight compatible indexes, and current counter state without modifying
+existing counter sequences. Real readiness verification remains database-
+dependent and is run only as part of the manually authorized integration suite.
+This adds one case to the previously reported 67-case serial suite; the next
+full run is expected to register 68 cases.
 
 ## Fixture ownership and cleanup
 
