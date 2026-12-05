@@ -3,6 +3,7 @@ const Student = require('../models/Student');
 const logActivity = require('../utils/logActivity');
 const { denyUnlessRole } = require('../utils/accessControl');
 const { allocateIdentifier } = require('../utils/identifiers');
+const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
 
 const getPayments = async (req, res) => {
     try {
@@ -22,14 +23,29 @@ const getPayments = async (req, res) => {
 const createPayment = async (req, res) => {
     if (denyUnlessRole(req, res, 'admin', 'staff')) return;
     try {
-        if (Object.prototype.hasOwnProperty.call(req.body, 'transactionId')) {
+        const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+        if (Object.prototype.hasOwnProperty.call(body, 'transactionId')) {
             return res.status(400).json({ success: false, message: 'Transaction IDs are assigned by the server.' });
         }
-        const { student, reg, description, amount, date, status = 'Upcoming' } = req.body;
-        if (!student || !reg || !description || amount === undefined || !date) {
+        const { student, reg, description, amount, date } = body;
+        const status = body.status === undefined ? 'Upcoming' : body.status;
+        if (typeof student !== 'string' || !student.trim()
+            || typeof reg !== 'string' || !reg.trim()
+            || typeof description !== 'string' || !description.trim()
+            || amount === undefined || date === undefined) {
             return res.status(400).json({ success: false, message: 'All payment fields are required.' });
         }
-        const studentRecord = await Student.findOne({ registrationNumber: String(reg).trim() });
+        if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+            return res.status(400).json({ success: false, message: 'Amount must be a finite non-negative number.' });
+        }
+        if (!isDateOnly(date)) {
+            return res.status(400).json({ success: false, message: 'Payment date must be a valid YYYY-MM-DD calendar date.' });
+        }
+        if (!['Paid', 'Overdue', 'Upcoming'].includes(status)) {
+            return res.status(400).json({ success: false, message: 'Invalid payment status.' });
+        }
+
+        const studentRecord = await Student.findOne({ registrationNumber: reg.trim() });
         if (!studentRecord) {
             return res.status(404).json({ success: false, message: 'Student not found for the supplied registration number.' });
         }
@@ -40,8 +56,8 @@ const createPayment = async (req, res) => {
             student: studentRecord.name,
             studentId: studentRecord._id,
             reg: studentRecord.registrationNumber,
-            description,
-            amount: Number(amount),
+            description: description.trim(),
+            amount,
             date,
             status
         });
@@ -52,8 +68,10 @@ const createPayment = async (req, res) => {
 
         res.status(201).json({ success: true, data: payment });
     } catch (error) {
-        if (error.status === 503) return res.status(503).json({ success: false, message: 'Payment identifiers are unavailable. Contact the system administrator.' });
-        res.status(400).json({ success: false, message: 'Unable to process the payment request.' });
+        if (error.code === 'IDENTIFIER_COUNTER_UNAVAILABLE') {
+            return res.status(503).json({ success: false, message: 'Payment identifiers are unavailable. Contact the system administrator.' });
+        }
+        res.status(500).json({ success: false, message: 'Unable to process the payment request.' });
     }
 };
 
@@ -63,6 +81,9 @@ const updatePaymentStatus = async (req, res) => {
         const { status } = req.body;
         if (!['Paid', 'Overdue', 'Upcoming'].includes(status)) {
             return res.status(400).json({ success: false, message: 'Invalid payment status.' });
+        }
+        if (!isObjectIdString(req.params.id)) {
+            return res.status(400).json({ success: false, message: 'Invalid payment ID.' });
         }
         const payment = await Payment.findByIdAndUpdate(
             req.params.id,
