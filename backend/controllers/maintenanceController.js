@@ -2,8 +2,19 @@ const MaintenanceTicket = require('../models/MaintenanceTicket');
 const Student = require('../models/Student');
 const logActivity = require('../utils/logActivity');
 const { denyUnlessRole } = require('../utils/accessControl');
-const { sendTransactionError, withTransaction } = require('../utils/transactions');
+const { isTransactionUnavailable, sendTransactionError, withTransaction } = require('../utils/transactions');
 const { allocateIdentifier } = require('../utils/identifiers');
+const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
+
+const PRIORITIES = ['High', 'Medium', 'Low'];
+const STATUSES = ['Open', 'In progress', 'Resolved', 'Cancelled'];
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+const isNonBlankString = (value) => typeof value === 'string' && value.trim().length > 0;
+
+const invalidFields = (res) => res.status(400).json({
+    success: false,
+    message: 'Invalid maintenance request fields.'
+});
 
 const getTickets = async (req, res) => {
     try {
@@ -22,36 +33,47 @@ const getTickets = async (req, res) => {
 
 const createTicket = async (req, res) => {
     if (denyUnlessRole(req, res, 'admin', 'staff', 'student')) return;
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) return invalidFields(res);
+
+    if (req.user.role === 'student' && (hasOwn(body, 'priority') || hasOwn(body, 'status'))) {
+        return res.status(400).json({
+            success: false,
+            message: 'Students cannot set maintenance priority or status.'
+        });
+    }
+
+    const { room, issue } = body;
+    const priority = hasOwn(body, 'priority') ? body.priority : 'Medium';
+    const hasDate = hasOwn(body, 'date');
+    const date = hasDate ? body.date : new Date().toISOString().slice(0, 10);
+    const notes = hasOwn(body, 'notes') ? body.notes : '';
+
+    if (!isNonBlankString(room) || !isNonBlankString(issue)
+        || !isDateOnly(date)
+        || !PRIORITIES.includes(priority)
+        || typeof notes !== 'string') {
+        return invalidFields(res);
+    }
+
+    if (req.user.role === 'student' && !req.user.studentId) {
+        return res.status(403).json({ success: false, message: 'A linked student account is required to submit a maintenance request.' });
+    }
+
     try {
-        if (req.user.role === 'student' && (
-            Object.prototype.hasOwnProperty.call(req.body, 'priority')
-            || Object.prototype.hasOwnProperty.call(req.body, 'status')
-        )) {
-            return res.status(400).json({
-                success: false,
-                message: 'Students cannot set maintenance priority or status.'
-            });
-        }
-        const { room, issue, priority = 'Medium', date, notes = '' } = req.body;
-        if (!room || !issue) {
-            return res.status(400).json({ success: false, message: 'Room/area and issue description are required.' });
-        }
-        if (req.user.role === 'student' && !req.user.studentId) {
-            return res.status(403).json({ success: false, message: 'A linked student account is required to submit a maintenance request.' });
-        }
         if (req.user.role === 'student' && !await Student.exists({ _id: req.user.studentId })) {
             return res.status(403).json({ success: false, message: 'A linked student account is required to submit a maintenance request.' });
         }
         const ticketId = await allocateIdentifier('maintenance');
         const ticket = await MaintenanceTicket.create({
             ticketId,
-            room,
+            room: room.trim(),
             ...(req.user?.role === 'student' && req.user.studentId ? { studentId: req.user.studentId } : {}),
-            issue,
+            issue: issue.trim(),
             priority,
-            date: date || new Date().toISOString().slice(0, 10),
+            date,
             status: 'Open',
-            notes
+            notes: notes.trim()
         });
 
         await logActivity('Maintenance request submitted', 'amber', {
@@ -60,18 +82,45 @@ const createTicket = async (req, res) => {
 
         res.status(201).json({ success: true, data: ticket });
     } catch (error) {
-        if (error.status === 503) return res.status(503).json({ success: false, message: 'Maintenance identifiers are unavailable. Contact the system administrator.' });
-        res.status(400).json({ success: false, message: 'Unable to process the maintenance request.' });
+        if (error?.code === 'IDENTIFIER_COUNTER_UNAVAILABLE') {
+            return res.status(503).json({ success: false, message: 'Maintenance identifiers are unavailable. Contact the system administrator.' });
+        }
+        res.status(500).json({ success: false, message: 'Unable to process the maintenance request.' });
     }
 };
 
 const updateTicket = async (req, res) => {
     if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (!isObjectIdString(req.params.id)) {
+        return res.status(400).json({ success: false, message: 'Invalid maintenance request ID.' });
+    }
+
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) return invalidFields(res);
+
+    const updates = {};
+    for (const field of ['room', 'issue', 'priority', 'status', 'notes']) {
+        if (!hasOwn(body, field)) continue;
+        const value = body[field];
+        if (field === 'room' || field === 'issue') {
+            if (!isNonBlankString(value)) return invalidFields(res);
+            updates[field] = value.trim();
+        } else if (field === 'notes') {
+            if (typeof value !== 'string') return invalidFields(res);
+            updates.notes = value.trim();
+        } else if (field === 'priority') {
+            if (typeof value !== 'string' || !PRIORITIES.includes(value)) return invalidFields(res);
+            updates.priority = value;
+        } else {
+            if (typeof value !== 'string' || !STATUSES.includes(value)) return invalidFields(res);
+            updates.status = value;
+        }
+    }
+
     try {
-        const { room, issue, priority, status, notes } = req.body;
         const ticket = await MaintenanceTicket.findByIdAndUpdate(
             req.params.id,
-            { room, issue, priority, status, notes },
+            updates,
             { new: true, runValidators: true }
         );
         if (!ticket) {
@@ -90,6 +139,9 @@ const updateTicket = async (req, res) => {
 
 const cancelOwnTicket = async (req, res) => {
     if (denyUnlessRole(req, res, 'student')) return;
+    if (!isObjectIdString(req.params.id)) {
+        return res.status(400).json({ success: false, message: 'Invalid maintenance request ID.' });
+    }
     if (!req.user.studentId) {
         return res.status(404).json({ success: false, message: 'Maintenance request not found.' });
     }
@@ -100,7 +152,12 @@ const cancelOwnTicket = async (req, res) => {
                 { $set: { status: 'Cancelled' } },
                 { new: true, runValidators: true, session }
             );
-            if (!updated) throw Object.assign(new Error('Pending maintenance request not found.'), { status: 404 });
+            if (!updated) {
+                throw Object.assign(new Error('Maintenance request not found.'), {
+                    code: 'MAINTENANCE_REQUEST_NOT_FOUND',
+                    status: 404
+                });
+            }
             await logActivity('Maintenance request cancelled by its student', 'slate', {
                 session, required: true, actor: req.user, action: 'maintenance.cancel',
                 resourceType: 'maintenance', resourceId: updated._id
@@ -109,7 +166,10 @@ const cancelOwnTicket = async (req, res) => {
         });
         return res.status(200).json({ success: true, data: ticket });
     } catch (error) {
-        return sendTransactionError(res, error, 'Unable to process the maintenance request.');
+        if (error?.code === 'MAINTENANCE_REQUEST_NOT_FOUND' || isTransactionUnavailable(error)) {
+            return sendTransactionError(res, error, 'Unable to process the maintenance request.');
+        }
+        return res.status(500).json({ success: false, message: 'Unable to process the maintenance request.' });
     }
 };
 
