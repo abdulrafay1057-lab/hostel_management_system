@@ -1,36 +1,133 @@
-import { Badge, Card, PageHeader, SampleNotice, StatCard, Button } from '../components/ui'
+import { useCallback, useEffect, useState } from 'react'
+import { Alert, Button, Card, PageHeader, StatCard } from '../components/ui'
 import { useStudents } from '../lib/students-context'
-import { money, sampleActivity, samplePayments, sampleRooms, sampleTickets } from '../lib/sample'
+import { activityApi, checkInApi, maintenanceApi, paymentsApi, roomsApi, type ActivityItem, type CheckInRecord, type Payment, type Room, type Ticket } from '../lib/api'
+import { money } from '../lib/sample'
+import { useAuth } from '../lib/auth-context'
 
 const dot: Record<string, string> = { brand: 'bg-brand-500', green: 'bg-emerald-500', amber: 'bg-amber-500', slate: 'bg-slate-400', red: 'bg-red-500' }
 
+function fmtTime(iso?: string) {
+  if (!iso) return 'Recently'
+  const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000))
+  if (diff < 1) return 'Just now'
+  if (diff < 60) return `${diff} min ago`
+  const hrs = Math.floor(diff / 60)
+  if (hrs < 24) return `${hrs} hr ago`
+  return `${Math.floor(hrs / 24)} d ago`
+}
+
 export default function Dashboard() {
-  const { students, loading, error } = useStudents()
-  const live = (v: number) => (loading ? '…' : error ? '–' : String(v))
+  const { user } = useAuth()
+  const { students, loading, error, reload: reloadStudents } = useStudents()
+  const [rooms, setRooms] = useState<Room[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [tickets, setTickets] = useState<Ticket[]>([])
+  const [activity, setActivity] = useState<ActivityItem[]>([])
+  const [activityError, setActivityError] = useState('')
+  const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
+  const [loadState, setLoadState] = useState({ rooms: 'loading', payments: 'loading', maintenance: 'loading', checkIns: 'loading', activity: 'loading' } as Record<string, 'loading' | 'loaded' | 'error'>)
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
+
+  const loadData = useCallback(async () => {
+    const keys = ['rooms', 'payments', 'maintenance']
+    if (user?.role === 'student') keys.push('checkIns')
+    if (user?.role === 'admin') keys.push('activity')
+    setLoadState((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, 'loading'])) }))
+    setLoadErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !keys.includes(key))))
+
+    const requests = await Promise.allSettled([roomsApi.list(), paymentsApi.list(), maintenanceApi.list()])
+    const setters = [setRooms, setPayments, setTickets] as const
+    const dataKeys = ['rooms', 'payments', 'maintenance']
+    requests.forEach((result, index) => {
+      const key = dataKeys[index]
+      if (result.status === 'fulfilled') {
+        setters[index](result.value as never)
+        setLoadState((current) => ({ ...current, [key]: 'loaded' }))
+      } else {
+        setLoadState((current) => ({ ...current, [key]: 'error' }))
+        setLoadErrors((current) => ({ ...current, [key]: result.reason instanceof Error ? result.reason.message : 'Request failed.' }))
+      }
+    })
+    if (user?.role === 'admin') {
+      setActivityError('')
+      try {
+        setActivity(await activityApi.list())
+        setLoadState((current) => ({ ...current, activity: 'loaded' }))
+      } catch (e) {
+        const message = e instanceof Error ? e.message : 'Request failed.'
+        setActivityError(message)
+        setLoadErrors((current) => ({ ...current, activity: message }))
+        setLoadState((current) => ({ ...current, activity: 'error' }))
+      }
+    }
+    if (user?.role === 'student') {
+      try {
+        setCheckIns(await checkInApi.list())
+        setLoadState((current) => ({ ...current, checkIns: 'loaded' }))
+      } catch (e) {
+        setLoadState((current) => ({ ...current, checkIns: 'error' }))
+        setLoadErrors((current) => ({ ...current, checkIns: e instanceof Error ? e.message : 'Request failed.' }))
+      }
+    }
+  }, [user?.role])
+  useEffect(() => { void loadData() }, [loadData])
+
+  const dataValue = (key: string, value: string | number) => loadState[key] === 'loading' ? '…' : loadState[key] === 'error' ? 'Unavailable' : String(value)
+  const failedData = Object.entries(loadErrors).filter(([key]) => key !== 'activity')
+
+  if (user?.role === 'student') {
+    return (
+      <>
+        <PageHeader title={`Welcome, ${user.name}`} description="Your hostel account at a glance." />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard label="My room" value={dataValue('rooms', rooms[0]?.number ? `Room ${rooms[0].number}` : 'Unassigned')} icon="bed" />
+          <StatCard label="My payments" value={dataValue('payments', payments.length)} hint="Your payment records" icon="card" />
+          <StatCard label="Check-in history" value={dataValue('checkIns', checkIns.length)} hint="Your recent records" icon="door" tone="blue" />
+          <StatCard label="My maintenance" value={dataValue('maintenance', tickets.filter((t) => t.status === 'Open' || t.status === 'In progress').length)} hint="Open or in progress" icon="wrench" tone="amber" />
+        </div>
+        {failedData.length > 0 && <Alert tone="error" title="Some dashboard data could not be loaded" action={<Button size="sm" variant="secondary" onClick={() => void loadData()}>Retry</Button>}>{failedData.map(([key, message]) => <p key={key}>{key === 'checkIns' ? 'Check-in history' : key}: {message}</p>)}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Card title="Room">
+            <p className="text-sm text-muted">{loadState.rooms === 'error' ? 'Room assignment could not be loaded.' : loadState.rooms === 'loading' ? 'Loading room assignment…' : rooms[0] ? `${rooms[0].type} · Floor ${rooms[0].floor}` : 'No room is currently assigned to your account.'}</p>
+            <Button className="mt-4" variant="secondary" onClick={() => (location.hash = '/rooms')}>View my room</Button>
+          </Card>
+          <Card title="Maintenance">
+            <p className="text-sm text-muted">View your requests or submit a new maintenance request.</p>
+            <Button className="mt-4" variant="secondary" onClick={() => (location.hash = '/maintenance')}>View my requests</Button>
+          </Card>
+        </div>
+      </>
+    )
+  }
+
+  const live = (v: number) => (loading ? '…' : error ? 'Unavailable' : String(v))
   const assigned = students.filter((s) => s.roomNumber).length
-  const cap = sampleRooms.reduce((a, r) => a + r.capacity, 0)
-  const occ = sampleRooms.reduce((a, r) => a + r.occupied, 0)
-  const unavail = sampleRooms.reduce((a, r) => a + r.unavailable, 0)
-  const pending = samplePayments.filter((p) => p.status === 'Overdue').reduce((a, p) => a + p.amount, 0)
-  const revenue = samplePayments.filter((p) => p.status === 'Paid').reduce((a, p) => a + p.amount, 0)
-  const open = sampleTickets.filter((t) => t.status !== 'Resolved').length
-  const pct = Math.round((occ / cap) * 100)
+  const cap = rooms.reduce((a, r) => a + r.capacity, 0)
+  const occ = rooms.reduce((a, r) => a + r.occupied, 0)
+  const unavail = rooms.reduce((a, r) => a + r.unavailable, 0)
+  const pending = payments.filter((p) => p.status === 'Overdue').reduce((a, p) => a + p.amount, 0)
+  const revenue = payments.filter((p) => p.status === 'Paid').reduce((a, p) => a + p.amount, 0)
+  const open = tickets.filter((t) => t.status !== 'Resolved').length
+  const pct = cap > 0 ? Math.round((occ / cap) * 100) : 0
+  const floors = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => a - b)
 
   return (
     <>
-      <PageHeader title="Good day, welcome back" description="Here is what is happening across the hostel today." actions={<Button icon="plus" onClick={() => (location.hash = '/students/new')}>Add student</Button>} />
-      {error && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Live student numbers are unavailable because the API cannot be reached. Open the Students page for details.</p>}
+      <PageHeader title="Good day, welcome back" description="Here is what is happening across the hostel today." actions={user?.role === 'admin' || user?.role === 'staff' ? <Button icon="plus" onClick={() => (location.hash = '/students/new')}>Add student</Button> : undefined} />
+      {(error || failedData.length > 0) && <Alert tone="error" title="Some live dashboard data is unavailable" action={<Button size="sm" variant="secondary" onClick={() => { void loadData(); void reloadStudents() }}>Retry failed data</Button>}>{error && <p>Students: {error.message}</p>}{failedData.map(([key, message]) => <p key={key}>{key}: {message}</p>)}</Alert>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard label="Total students" value={live(students.length)} hint="Live from /api/students" icon="users" />
-        <StatCard label="Assigned rooms" value={live(assigned)} hint="Students with a room number (live)" icon="door" tone="blue" />
-        <StatCard label="Available beds" value={String(cap - occ - unavail)} hint={`${cap} beds in sample rooms`} icon="bed" sample />
-        <StatCard label="Monthly revenue" value={money(revenue)} hint="Sample figure" icon="card" sample />
-        <StatCard label="Pending payments" value={money(pending)} hint="Overdue, sample figure" icon="alert" tone="red" sample />
-        <StatCard label="Maintenance requests" value={String(open)} hint="Open or in progress" icon="wrench" tone="amber" sample />
+        <StatCard label="Assigned rooms" value={live(assigned)} hint="Students with a room number" icon="door" tone="blue" />
+        <StatCard label="Available beds" value={dataValue('rooms', Math.max(0, cap - occ - unavail))} hint={loadState.rooms === 'loaded' ? `${cap} total beds across ${rooms.length} rooms` : undefined} icon="bed" />
+        <StatCard label="Revenue collected" value={dataValue('payments', money(revenue))} hint="Paid transactions" icon="card" />
+        <StatCard label="Pending payments" value={dataValue('payments', money(pending))} hint="Overdue balance" icon="alert" tone="red" />
+        <StatCard label="Maintenance requests" value={dataValue('maintenance', open)} hint="Open or in progress" icon="wrench" tone="amber" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-5">
-        <Card title="Occupancy by floor" className="lg:col-span-3" action={<Badge tone="amber">Sample</Badge>}>
+        <Card title="Occupancy by floor" className="lg:col-span-3">
+          {loadState.rooms === 'loading' ? <p className="py-8 text-center text-sm text-muted">Loading room occupancy…</p> : loadState.rooms === 'error' ? <p role="alert" className="py-8 text-center text-sm text-red-700">Room occupancy could not be loaded: {loadErrors.rooms}</p> : <>
           <div className="flex items-end gap-6">
             <div>
               <p className="text-4xl font-extrabold">{pct}%</p>
@@ -38,11 +135,11 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="mt-6 space-y-4" role="list">
-            {[1, 2, 3].map((f) => {
-              const rs = sampleRooms.filter((r) => r.floor === f)
+            {(floors.length ? floors : [1, 2, 3]).map((f) => {
+              const rs = rooms.filter((r) => r.floor === f)
               const c = rs.reduce((a, r) => a + r.capacity, 0)
               const o = rs.reduce((a, r) => a + r.occupied, 0)
-              const p = Math.round((o / c) * 100)
+              const p = c > 0 ? Math.round((o / c) * 100) : 0
               return (
                 <div key={f} role="listitem">
                   <div className="mb-1.5 flex justify-between text-sm"><span className="font-semibold">Floor {f}</span><span className="text-muted">{o}/{c} beds, {p}%</span></div>
@@ -53,19 +150,30 @@ export default function Dashboard() {
               )
             })}
           </div>
+          </>}
         </Card>
-        <Card title="Recent activity" className="lg:col-span-2" action={<Badge tone="amber">Sample</Badge>}>
-          <ul className="space-y-4">
-            {sampleActivity.map((a) => (
-              <li key={a.text} className="flex gap-3">
-                <span className={`mt-1.5 size-2.5 shrink-0 rounded-full ${dot[a.tone]}`} />
-                <div><p className="text-sm font-medium">{a.text}</p><p className="text-xs text-muted">{a.time}</p></div>
-              </li>
-            ))}
-          </ul>
-        </Card>
+        {user?.role === 'admin' && <Card title="Recent activity" action={<Button size="sm" variant="ghost" onClick={() => (location.hash = '/activity')}>View history</Button>} className="lg:col-span-2">
+          {loadState.activity === 'loading' ? <p className="text-sm text-muted">Loading activity…</p> : activityError ? (
+            <div role="alert" className="space-y-3 text-sm text-red-700"><p>Activity could not be loaded: {activityError}</p><Button size="sm" variant="secondary" onClick={() => void loadData()}>Retry</Button></div>
+          ) : activity.length === 0 ? (
+            <p className="text-sm text-muted">No recent activity recorded yet.</p>
+          ) : (
+            <ul className="space-y-4">
+              {activity.slice(0, 6).map((a, idx) => (
+                <li key={a._id ?? idx} className="flex gap-3">
+                  <span className={`mt-1.5 size-2.5 shrink-0 rounded-full ${dot[a.tone] ?? dot.brand}`} />
+                  <div>
+                    {a.action && <p className="text-xs font-semibold uppercase tracking-wide text-brand-700">{a.action.replace(/\./g, ' ')}</p>}
+                    <p className="text-sm font-medium">{a.text}</p>
+                    {(a.actorName || a.actorRole || a.resourceType) && <p className="text-xs text-muted">{[a.actorName, a.actorRole, a.resourceType && `${a.resourceType}${a.resourceId ? ` · ${a.resourceId}` : ''}`].filter(Boolean).join(' · ')}</p>}
+                    <p className="text-xs text-muted" title={a.createdAt ? new Date(a.createdAt).toLocaleString() : undefined}>{fmtTime(a.createdAt)}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>}
       </div>
-      <SampleNotice>Rooms, beds, payments, maintenance and activity are sample values. Student counts come from the live API.</SampleNotice>
     </>
   )
 }
