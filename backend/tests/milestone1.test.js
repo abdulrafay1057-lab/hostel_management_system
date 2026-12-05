@@ -1,0 +1,2666 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+const express = require('express');
+const mongoose = require('mongoose');
+
+const TEST_SECRET = 'test-only-secret-with-at-least-32-characters';
+const TEST_MONGO_URI = 'mongodb://127.0.0.1:27017/hms_test_only';
+
+process.env.JWT_SECRET = TEST_SECRET;
+process.env.MONGO_URI = TEST_MONGO_URI;
+process.env.CORS_ORIGINS = 'http://localhost:5173';
+process.env.REGISTRATION_CODE_TTL_HOURS = '24';
+
+const { validateEnvironment } = require('../config/env');
+const { verifyIndexReadiness } = require('../config/indexReadiness');
+const { hashPassword, signToken, verifyPassword, verifyToken } = require('../utils/auth');
+const User = require('../models/User');
+const Student = require('../models/Student');
+const RegistrationCode = require('../models/RegistrationCode');
+const Activity = require('../models/Activity');
+const Room = require('../models/Room');
+const CheckInRecord = require('../models/CheckInRecord');
+const Payment = require('../models/Payment');
+const MaintenanceTicket = require('../models/MaintenanceTicket');
+const IdentifierCounter = require('../models/IdentifierCounter');
+const authController = require('../controllers/authController');
+const { requireAuth, requireRole } = require('../middleware/authMiddleware');
+const { createRateLimiter } = require('../middleware/securityMiddleware');
+const { app, startServer } = require('../server');
+const { provisionAdmin } = require('../provisionAdmin');
+const seedDatabase = require('../seed');
+const { hashRegistrationCode } = require('../utils/registrationCode');
+const paymentController = require('../controllers/paymentController');
+const maintenanceController = require('../controllers/maintenanceController');
+const accountController = require('../controllers/accountController');
+const connectDB = require('../config/db');
+const { allocateIdentifier } = require('../utils/identifiers');
+
+const responseHarness = () => ({
+    statusCode: 200,
+    body: undefined,
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(body) {
+        this.body = body;
+        return this;
+    }
+});
+
+// These session/model doubles exercise controller flow only; they are not MongoDB transaction tests.
+const makeTransactionSession = ({ onCommit, onRollback, transactionError } = {}) => ({
+    async withTransaction(callback) {
+        if (transactionError) throw transactionError;
+        try {
+            const result = await callback();
+            if (onCommit) await onCommit();
+            return result;
+        } catch (error) {
+            if (onRollback) await onRollback(error);
+            throw error;
+        }
+    },
+    async endSession() {}
+});
+
+const mockSessionQuery = (result) => ({ session: async () => result });
+
+const indexCollection = (indexes) => ({
+    listIndexes() {
+        return { toArray: async () => indexes };
+    }
+});
+
+test('server fails clearly when JWT_SECRET is missing', () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-config-test-'));
+    const serverPath = path.resolve(__dirname, '../server.js');
+
+    try {
+        const result = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(serverPath)})`], {
+            cwd,
+            encoding: 'utf8',
+            env: {
+                PATH: process.env.PATH,
+                SYSTEMROOT: process.env.SYSTEMROOT,
+                JWT_SECRET: '',
+                MONGO_URI: TEST_MONGO_URI
+            }
+        });
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /JWT_SECRET must be configured/);
+        assert.doesNotMatch(result.stderr, /mongodb:\/\//i);
+    } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+    }
+});
+
+test('valid dedicated test authentication configuration is accepted', () => {
+    const config = validateEnvironment({ JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI });
+    assert.equal(config.jwtSecret, TEST_SECRET);
+    assert.equal(config.mongoUri, TEST_MONGO_URI);
+    assert.equal(config.registrationCodeTtlHours, 24);
+    assert.equal(validateEnvironment({ JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI, REGISTRATION_CODE_TTL_HOURS: '48' }).registrationCodeTtlHours, 48);
+    assert.throws(() => validateEnvironment({ JWT_SECRET: 'short', MONGO_URI: TEST_MONGO_URI }), /JWT_SECRET/);
+    assert.throws(() => validateEnvironment({ JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI, REGISTRATION_CODE_TTL_HOURS: '0' }), /REGISTRATION_CODE_TTL_HOURS/);
+});
+
+test('provisioning creates an administrator even when unrelated student accounts exist', async () => {
+    let created;
+    const existingStudents = [{ email: 'student@example.test', role: 'student' }];
+    const UserModel = {
+        async findOne(query) { return existingStudents.find((user) => query.email.test(user.email)) || null; },
+        async create(document) { created = document; existingStudents.push(document); return { _id: 'new-admin-id' }; }
+    };
+
+    const result = await provisionAdmin({
+        UserModel,
+        passwordHasher: (password) => `test-hash:${password}`,
+        env: { INITIAL_ADMIN_EMAIL: 'WARDEN@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' }
+    });
+
+    assert.equal(result.created, true);
+    assert.equal(created.email, 'warden@example.test');
+    assert.equal(created.role, 'admin');
+    assert.equal(created.passwordHash, 'test-hash:long-enough-test-password');
+    assert.equal(existingStudents[0].role, 'student');
+    assert.equal(existingStudents[1].role, 'admin');
+});
+
+test('provisioning refuses an email that already belongs to a student without changing it', async () => {
+    const existingUser = { _id: 'existing-student-id', role: 'student' };
+    let createCalled = false;
+    const UserModel = {
+        async findOne() { return existingUser; },
+        async create() { createCalled = true; throw new Error('Must not create or promote.'); }
+    };
+
+    const result = await provisionAdmin({
+        UserModel,
+        passwordHasher: () => 'unused',
+        env: { INITIAL_ADMIN_EMAIL: 'STUDENT@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' }
+    });
+
+    assert.deepEqual(result, { created: false, reason: 'account-exists' });
+    assert.equal(existingUser.role, 'student');
+    assert.equal(createCalled, false);
+});
+
+test('administrator provisioning requires explicit email and a long password', async () => {
+    const UserModel = { findOne() { throw new Error('Database must not be queried.'); } };
+    await assert.rejects(provisionAdmin({ UserModel, passwordHasher: () => '', env: {} }), /INITIAL_ADMIN_EMAIL/);
+    await assert.rejects(provisionAdmin({
+        UserModel,
+        passwordHasher: () => '',
+        env: { INITIAL_ADMIN_EMAIL: 'admin@example.test', INITIAL_ADMIN_PASSWORD: 'short' }
+    }), /INITIAL_ADMIN_PASSWORD/);
+});
+
+test('sample seeding refuses non-development environments before database access', async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test';
+    try {
+        await assert.rejects(seedDatabase(), /restricted to NODE_ENV=development/);
+    } finally {
+        if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = originalNodeEnv;
+    }
+});
+
+test('legacy users without isActive can still log in', async () => {
+    const originalFindOne = User.findOne;
+    const user = {
+        _id: 'test-user-id',
+        name: 'Test Student',
+        email: 'student@example.test',
+        role: 'student',
+        passwordHash: hashPassword('correct-password')
+    };
+    User.findOne = async () => user;
+
+    try {
+        const res = responseHarness();
+        await authController.login({ body: { email: user.email, password: 'correct-password' } }, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.body.success, true);
+        assert.equal(res.body.user.role, 'student');
+        assert.ok(verifyToken(res.body.token));
+        assert.equal(Object.hasOwn(res.body.user, 'passwordHash'), false);
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('active users can still log in', async () => {
+    const originalFindOne = User.findOne;
+    const user = {
+        _id: 'active-user-id',
+        name: 'Active Student',
+        email: 'active@example.test',
+        role: 'student',
+        isActive: true,
+        passwordHash: hashPassword('correct-password')
+    };
+    User.findOne = async () => user;
+
+    try {
+        const res = responseHarness();
+        await authController.login({ body: { email: user.email, password: 'correct-password' } }, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.body.success, true);
+        assert.ok(res.body.token);
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('disabled users cannot log in and receive no token', async () => {
+    const originalFindOne = User.findOne;
+    User.findOne = async () => ({
+        _id: 'disabled-user-id',
+        email: 'disabled@example.test',
+        role: 'student',
+        isActive: false,
+        passwordHash: hashPassword('correct-password')
+    });
+
+    try {
+        const res = responseHarness();
+        await authController.login({ body: { email: 'disabled@example.test', password: 'correct-password' } }, res);
+        assert.equal(res.statusCode, 401);
+        assert.deepEqual(res.body, { success: false, message: 'Invalid email or password.' });
+        assert.equal(Object.hasOwn(res.body, 'token'), false);
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('login rejects an incorrect password for an existing account', async () => {
+    const originalFindOne = User.findOne;
+    User.findOne = async () => ({
+        email: 'student@example.test',
+        passwordHash: hashPassword('correct-password')
+    });
+
+    try {
+        const res = responseHarness();
+        await authController.login({ body: { email: 'student@example.test', password: 'wrong-password' } }, res);
+        assert.equal(res.statusCode, 401);
+        assert.deepEqual(res.body, { success: false, message: 'Invalid email or password.' });
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('/auth/me includes only the linked Student document ID for Student accounts', async () => {
+    const originals = { userFind: User.findById, studentExists: Student.exists };
+    const studentId = new mongoose.Types.ObjectId();
+    const userId = new mongoose.Types.ObjectId();
+    User.findById = async (id) => {
+        assert.equal(String(id), String(userId));
+        return { _id: userId, name: 'Student Example', email: 'student@example.test', role: 'student', studentId };
+    };
+    Student.exists = async (filter) => {
+        assert.equal(String(filter._id), String(studentId));
+        return { _id: studentId };
+    };
+
+    try {
+        const res = responseHarness();
+        await authController.me({ user: { id: String(userId) } }, res);
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'name', 'role', 'studentId']);
+        assert.equal(res.body.user.studentId, String(studentId));
+        assert.equal(res.body.user.role, 'student');
+    } finally {
+        User.findById = originals.userFind;
+        Student.exists = originals.studentExists;
+    }
+});
+
+test('/auth/me preserves Admin and Staff user fields without adding studentId', async () => {
+    const originals = { userFind: User.findById, studentExists: Student.exists };
+    let role = 'admin';
+    User.findById = async () => ({ _id: new mongoose.Types.ObjectId(), name: 'Operator', email: 'operator@example.test', role });
+    Student.exists = async () => { throw new Error('Non-student accounts must not check a Student link.'); };
+
+    try {
+        for (role of ['admin', 'staff']) {
+            const res = responseHarness();
+            await authController.me({ user: { id: 'user-id' } }, res);
+            assert.equal(res.statusCode, 200);
+            assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'name', 'role']);
+            assert.equal(res.body.user.role, role);
+        }
+    } finally {
+        User.findById = originals.userFind;
+        Student.exists = originals.studentExists;
+    }
+});
+
+test('/auth/me omits missing, invalid, or deleted Student links without querying invalid IDs', async () => {
+    const originals = { userFind: User.findById, studentExists: Student.exists };
+    let currentUser;
+    let existsCalls = 0;
+    User.findById = async () => currentUser;
+    Student.exists = async (filter) => {
+        existsCalls += 1;
+        assert.equal(String(filter._id), String(currentUser.studentId));
+        return null;
+    };
+
+    try {
+        for (const studentId of [undefined, 'not-a-mongodb-id']) {
+            currentUser = { _id: new mongoose.Types.ObjectId(), name: 'Unlinked', email: 'student@example.test', role: 'student', studentId };
+            const res = responseHarness();
+            await authController.me({ user: { id: 'user-id' } }, res);
+            assert.equal(res.statusCode, 200);
+            assert.equal(Object.hasOwn(res.body.user, 'studentId'), false);
+        }
+        assert.equal(existsCalls, 0);
+
+        const deletedStudentId = new mongoose.Types.ObjectId();
+        currentUser = { _id: new mongoose.Types.ObjectId(), name: 'Orphaned', email: 'student@example.test', role: 'student', studentId: deletedStudentId };
+        const missingRecord = responseHarness();
+        await authController.me({ user: { id: 'user-id' } }, missingRecord);
+        assert.equal(missingRecord.statusCode, 200);
+        assert.equal(Object.hasOwn(missingRecord.body.user, 'studentId'), false);
+        assert.equal(existsCalls, 1);
+    } finally {
+        User.findById = originals.userFind;
+        Student.exists = originals.studentExists;
+    }
+});
+
+test('JWT verification accepts signed tokens and rejects tampered or expired tokens', () => {
+    const token = signToken({ id: 'test-user-id', role: 'student' }, 60);
+    assert.equal(verifyToken(token).id, 'test-user-id');
+    assert.equal(verifyToken(`${token.slice(0, -1)}x`), null);
+    assert.equal(verifyToken(signToken({ id: 'test-user-id' }, -1)), null);
+});
+
+test('auth middleware rejects missing, malformed, invalid and expired bearer tokens', async () => {
+    const originalFindById = User.findById;
+    let databaseQueried = false;
+    User.findById = () => { databaseQueried = true; throw new Error('Invalid tokens must not query users.'); };
+
+    try {
+        const expiredToken = signToken({ id: 'test-user-id' }, -1);
+        for (const authorization of [undefined, 'Basic abc', 'Bearer', 'Bearer invalid', `Bearer ${expiredToken}`]) {
+            const res = responseHarness();
+            let continued = false;
+            await requireAuth({ headers: { authorization } }, res, () => { continued = true; });
+            assert.equal(res.statusCode, 401);
+            assert.equal(continued, false);
+        }
+        assert.equal(databaseQueried, false);
+    } finally {
+        User.findById = originalFindById;
+    }
+});
+
+test('auth middleware rejects deleted and disabled accounts', async () => {
+    const originalFindById = User.findById;
+    let currentUser = null;
+    User.findById = () => ({ select: async () => currentUser });
+
+    try {
+        const token = `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin' })}`;
+        for (const account of [null, { _id: '507f1f77bcf86cd799439011', role: 'admin', isActive: false }]) {
+            currentUser = account;
+            const res = responseHarness();
+            let continued = false;
+            await requireAuth({ headers: { authorization: token } }, res, () => { continued = true; });
+            assert.equal(res.statusCode, 401);
+            assert.equal(continued, false);
+        }
+    } finally {
+        User.findById = originalFindById;
+    }
+});
+
+test('auth middleware attaches active database user and uses its current role', async () => {
+    const originalFindById = User.findById;
+    const currentUser = { _id: '507f1f77bcf86cd799439011', name: 'Current User', role: 'staff' };
+    let queriedId;
+    let selectedFields;
+    User.findById = (id) => {
+        queriedId = id;
+        return { select: async (fields) => { selectedFields = fields; return currentUser; } };
+    };
+
+    try {
+        const req = { headers: { authorization: `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin' })}` } };
+        const res = responseHarness();
+        let continued = false;
+        await requireAuth(req, res, () => { continued = true; });
+
+        assert.equal(continued, true);
+        assert.equal(queriedId, '507f1f77bcf86cd799439011');
+        assert.equal(selectedFields, '_id name email role isActive studentId');
+        assert.equal(req.user, currentUser);
+        assert.equal(req.user.role, 'staff');
+        assert.equal(req.user.isActive, undefined, 'legacy users without isActive remain active');
+
+        const outdatedRoleRes = responseHarness();
+        requireRole('admin')(req, outdatedRoleRes, () => {});
+        assert.equal(outdatedRoleRes.statusCode, 403);
+    } finally {
+        User.findById = originalFindById;
+    }
+});
+
+test('auth middleware rejects a signed token with an invalid user ID without querying the database', async () => {
+    const originalFindById = User.findById;
+    let databaseQueried = false;
+    User.findById = () => { databaseQueried = true; throw new Error('Invalid IDs must not query users.'); };
+
+    try {
+        const req = { headers: { authorization: `Bearer ${signToken({ id: 'not-an-object-id' })}` } };
+        const res = responseHarness();
+        let continued = false;
+        await requireAuth(req, res, () => { continued = true; });
+
+        assert.equal(res.statusCode, 401);
+        assert.equal(continued, false);
+        assert.equal(databaseQueried, false);
+    } finally {
+        User.findById = originalFindById;
+    }
+});
+
+test('role middleware allows matching roles and denies mismatches or missing users', () => {
+    const allowedRes = responseHarness();
+    let allowed = false;
+    requireRole('admin', 'staff')({ user: { role: 'staff' } }, allowedRes, () => { allowed = true; });
+    assert.equal(allowed, true);
+
+    const deniedRes = responseHarness();
+    requireRole('admin')({ user: { role: 'student' } }, deniedRes, () => {});
+    assert.equal(deniedRes.statusCode, 403);
+    assert.deepEqual(deniedRes.body, { success: false, message: 'You do not have permission to perform this action.' });
+
+    const missingRes = responseHarness();
+    requireRole('admin')({}, missingRes, () => {});
+    assert.equal(missingRes.statusCode, 401);
+});
+
+test('public registration rejects staff and admin roles before database access', async () => {
+    const originalFindOne = User.findOne;
+    let queried = false;
+    User.findOne = async () => { queried = true; return null; };
+
+    try {
+        for (const role of ['staff', 'admin', 'owner']) {
+            const res = responseHarness();
+            await authController.register({ body: { name: 'Test User', email: 'test@example.test', password: 'long-password', role } }, res);
+            assert.equal(res.statusCode, 400);
+            assert.equal(res.body.success, false);
+        }
+        assert.equal(queried, false);
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('public registration requires a registration code', async () => {
+    const originalFindOne = User.findOne;
+    let databaseQueried = false;
+    User.findOne = async () => { databaseQueried = true; return null; };
+
+    try {
+        const res = responseHarness();
+        await authController.register({
+            body: { email: 'new@example.test', password: 'test-password' }
+        }, res);
+        assert.equal(res.statusCode, 400);
+        assert.equal(databaseQueried, false);
+    } finally {
+        User.findOne = originalFindOne;
+    }
+});
+
+test('admin can generate codes for an eligible student without invalidating prior codes; only hashes are stored', async (t) => {
+    const originals = {
+        findStudent: Student.findById,
+        findUser: User.findOne,
+        createCode: RegistrationCode.create,
+        findUserById: User.findById,
+        activityCreate: Activity.create
+    };
+    const studentId = '507f1f77bcf86cd799439011';
+    const adminId = '507f1f77bcf86cd799439012';
+    const student = { _id: studentId, name: 'Test Student', email: 'student@example.test' };
+    const storedCodes = [];
+    const activityEntries = [];
+    let requestedStudent;
+    Student.findById = async (id) => { requestedStudent = id; return student; };
+    User.findOne = async () => null;
+    RegistrationCode.create = async (document) => { storedCodes.push(document); return document; };
+    Activity.create = async (document) => { activityEntries.push(document); return {}; };
+    User.findById = (id) => ({ select: async () => ({ _id: id, role: 'admin', isActive: true }) });
+
+    const appForTest = express();
+    appForTest.use('/api/auth', require('../routes/authRoutes'));
+    const server = appForTest.listen(0);
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        Student.findById = originals.findStudent;
+        User.findOne = originals.findUser;
+        RegistrationCode.create = originals.createCode;
+        User.findById = originals.findUserById;
+        Activity.create = originals.activityCreate;
+    });
+
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin' })}` }
+    });
+    const body = await response.json();
+    const secondResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin' })}` }
+    });
+    const secondBody = await secondResponse.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(secondResponse.status, 201);
+    assert.equal(requestedStudent, studentId);
+    assert.equal(body.student._id, studentId);
+    assert.equal(typeof body.registrationCode, 'string');
+    assert.equal(storedCodes.length, 2);
+    assert.notEqual(body.registrationCode, storedCodes[0].codeHash);
+    assert.equal(storedCodes[0].codeHash, hashRegistrationCode(body.registrationCode));
+    assert.equal(storedCodes[0].studentId, studentId);
+    assert.equal(storedCodes[0].createdBy, adminId);
+    assert.equal(storedCodes[0].expiresAt.getTime() - Date.now() <= 24 * 60 * 60 * 1000, true);
+    assert.notEqual(body.registrationCode, secondBody.registrationCode);
+    assert.equal(storedCodes[1].codeHash, hashRegistrationCode(secondBody.registrationCode));
+    assert.equal(Object.hasOwn(body, 'codeHash'), false);
+    assert.equal(activityEntries.length, 2);
+    assert.equal(activityEntries[0].action, 'registration_code.create');
+    assert.equal(activityEntries[0].resourceId, studentId);
+    assert.equal(JSON.stringify(activityEntries).includes(body.registrationCode), false);
+});
+
+test('registration code hash and student-link schema constraints are unique', () => {
+    assert.equal(RegistrationCode.schema.path('codeHash').options.unique, true);
+    assert.equal(RegistrationCode.schema.path('codeHash').options.select, false);
+    assert.equal(User.schema.path('studentId').options.unique, true);
+    assert.equal(User.schema.path('studentId').options.sparse, true);
+});
+
+test('index readiness accepts all required index definitions without creating indexes', async () => {
+    let createIndexCalls = 0;
+    const collections = {
+        User: indexCollection([
+            { key: { email: 1 }, unique: true },
+            { key: { studentId: 1 }, unique: true, sparse: true }
+        ]),
+        RegistrationCode: indexCollection([{ key: { codeHash: 1 }, unique: true }])
+    };
+    for (const collection of Object.values(collections)) {
+        collection.createIndex = async () => { createIndexCalls += 1; };
+    }
+
+    assert.equal(await verifyIndexReadiness(collections), true);
+    assert.equal(createIndexCalls, 0);
+});
+
+test('index readiness rejects missing and incompatible required indexes', async () => {
+    const collections = {
+        User: indexCollection([
+            { key: { email: 1 }, unique: false },
+            { key: { studentId: 1 }, unique: true, sparse: false }
+        ]),
+        RegistrationCode: indexCollection([])
+    };
+
+    await assert.rejects(verifyIndexReadiness(collections), (error) => {
+        assert.equal(error.name, 'IndexReadinessError');
+        assert.match(error.message, /User\.email/);
+        assert.match(error.message, /User\.studentId/);
+        assert.match(error.message, /RegistrationCode\.codeHash/);
+        assert.match(error.message, /will not create, replace, or drop indexes/);
+        return true;
+    });
+});
+
+test('server does not listen or accept registration traffic when index readiness fails', async () => {
+    let listenCalled = false;
+    let disconnectCalled = false;
+    const incompleteCollections = {
+        User: indexCollection([]),
+        RegistrationCode: indexCollection([])
+    };
+
+    await assert.rejects(startServer({
+        connect: async () => {},
+        verifyIndexes: () => verifyIndexReadiness(incompleteCollections),
+        disconnect: async () => { disconnectCalled = true; },
+        listen: async () => { listenCalled = true; },
+        port: 0
+    }), /Database index readiness failed/);
+    assert.equal(listenCalled, false);
+    assert.equal(disconnectCalled, true);
+});
+
+test('staff and students receive 403 when attempting to generate registration codes', async (t) => {
+    const originalFindById = User.findById;
+    const originalStudentFind = Student.findById;
+    let studentLookups = 0;
+    User.findById = (id) => ({
+        select: async () => ({ _id: id, role: id.endsWith('013') ? 'staff' : 'student', isActive: true })
+    });
+    Student.findById = async () => { studentLookups += 1; return null; };
+
+    const appForTest = express();
+    appForTest.use('/api/auth', require('../routes/authRoutes'));
+    const server = appForTest.listen(0);
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        User.findById = originalFindById;
+        Student.findById = originalStudentFind;
+    });
+
+    const studentId = '507f1f77bcf86cd799439011';
+    for (const [id, role] of [['507f1f77bcf86cd799439013', 'staff'], ['507f1f77bcf86cd799439014', 'student']]) {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${signToken({ id, role })}` }
+        });
+        assert.equal(response.status, 403);
+    }
+    assert.equal(studentLookups, 0);
+});
+
+test('registration-code generation rejects nonexistent and already-linked students', async () => {
+    const originals = { findStudent: Student.findById, findUser: User.findOne, createCode: RegistrationCode.create };
+    let currentStudent = null;
+    let codeCreated = false;
+    Student.findById = async () => currentStudent;
+    User.findOne = async () => ({ _id: 'linked-user' });
+    RegistrationCode.create = async () => { codeCreated = true; };
+
+    try {
+        const missingRes = responseHarness();
+        await authController.createRegistrationCode({ params: { studentId: '507f1f77bcf86cd799439011' }, user: { _id: 'admin-id' } }, missingRes);
+        assert.equal(missingRes.statusCode, 404);
+
+        currentStudent = { _id: '507f1f77bcf86cd799439011', name: 'Student', email: 'student@example.test' };
+        const linkedRes = responseHarness();
+        await authController.createRegistrationCode({ params: { studentId: currentStudent._id }, user: { _id: 'admin-id' } }, linkedRes);
+        assert.equal(linkedRes.statusCode, 409);
+        assert.equal(codeCreated, false);
+    } finally {
+        Student.findById = originals.findStudent;
+        User.findOne = originals.findUser;
+        RegistrationCode.create = originals.createCode;
+    }
+});
+
+test('valid registration code creates a student account linked to its associated student', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        userCreate: User.create,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        activityCreate: Activity.create,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Linked Student', email: 'linked@example.test' };
+    const code = { _id: 'code-record-id', studentId: student._id, expiresAt: new Date(Date.now() + 60_000) };
+    const plaintext = 'valid-registration-code';
+    let created;
+    let activityDocument;
+    let activityOptions;
+    const session = makeTransactionSession();
+    mongoose.startSession = async () => session;
+    User.findOne = () => mockSessionQuery(null);
+    User.create = async (documents, options) => {
+        assert.equal(options.session, session);
+        created = documents[0];
+        return [{ _id: 'new-user-id', ...created }];
+    };
+    Student.findById = () => mockSessionQuery(student);
+    RegistrationCode.findOne = (query) => ({
+        select() { return this; },
+        async session(receivedSession) {
+            assert.equal(receivedSession, session);
+            assert.equal(query.codeHash, hashRegistrationCode(plaintext));
+            assert.equal(query.consumedAt, null);
+            assert.ok(query.expiresAt.$gt instanceof Date);
+            return code;
+        }
+    });
+    RegistrationCode.findOneAndUpdate = (query, update) => ({
+        async session(receivedSession) {
+            assert.equal(receivedSession, session);
+            assert.equal(query._id, code._id);
+            assert.equal(update.$set.consumedAt instanceof Date, true);
+            return code;
+        }
+    });
+    Activity.create = async (documents, options) => { activityDocument = documents[0]; activityOptions = options; return []; };
+
+    try {
+        const res = responseHarness();
+        await authController.register({ body: { registrationCode: plaintext, email: student.email, password: 'strong-passphrase' } }, res);
+        assert.equal(res.statusCode, 201);
+        assert.equal(created.name, student.name);
+        assert.equal(created.email, student.email);
+        assert.equal(created.role, 'student');
+        assert.equal(created.studentId, student._id);
+        assert.ok(res.body.token);
+        assert.equal(activityOptions.session, session);
+        assert.equal(activityDocument.action, 'account.register');
+        assert.equal(activityDocument.actorId, 'new-user-id');
+        assert.equal(activityDocument.actorRole, 'student');
+        assert.equal(activityDocument.resourceType, 'user');
+        assert.equal(activityDocument.resourceId, 'new-user-id');
+        assert.doesNotMatch(JSON.stringify(activityDocument), /strong-passphrase|valid-registration-code/);
+    } finally {
+        User.findOne = originals.userFindOne;
+        User.create = originals.userCreate;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        Activity.create = originals.activityCreate;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('invalid, expired, and reused registration codes are rejected', async () => {
+    const originals = { codeFind: RegistrationCode.findOne, startSession: mongoose.startSession };
+    let lookupCount = 0;
+    const session = makeTransactionSession();
+    mongoose.startSession = async () => session;
+    RegistrationCode.findOne = (query) => ({
+        select() { return this; },
+        async session(receivedSession) {
+            lookupCount += 1;
+            assert.equal(receivedSession, session);
+            assert.equal(query.consumedAt, null);
+            assert.ok(query.expiresAt.$gt instanceof Date);
+            return null;
+        }
+    });
+
+    try {
+        for (const registrationCode of ['invalid-code', 'expired-code', 'used-code']) {
+            const res = responseHarness();
+            await authController.register({ body: { registrationCode, email: 'student@example.test', password: 'long-password' } }, res);
+            assert.equal(res.statusCode, 400);
+            assert.match(res.body.message, /invalid, expired, or already used/);
+        }
+        assert.equal(lookupCount, 3);
+    } finally {
+        RegistrationCode.findOne = originals.codeFind;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('registration rejects duplicate email, missing fields, submitted student IDs, and privileged roles', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Student', email: 'student@example.test' };
+    const code = { _id: 'code-record-id', studentId: student._id };
+    let consumeCalls = 0;
+    const session = makeTransactionSession();
+    mongoose.startSession = async () => session;
+    RegistrationCode.findOne = () => ({ select() { return this; }, session: async () => code });
+    Student.findById = () => mockSessionQuery(student);
+    User.findOne = (query) => mockSessionQuery(query.email ? { _id: 'existing-user' } : null);
+    RegistrationCode.findOneAndUpdate = () => ({ session: async () => { consumeCalls += 1; return code; } });
+
+    try {
+        const missing = responseHarness();
+        await authController.register({ body: { email: 'student@example.test', password: 'long-password' } }, missing);
+        assert.equal(missing.statusCode, 400);
+
+        for (const body of [
+            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', studentId: '507f1f77bcf86cd799439099' },
+            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', role: 'staff' },
+            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', role: 'admin' }
+        ]) {
+            const res = responseHarness();
+            await authController.register({ body }, res);
+            assert.equal(res.statusCode, 400);
+        }
+
+        const duplicate = responseHarness();
+        await authController.register({ body: { registrationCode: 'valid', email: 'student@example.test', password: 'long-password' } }, duplicate);
+        assert.equal(duplicate.statusCode, 409);
+        assert.equal(consumeCalls, 0);
+    } finally {
+        User.findOne = originals.userFindOne;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('concurrent registration attempts cannot consume the same code successfully', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        userCreate: User.create,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        activityCreate: Activity.create,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Concurrent Student', email: 'concurrent@example.test' };
+    const code = { _id: 'one-code-record', studentId: student._id };
+    let consumed = false;
+    let createCalls = 0;
+    mongoose.startSession = async () => makeTransactionSession();
+    User.findOne = () => mockSessionQuery(null);
+    User.create = async (documents) => {
+        createCalls += 1;
+        return [{ _id: `user-${createCalls}`, ...documents[0] }];
+    };
+    Student.findById = () => mockSessionQuery(student);
+    RegistrationCode.findOne = () => ({ select() { return this; }, session: async () => code });
+    RegistrationCode.findOneAndUpdate = () => ({
+        session: async () => {
+            if (consumed) return null;
+            consumed = true;
+            return code;
+        }
+    });
+    Activity.create = async () => ({});
+
+    try {
+        const requests = [1, 2].map(() => {
+            const res = responseHarness();
+            return authController.register({ body: { registrationCode: 'same-code', email: student.email, password: 'long-password' } }, res)
+                .then(() => res);
+        });
+        const responses = await Promise.all(requests);
+        assert.deepEqual(responses.map((res) => res.statusCode).sort(), [201, 400]);
+        assert.equal(createCalls, 1);
+    } finally {
+        User.findOne = originals.userFindOne;
+        User.create = originals.userCreate;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        Activity.create = originals.activityCreate;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('User creation failure rolls back registration-code consumption', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        userCreate: User.create,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Rollback Student', email: 'rollback@example.test' };
+    const code = { _id: 'rollback-code', studentId: student._id };
+    let consumed = false;
+    let rolledBack = false;
+    const session = makeTransactionSession({ onRollback: () => { rolledBack = true; consumed = false; } });
+    mongoose.startSession = async () => session;
+    RegistrationCode.findOne = () => ({ select() { return this; }, session: async () => code });
+    Student.findById = () => mockSessionQuery(student);
+    User.findOne = () => mockSessionQuery(null);
+    RegistrationCode.findOneAndUpdate = () => ({ session: async () => { consumed = true; return code; } });
+    User.create = async () => { throw new Error('Simulated User insert failure.'); };
+
+    try {
+        const res = responseHarness();
+        await authController.register({ body: { registrationCode: 'rollback-code', email: student.email, password: 'long-password' } }, res);
+        assert.equal(res.statusCode, 500);
+        assert.equal(rolledBack, true);
+        assert.equal(consumed, false);
+    } finally {
+        User.findOne = originals.userFindOne;
+        User.create = originals.userCreate;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('duplicate email and studentId insert errors return 409 and roll back code consumption', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        userCreate: User.create,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Duplicate Student', email: 'duplicate@example.test' };
+
+    try {
+        for (const duplicateField of ['email', 'studentId']) {
+            const code = { _id: `duplicate-${duplicateField}`, studentId: student._id };
+            let consumed = false;
+            let rolledBack = false;
+            mongoose.startSession = async () => makeTransactionSession({ onRollback: () => { rolledBack = true; consumed = false; } });
+            RegistrationCode.findOne = () => ({ select() { return this; }, session: async () => code });
+            Student.findById = () => mockSessionQuery(student);
+            User.findOne = () => mockSessionQuery(null);
+            RegistrationCode.findOneAndUpdate = () => ({ session: async () => { consumed = true; return code; } });
+            User.create = async () => {
+                const error = new Error('Simulated duplicate key.');
+                error.code = 11000;
+                error.keyPattern = { [duplicateField]: 1 };
+                throw error;
+            };
+
+            const res = responseHarness();
+            await authController.register({ body: { registrationCode: `code-${duplicateField}`, email: student.email, password: 'long-password' } }, res);
+            assert.equal(res.statusCode, 409);
+            assert.deepEqual(res.body, { success: false, message: 'An account already exists for this email or student.' });
+            assert.equal(rolledBack, true);
+            assert.equal(consumed, false);
+        }
+    } finally {
+        User.findOne = originals.userFindOne;
+        User.create = originals.userCreate;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('different codes for the same student redeem concurrently with at most one account', async () => {
+    const originals = {
+        userFindOne: User.findOne,
+        userCreate: User.create,
+        studentFind: Student.findById,
+        codeFind: RegistrationCode.findOne,
+        codeConsume: RegistrationCode.findOneAndUpdate,
+        activityCreate: Activity.create,
+        startSession: mongoose.startSession
+    };
+    const student = { _id: '507f1f77bcf86cd799439011', name: 'Two Codes Student', email: 'two-codes@example.test' };
+    const records = new Map([
+        [hashRegistrationCode('code-one'), { _id: 'code-one-id', studentId: student._id, consumed: false }],
+        [hashRegistrationCode('code-two'), { _id: 'code-two-id', studentId: student._id, consumed: false }]
+    ]);
+    const users = [];
+    let nextUserId = 0;
+    mongoose.startSession = async () => {
+        const session = makeTransactionSession({
+            onRollback: () => {
+                if (session.codeRecord) session.codeRecord.consumed = false;
+                if (session.insertedUser) users.splice(users.indexOf(session.insertedUser), 1);
+            }
+        });
+        return session;
+    };
+    RegistrationCode.findOne = (query) => ({
+        select() { return this; },
+        async session(session) {
+            const record = records.get(query.codeHash);
+            session.codeRecord = record;
+            return record && !record.consumed ? record : null;
+        }
+    });
+    RegistrationCode.findOneAndUpdate = (query) => ({
+        async session(session) {
+            const record = Array.from(records.values()).find((item) => item._id === query._id);
+            if (!record || record.consumed) return null;
+            record.consumed = true;
+            session.codeRecord = record;
+            return record;
+        }
+    });
+    Student.findById = () => mockSessionQuery(student);
+    User.findOne = () => mockSessionQuery(null);
+    User.create = async (documents, { session }) => {
+        const document = documents[0];
+        if (users.some((user) => user.email === document.email || String(user.studentId) === String(document.studentId))) {
+            const error = new Error('Mock unique index violation.');
+            error.code = 11000;
+            throw error;
+        }
+        const createdUser = { _id: `linked-${++nextUserId}`, ...document };
+        users.push(createdUser);
+        session.insertedUser = createdUser;
+        return [createdUser];
+    };
+    Activity.create = async () => ({});
+
+    try {
+        const results = await Promise.all(['code-one', 'code-two'].map((registrationCode) => {
+            const res = responseHarness();
+            return authController.register({ body: { registrationCode, email: student.email, password: 'long-password' } }, res)
+                .then(() => res);
+        }));
+
+        assert.deepEqual(results.map((res) => res.statusCode).sort(), [201, 409]);
+        assert.equal(users.length, 1);
+        assert.equal(Array.from(records.values()).filter((record) => record.consumed).length, 1);
+    } finally {
+        User.findOne = originals.userFindOne;
+        User.create = originals.userCreate;
+        Student.findById = originals.studentFind;
+        RegistrationCode.findOne = originals.codeFind;
+        RegistrationCode.findOneAndUpdate = originals.codeConsume;
+        Activity.create = originals.activityCreate;
+        mongoose.startSession = originals.startSession;
+    }
+});
+
+test('transaction-unavailable errors return 503 without a non-transactional fallback', async () => {
+    const originals = {
+        startSession: mongoose.startSession,
+        codeFind: RegistrationCode.findOne,
+        userCreate: User.create
+    };
+    let codeLookupCalls = 0;
+    let userCreateCalls = 0;
+    const unavailable = Object.assign(new Error('Transaction numbers are only allowed on a replica set member or mongos'), {
+        code: 20,
+        codeName: 'IllegalOperation'
+    });
+    mongoose.startSession = async () => makeTransactionSession({ transactionError: unavailable });
+    RegistrationCode.findOne = () => { codeLookupCalls += 1; throw new Error('No fallback query expected.'); };
+    User.create = async () => { userCreateCalls += 1; };
+
+    try {
+        const res = responseHarness();
+        await authController.register({ body: { registrationCode: 'valid-code', email: 'student@example.test', password: 'long-password' } }, res);
+        assert.equal(res.statusCode, 503);
+        assert.match(res.body.message, /replica set or sharded deployment/);
+        assert.equal(codeLookupCalls, 0);
+        assert.equal(userCreateCalls, 0);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        RegistrationCode.findOne = originals.codeFind;
+        User.create = originals.userCreate;
+    }
+});
+
+test('authentication rate limiter rejects requests beyond its configured window limit', () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 1 });
+    let continued = 0;
+    const req = { ip: 'test-client', socket: { remoteAddress: 'test-client' } };
+    const res = {
+        statusCode: 200,
+        headers: {},
+        set(name, value) { this.headers[name] = value; return this; },
+        status(code) { this.statusCode = code; return this; },
+        json(body) { this.body = body; return this; }
+    };
+
+    limiter(req, res, () => { continued += 1; });
+    limiter(req, res, () => { continued += 1; });
+
+    assert.equal(continued, 1);
+    assert.equal(res.statusCode, 429);
+    assert.ok(res.headers['Retry-After']);
+});
+
+test('authentication rate limiter cleans expired entries and caps unique addresses', async () => {
+    const cleanupLimiter = createRateLimiter({ windowMs: 5, max: 1, maxEntries: 1, cleanupIntervalMs: 0 });
+    const invoke = (limiter, ip) => {
+        const res = {
+            statusCode: 200,
+            set() { return this; },
+            status(code) { this.statusCode = code; return this; },
+            json() { return this; }
+        };
+        limiter({ ip, socket: { remoteAddress: ip } }, res, () => {});
+        return res.statusCode;
+    };
+
+    assert.equal(invoke(cleanupLimiter, 'first-client'), 200);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(invoke(cleanupLimiter, 'second-client'), 200);
+
+    const boundedLimiter = createRateLimiter({ windowMs: 60_000, max: 1, maxEntries: 1 });
+    assert.equal(invoke(boundedLimiter, 'known-client'), 200);
+    assert.equal(invoke(boundedLimiter, 'new-client'), 429);
+});
+
+test('API app protects routes and applies the configured CORS policy without connecting to MongoDB', async (t) => {
+    const server = app.listen(0);
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const unauthorized = await fetch(`${baseUrl}/api/students`);
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get('x-content-type-options'), 'nosniff');
+
+    const allowed = await fetch(`${baseUrl}/api/test`, { headers: { Origin: 'http://localhost:5173' } });
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+
+    const rejected = await fetch(`${baseUrl}/api/test`, { headers: { Origin: 'https://untrusted.example' } });
+    assert.equal(rejected.status, 403);
+    assert.deepEqual(await rejected.json(), { success: false, message: 'Origin is not allowed.' });
+
+    const oversized = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: 'x'.repeat(33 * 1024) })
+    });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(await oversized.json(), { success: false, message: 'Request body is too large.' });
+
+    const malformed = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{'
+    });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { success: false, message: 'Invalid JSON request body.' });
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+        const response = await fetch(`${baseUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Forwarded-For': `198.51.100.${attempt + 1}`
+            },
+            body: JSON.stringify({ email: '', password: '' })
+        });
+        assert.equal(response.status, 400);
+    }
+    const limited = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+        body: JSON.stringify({ email: '', password: '' })
+    });
+    assert.equal(limited.status, 429);
+    assert.ok(limited.headers.get('retry-after'));
+
+    const missingRoute = await fetch(`${baseUrl}/not-a-route`);
+    assert.equal(missingRoute.status, 404);
+    assert.deepEqual(await missingRoute.json(), { success: false, message: 'Route not found.' });
+    assert.equal(Object.hasOwn(require('../server'), 'config'), false);
+});
+
+test('database schemas enforce required values, references, date formats, and room capacity', async () => {
+    assert.equal(User.schema.path('studentId').options.ref, 'Student');
+    assert.equal(Payment.schema.path('studentId').options.ref, 'Student');
+    assert.equal(Payment.schema.path('studentId').options.default, undefined);
+    assert.equal(MaintenanceTicket.schema.path('studentId').options.ref, 'Student');
+    assert.equal(MaintenanceTicket.schema.path('studentId').options.default, undefined);
+    assert.equal(CheckInRecord.schema.path('studentId').options.ref, 'Student');
+
+    const missingStudent = new Student({ email: 'x@example.test' });
+    await assert.rejects(missingStudent.validate(), (error) => Boolean(error.errors.name && error.errors.registrationNumber && error.errors.phone && error.errors.department));
+
+    const invalidDate = new Payment({ transactionId: 'TX-test', student: 'Test', reg: 'REG-test', description: 'Rent', amount: 10, date: '2025-02-30' });
+    await assert.rejects(invalidDate.validate(), (error) => Boolean(error.errors.date));
+    const invalidAmount = new Payment({ transactionId: 'TX-test2', student: 'Test', reg: 'REG-test', description: 'Rent', amount: Infinity, date: '2025-02-28' });
+    await assert.rejects(invalidAmount.validate(), (error) => Boolean(error.errors.amount));
+
+    const missingCheckInDetails = new CheckInRecord({ studentId: new mongoose.Types.ObjectId(), studentName: 'Test', type: 'checkin', date: '2025-02-28', roomNumber: '101' });
+    await assert.rejects(missingCheckInDetails.validate(), (error) => Boolean(error.errors.bed && error.errors.idDocument));
+    const invalidCheckout = new CheckInRecord({ studentId: new mongoose.Types.ObjectId(), studentName: 'Test', type: 'checkout', date: '2025-02-28', roomNumber: '101' });
+    await assert.rejects(invalidCheckout.validate(), (error) => Boolean(error.errors.keysReturned));
+
+    const overfull = new Room({ number: 'T-1', type: 'Double', floor: 1, capacity: 2, occupied: 2, unavailable: 1 });
+    await assert.rejects(overfull.validate(), (error) => Boolean(error.errors.occupied));
+    const nonIntegerFloor = new Room({ number: 'T-2', type: 'Single', floor: 1.5, capacity: 1 });
+    await assert.rejects(nonIntegerFloor.validate(), (error) => Boolean(error.errors.floor));
+});
+
+test('database schemas declare unique integrity and query-supporting indexes', () => {
+    const keysOf = (model) => model.schema.indexes().map(([keys, options]) => ({ keys, options }));
+    assert.ok(keysOf(Student).some(({ keys, options }) => keys.email === 1 && options.unique));
+    assert.ok(keysOf(Student).some(({ keys, options }) => keys.registrationNumber === 1 && options.unique));
+    assert.ok(keysOf(Room).some(({ keys, options }) => keys.number === 1 && options.unique));
+    assert.ok(keysOf(Payment).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
+    assert.ok(keysOf(MaintenanceTicket).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
+    assert.ok(keysOf(CheckInRecord).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
+    assert.ok(keysOf(Activity).some(({ keys }) => keys.createdAt === -1));
+    assert.equal(User.schema.path('studentId').options.unique, true);
+    assert.equal(User.schema.path('studentId').options.sparse, true);
+    assert.equal(RegistrationCode.schema.path('codeHash').options.unique, true);
+    assert.equal(Student.schema.path('roomNumber').instance, 'String');
+    assert.equal(Room.schema.path('occupants').instance, 'Array');
+});
+
+test('development seed links sample payments and skips samples without matching Students', async () => {
+    const originals = {
+        nodeEnv: process.env.NODE_ENV,
+        studentCount: Student.countDocuments, studentInsert: Student.insertMany, studentFind: Student.find,
+        roomCount: Room.countDocuments, roomInsert: Room.insertMany,
+        paymentCount: Payment.countDocuments, paymentInsert: Payment.insertMany,
+        ticketCount: MaintenanceTicket.countDocuments, ticketInsert: MaintenanceTicket.insertMany,
+        activityCount: Activity.countDocuments, activityInsert: Activity.insertMany
+    };
+    const inserted = {};
+    process.env.NODE_ENV = 'development';
+    Student.countDocuments = async () => 1;
+    Student.insertMany = async () => { throw new Error('Existing Student data must not be overwritten.'); };
+    Student.find = async () => [{ _id: new mongoose.Types.ObjectId(), name: 'Canonical Seed Student', registrationNumber: 'REG-2201' }];
+    Room.countDocuments = async () => 1;
+    Room.insertMany = async () => { throw new Error('Existing Room data must not be overwritten.'); };
+    Payment.countDocuments = async () => 0;
+    Payment.insertMany = async (rows) => { inserted.payments = rows; };
+    MaintenanceTicket.countDocuments = async () => 1;
+    MaintenanceTicket.insertMany = async () => { throw new Error('Existing maintenance data must not be overwritten.'); };
+    Activity.countDocuments = async () => 1;
+    Activity.insertMany = async () => { throw new Error('Existing activity data must not be overwritten.'); };
+    try {
+        await seedDatabase();
+        assert.ok(inserted.payments.length > 0);
+        assert.ok(inserted.payments.every((payment) => payment.studentId && payment.student === 'Canonical Seed Student'));
+        assert.ok(inserted.payments.every((payment) => payment.reg === 'REG-2201'));
+    } finally {
+        if (originals.nodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = originals.nodeEnv;
+        Student.countDocuments = originals.studentCount; Student.insertMany = originals.studentInsert; Student.find = originals.studentFind;
+        Room.countDocuments = originals.roomCount; Room.insertMany = originals.roomInsert;
+        Payment.countDocuments = originals.paymentCount; Payment.insertMany = originals.paymentInsert;
+        MaintenanceTicket.countDocuments = originals.ticketCount; MaintenanceTicket.insertMany = originals.ticketInsert;
+        Activity.countDocuments = originals.activityCount; Activity.insertMany = originals.activityInsert;
+    }
+});
+
+test('database connection errors are sanitized and do not expose the configured URI', async () => {
+    const originalConnect = mongoose.connect;
+    const secretUri = 'mongodb://private-user:private-password@example.invalid:27017/private-db';
+    mongoose.connect = async () => { throw new Error(`Connection rejected: ${secretUri}`); };
+    try {
+        await assert.rejects(connectDB(), (error) => {
+            assert.match(error.message, /Verify MONGO_URI and database availability/);
+            assert.doesNotMatch(error.message, /private-user|private-password|example\.invalid/);
+            return true;
+        });
+    } finally {
+        mongoose.connect = originalConnect;
+    }
+});
+
+test('payment creation stores the canonical Student reference and legacy string fields', async () => {
+    const originals = { findOne: Student.findOne, count: Payment.countDocuments, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create, activity: Activity.create };
+    const student = { _id: new mongoose.Types.ObjectId(), name: 'Canonical Student', registrationNumber: 'REG-1' };
+    let inserted;
+    let activity;
+    let countCalls = 0;
+    Student.findOne = async () => student;
+    Payment.countDocuments = async () => { countCalls += 1; throw new Error('count-based fallback must not run'); };
+    IdentifierCounter.findOneAndUpdate = async (filter, update) => {
+        assert.deepEqual(filter, { _id: 'payment' });
+        assert.deepEqual(update, { $inc: { sequence: 1 } });
+        return { sequence: 1 };
+    };
+    Payment.create = async (document) => { inserted = document; return document; };
+    Activity.create = async (document) => { activity = document; };
+    try {
+        const res = responseHarness();
+        await paymentController.createPayment({ user: { _id: new mongoose.Types.ObjectId(), name: 'Staff User', role: 'staff' }, body: { student: 'untrusted display', reg: ' REG-1 ', description: 'Rent', amount: 50, date: '2025-06-01' } }, res);
+        assert.equal(res.statusCode, 201);
+        assert.equal(countCalls, 0);
+        assert.equal(String(inserted.studentId), String(student._id));
+        assert.equal(inserted.student, student.name);
+        assert.equal(inserted.reg, student.registrationNumber);
+        assert.equal(inserted.transactionId, 'TX-1043');
+        assert.equal(activity.action, 'payment.create');
+        assert.equal(activity.actorRole, 'staff');
+        assert.equal(String(activity.resourceId), String(inserted._id));
+        assert.equal(Object.hasOwn(activity, 'amount'), false);
+        assert.equal(JSON.stringify(activity).includes('Canonical Student'), false);
+    } finally {
+        Student.findOne = originals.findOne;
+        Payment.countDocuments = originals.count;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('payment creation rejects a client-supplied transaction ID without creating a record', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create };
+    let studentLookupCalls = 0;
+    let counterCalls = 0;
+    let paymentCreateCalls = 0;
+    Student.findOne = async () => { studentLookupCalls += 1; return { _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' }; };
+    IdentifierCounter.findOneAndUpdate = async () => { counterCalls += 1; return { sequence: 1 }; };
+    Payment.create = async () => { paymentCreateCalls += 1; };
+    try {
+        const res = responseHarness();
+        await paymentController.createPayment({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 50, date: '2025-06-01', transactionId: 'TX-client' }
+        }, res);
+        assert.equal(res.statusCode, 400);
+        assert.equal(res.body.message, 'Transaction IDs are assigned by the server.');
+        assert.equal(studentLookupCalls, 0);
+        assert.equal(counterCalls, 0);
+        assert.equal(paymentCreateCalls, 0);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+    }
+});
+
+test('payment creation does not create a record when transaction ID allocation fails', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create };
+    const student = { _id: new mongoose.Types.ObjectId(), name: 'Student', registrationNumber: 'REG-1' };
+    let paymentCreateCalls = 0;
+    Student.findOne = async () => student;
+    IdentifierCounter.findOneAndUpdate = async () => null;
+    Payment.create = async () => { paymentCreateCalls += 1; };
+    try {
+        const res = responseHarness();
+        await paymentController.createPayment({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 50, date: '2025-06-01' }
+        }, res);
+        assert.equal(res.statusCode, 503);
+        assert.equal(paymentCreateCalls, 0);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+    }
+});
+
+test('payment creation retains role authorization and required-field validation', async () => {
+    const originals = { findOne: Student.findOne, counter: IdentifierCounter.findOneAndUpdate, create: Payment.create };
+    let studentLookupCalls = 0;
+    let paymentCreateCalls = 0;
+    Student.findOne = async () => { studentLookupCalls += 1; return null; };
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: 1 });
+    Payment.create = async () => { paymentCreateCalls += 1; };
+    try {
+        const forbiddenResponse = responseHarness();
+        await paymentController.createPayment({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'student' },
+            body: { student: 'Student', reg: 'REG-1', description: 'Rent', amount: 50, date: '2025-06-01' }
+        }, forbiddenResponse);
+        assert.equal(forbiddenResponse.statusCode, 403);
+        assert.equal(studentLookupCalls, 0);
+
+        const invalidResponse = responseHarness();
+        await paymentController.createPayment({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: {}
+        }, invalidResponse);
+        assert.equal(invalidResponse.statusCode, 400);
+        assert.equal(invalidResponse.body.message, 'All payment fields are required.');
+        assert.equal(studentLookupCalls, 0);
+        assert.equal(paymentCreateCalls, 0);
+    } finally {
+        Student.findOne = originals.findOne;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        Payment.create = originals.create;
+    }
+});
+
+test('student maintenance creation takes its optional Student reference from authenticated user context', async () => {
+    const originals = { count: MaintenanceTicket.countDocuments, counter: IdentifierCounter.findOneAndUpdate, create: MaintenanceTicket.create, activity: Activity.create, studentExists: Student.exists };
+    const studentId = new mongoose.Types.ObjectId();
+    let inserted;
+    let countCalls = 0;
+    MaintenanceTicket.countDocuments = async () => { countCalls += 1; throw new Error('count-based fallback must not run'); };
+    IdentifierCounter.findOneAndUpdate = async (filter) => { assert.deepEqual(filter, { _id: 'maintenance' }); return { sequence: 1 }; };
+    MaintenanceTicket.create = async (document) => { inserted = document; return document; };
+    Activity.create = async () => ({});
+    Student.exists = async () => true;
+    try {
+        const res = responseHarness();
+        await maintenanceController.createTicket({
+            user: { role: 'student', studentId },
+            body: { room: '101', issue: 'Light', studentId: new mongoose.Types.ObjectId() }
+        }, res);
+        assert.equal(res.statusCode, 201);
+        assert.equal(countCalls, 0);
+        assert.equal(String(inserted.studentId), String(studentId));
+        assert.equal(inserted.ticketId, 'MR-32');
+        assert.equal(inserted.priority, 'Medium');
+        assert.equal(inserted.status, 'Open');
+    } finally {
+        MaintenanceTicket.countDocuments = originals.count;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+        Student.exists = originals.studentExists;
+    }
+});
+
+test('student maintenance creation rejects client-supplied priority and status without writing', async () => {
+    const originals = { counter: IdentifierCounter.findOneAndUpdate, create: MaintenanceTicket.create, activity: Activity.create, studentExists: Student.exists };
+    let createCalls = 0;
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: 1 });
+    MaintenanceTicket.create = async () => { createCalls += 1; return {}; };
+    Activity.create = async () => ({});
+    Student.exists = async () => true;
+    try {
+        for (const unauthorizedField of [{ priority: 'High' }, { status: 'Resolved' }, { priority: 'Low', status: 'Cancelled' }]) {
+            const res = responseHarness();
+            await maintenanceController.createTicket({
+                user: { role: 'student', studentId: new mongoose.Types.ObjectId() },
+                body: { room: '101', issue: 'Light is broken', ...unauthorizedField }
+            }, res);
+            assert.equal(res.statusCode, 400);
+            assert.match(res.body.message, /cannot set maintenance priority or status/i);
+        }
+        assert.equal(createCalls, 0);
+    } finally {
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+        Student.exists = originals.studentExists;
+    }
+});
+
+test('admin and staff may still choose maintenance priority on creation', async () => {
+    const originals = { count: MaintenanceTicket.countDocuments, counter: IdentifierCounter.findOneAndUpdate, create: MaintenanceTicket.create, activity: Activity.create };
+    let inserted;
+    let sequence = 0;
+    let countCalls = 0;
+    MaintenanceTicket.countDocuments = async () => { countCalls += 1; throw new Error('count-based fallback must not run'); };
+    IdentifierCounter.findOneAndUpdate = async () => ({ sequence: ++sequence });
+    MaintenanceTicket.create = async (document) => { inserted = document; return document; };
+    Activity.create = async () => ({});
+    try {
+        for (const role of ['admin', 'staff']) {
+            const res = responseHarness();
+            await maintenanceController.createTicket({
+                user: { role },
+                body: { room: '101', issue: 'Light is broken', priority: 'High' }
+            }, res);
+            assert.equal(res.statusCode, 201);
+            assert.equal(countCalls, 0);
+            assert.equal(inserted.priority, 'High');
+            assert.equal(inserted.status, 'Open');
+        }
+    } finally {
+        MaintenanceTicket.countDocuments = originals.count;
+        IdentifierCounter.findOneAndUpdate = originals.counter;
+        MaintenanceTicket.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('atomic identifier allocator returns unique formatted values and propagates the supplied session', async () => {
+    const original = IdentifierCounter.findOneAndUpdate;
+    const sequences = { payment: 0, maintenance: 0 };
+    const calls = [];
+    IdentifierCounter.findOneAndUpdate = async (filter, update, options) => {
+        calls.push({ filter, update, options });
+        sequences[filter._id] += 1;
+        return { sequence: sequences[filter._id] };
+    };
+    const session = { marker: 'same-session' };
+    try {
+        const allocations = await Promise.all([
+            allocateIdentifier('payment'),
+            allocateIdentifier('payment'),
+            allocateIdentifier('maintenance', { session }),
+            allocateIdentifier('maintenance', { session })
+        ]);
+        assert.deepEqual(allocations, ['TX-1043', 'TX-1044', 'MR-32', 'MR-33']);
+        assert.equal(new Set(allocations).size, allocations.length);
+        assert.deepEqual(calls[0].update, { $inc: { sequence: 1 } });
+        assert.equal(calls.some(({ options }) => options.upsert === true), false);
+        assert.equal(calls[2].options.session, session);
+        assert.equal(calls[3].options.session, session);
+    } finally {
+        IdentifierCounter.findOneAndUpdate = original;
+    }
+});
+
+test('missing identifier counter fails safely without a count fallback', async () => {
+    const original = IdentifierCounter.findOneAndUpdate;
+    let allocationCalls = 0;
+    IdentifierCounter.findOneAndUpdate = async () => { allocationCalls += 1; return null; };
+    try {
+        await assert.rejects(allocateIdentifier('payment'), (error) => {
+            assert.equal(error.code, 'IDENTIFIER_COUNTER_UNAVAILABLE');
+            assert.equal(error.status, 503);
+            return true;
+        });
+        assert.equal(allocationCalls, 1);
+        IdentifierCounter.findOneAndUpdate = async () => { throw new Error('internal database detail'); };
+        await assert.rejects(allocateIdentifier('payment'), (error) => {
+            assert.equal(error.code, 'IDENTIFIER_COUNTER_UNAVAILABLE');
+            assert.equal(error.status, 503);
+            assert.doesNotMatch(error.message, /internal database detail/);
+            return true;
+        });
+    } finally {
+        IdentifierCounter.findOneAndUpdate = original;
+    }
+});
+
+test('new Room creation initializes occupancy fields and rejects client occupancy snapshots', async () => {
+    const originals = { startSession: mongoose.startSession, save: Room.prototype.save, activity: Activity.create };
+    const session = makeTransactionSession();
+    const createdRooms = [];
+    mongoose.startSession = async () => session;
+    Room.prototype.save = async function save(options) {
+        assert.equal(options.session, session);
+        createdRooms.push(this.toObject());
+        return this;
+    };
+    Activity.create = async (_documents, options) => { assert.equal(options.session, session); };
+    try {
+        const createRoom = require('../controllers/roomController').createRoom;
+        const valid = responseHarness();
+        await createRoom({ user: { role: 'staff' }, body: { number: '901', type: 'Double', floor: 9, capacity: 2 } }, valid);
+        assert.equal(valid.statusCode, 201);
+        assert.equal(createdRooms.length, 1);
+        assert.equal(createdRooms[0].occupied, 0);
+        assert.equal(createdRooms[0].unavailable, 0);
+        assert.deepEqual(createdRooms[0].occupants, []);
+
+        for (const fieldValue of [{ occupied: 1 }, { unavailable: 1 }, { occupants: ['Fabricated Resident'] }]) {
+            const rejected = responseHarness();
+            await createRoom({ user: { role: 'staff' }, body: { number: '902', type: 'Double', floor: 9, capacity: 2, ...fieldValue } }, rejected);
+            assert.equal(rejected.statusCode, 400);
+            assert.equal(createdRooms.length, 1);
+        }
+    } finally {
+        mongoose.startSession = originals.startSession;
+        Room.prototype.save = originals.save;
+        Activity.create = originals.activity;
+    }
+});
+
+const createRoleApi = (t, role, studentId) => {
+    const originalFindById = User.findById;
+    const user = { _id: new mongoose.Types.ObjectId(), role, isActive: true, studentId };
+    User.findById = () => ({ select: async () => user });
+    const api = express();
+    api.use(express.json());
+    api.use('/api/students', require('../routes/studentRoutes'));
+    api.use('/api/rooms', require('../routes/roomRoutes'));
+    api.use('/api/checkin', require('../routes/checkInRoutes'));
+    api.use('/api/payments', require('../routes/paymentRoutes'));
+    api.use('/api/maintenance', require('../routes/maintenanceRoutes'));
+    api.use('/api/accounts', require('../routes/accountRoutes'));
+    api.use('/api/activity', require('../routes/activityRoutes'));
+    const server = api.listen(0);
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        User.findById = originalFindById;
+    });
+    return {
+        user,
+        request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+            ...options,
+            headers: {
+                Authorization: `Bearer ${signToken({ id: String(user._id) })}`,
+                ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+                ...(options.headers || {})
+            }
+        })
+    };
+};
+
+const installMockTransaction = (state) => {
+    const originalStartSession = mongoose.startSession;
+    const session = {
+        async withTransaction(callback) {
+            const before = structuredClone(state);
+            try {
+                return await callback(session);
+            } catch (error) {
+                for (const key of Object.keys(state)) delete state[key];
+                Object.assign(state, before);
+                throw error;
+            }
+        },
+        async endSession() {}
+    };
+    mongoose.startSession = async () => session;
+    return () => { mongoose.startSession = originalStartSession; };
+};
+
+const valueQuery = (value) => ({ session: async () => value });
+
+test('student role cannot assign rooms or invoke check-in/check-out operations', async (t) => {
+    const api = createRoleApi(t, 'student', new mongoose.Types.ObjectId());
+    const [assignment, checkIn, checkOut] = await Promise.all([
+        api.request('/api/rooms/101/assign', { method: 'POST', body: JSON.stringify({ studentId: new mongoose.Types.ObjectId() }) }),
+        api.request('/api/checkin/in', { method: 'POST', body: JSON.stringify({ studentId: new mongoose.Types.ObjectId() }) }),
+        api.request('/api/checkin/out', { method: 'POST', body: JSON.stringify({ studentId: new mongoose.Types.ObjectId() }) })
+    ]);
+    assert.deepEqual([assignment.status, checkIn.status, checkOut.status], [403, 403, 403]);
+});
+
+test('student reads are filtered by linked Student ID and cannot edit another Student', async (t) => {
+    const studentId = new mongoose.Types.ObjectId();
+    const api = createRoleApi(t, 'student', studentId);
+    const originals = { paymentFind: Payment.find, ticketFind: MaintenanceTicket.find, recordFind: CheckInRecord.find, studentFind: Student.findById, studentUpdate: Student.findOneAndUpdate };
+    const filters = {};
+    const emptySorted = () => ({ sort: async () => [] });
+    Payment.find = (filter) => { filters.payments = filter; return emptySorted(); };
+    MaintenanceTicket.find = (filter) => { filters.tickets = filter; return emptySorted(); };
+    CheckInRecord.find = (filter) => ({ sort: () => ({ limit: async () => { filters.checkins = filter; return []; } }) });
+    let crossStudentLookup = 0;
+    Student.findById = () => { crossStudentLookup += 1; throw new Error('Cross-student lookup should not happen.'); };
+    Student.findOneAndUpdate = async () => { throw new Error('Cross-student update should not happen.'); };
+    try {
+        assert.equal((await api.request('/api/payments')).status, 200);
+        assert.equal((await api.request('/api/maintenance')).status, 200);
+        assert.equal((await api.request('/api/checkin')).status, 200);
+        assert.equal((await api.request(`/api/students/${new mongoose.Types.ObjectId()}`)).status, 404);
+        assert.equal((await api.request(`/api/students/${new mongoose.Types.ObjectId()}`, { method: 'PUT', body: JSON.stringify({ phone: '555-0100' }) })).status, 404);
+        const protectedUpdate = await api.request(`/api/students/${studentId}`, { method: 'PUT', body: JSON.stringify({ name: 'Changed Name', roomNumber: '999', role: 'admin' }) });
+        assert.equal(protectedUpdate.status, 400);
+        assert.equal(crossStudentLookup, 0);
+        for (const filter of Object.values(filters)) assert.equal(String(filter.studentId), String(studentId));
+    } finally {
+        Payment.find = originals.paymentFind;
+        MaintenanceTicket.find = originals.ticketFind;
+        CheckInRecord.find = originals.recordFind;
+        Student.findById = originals.studentFind;
+        Student.findOneAndUpdate = originals.studentUpdate;
+    }
+});
+
+test('student room view is limited to the assigned room and redacts occupant names', async (t) => {
+    const studentId = new mongoose.Types.ObjectId();
+    const api = createRoleApi(t, 'student', studentId);
+    const originals = { studentFind: Student.findById, roomFind: Room.findOne };
+    Student.findById = () => ({ select: async () => ({ roomNumber: '101' }) });
+    Room.findOne = async () => ({ toObject: () => ({ number: '101', capacity: 2, occupants: ['Other Student'] }) });
+    try {
+        const response = await api.request('/api/rooms');
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.deepEqual(body.data, [{ number: '101', capacity: 2 }]);
+    } finally {
+        Student.findById = originals.studentFind;
+        Room.findOne = originals.roomFind;
+    }
+});
+
+test('student maintenance cancellation query is bound to their Student ID and pending state', async (t) => {
+    const studentId = new mongoose.Types.ObjectId();
+    const api = createRoleApi(t, 'student', studentId);
+    const originalStartSession = mongoose.startSession;
+    const originalFindOneAndUpdate = MaintenanceTicket.findOneAndUpdate;
+    mongoose.startSession = async () => ({ withTransaction: async (callback) => callback({}), endSession: async () => {} });
+    let filter;
+    MaintenanceTicket.findOneAndUpdate = async (query) => { filter = query; return null; };
+    try {
+        const response = await api.request(`/api/maintenance/${new mongoose.Types.ObjectId()}/cancel`, { method: 'PATCH' });
+        assert.equal(response.status, 404);
+        assert.equal(String(filter.studentId), String(studentId));
+        assert.equal(filter.status, 'Open');
+    } finally {
+        mongoose.startSession = originalStartSession;
+        MaintenanceTicket.findOneAndUpdate = originalFindOneAndUpdate;
+    }
+});
+
+test('staff cannot delete students or read activity logs; reports remain unavailable', async (t) => {
+    const api = createRoleApi(t, 'staff');
+    assert.equal((await api.request(`/api/students/${new mongoose.Types.ObjectId()}`, { method: 'DELETE' })).status, 403);
+    assert.equal((await api.request('/api/activity')).status, 403);
+    assert.equal((await api.request('/api/reports')).status, 404);
+});
+
+test('Admin activity retrieval applies a bounded limit, descending order, and a safe projection', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originalFind = Activity.find;
+    let projection;
+    let sort;
+    let limit;
+    const rows = [{
+        _id: 'activity-id', text: 'Staff account created', tone: 'brand', actorId: 'actor-id', actorName: 'Admin',
+        actorRole: 'admin', action: 'staff_account.create', resourceType: 'user', resourceId: 'target-id',
+        createdAt: new Date('2025-01-01T00:00:00Z'), passwordHash: 'must-not-leak', token: 'must-not-leak', registrationCode: 'must-not-leak'
+    }];
+    Activity.find = () => ({
+        select(fields) { projection = fields; return this; },
+        sort(value) { sort = value; return this; },
+        limit(value) { limit = value; return Promise.resolve(rows); }
+    });
+    try {
+        const response = await api.request('/api/activity?limit=5000');
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(limit, 100);
+        assert.deepEqual(sort, { createdAt: -1, _id: -1 });
+        assert.equal(projection.includes('passwordHash'), false);
+        assert.equal(body.data[0].action, 'staff_account.create');
+        assert.equal(body.data[0].actorName, 'Admin');
+        assert.equal(body.data[0].resourceId, 'target-id');
+        assert.equal(JSON.stringify(body).includes('must-not-leak'), false);
+    } finally {
+        Activity.find = originalFind;
+    }
+});
+
+test('Staff, Students, and unauthenticated requests cannot retrieve activity history', async (t) => {
+    for (const role of ['staff', 'student']) {
+        const api = createRoleApi(t, role, role === 'student' ? new mongoose.Types.ObjectId() : undefined);
+        assert.equal((await api.request('/api/activity')).status, 403);
+    }
+    const api = createRoleApi(t, 'admin');
+    assert.equal((await api.request('/api/activity', { headers: { Authorization: '' } })).status, 401);
+});
+
+test('activity logger stores safe event metadata with the supplied transaction session', async () => {
+    const logActivity = require('../utils/logActivity');
+    const originalCreate = Activity.create;
+    const session = { id: 'activity-session' };
+    let document;
+    let options;
+    Activity.create = async (documents, receivedOptions) => { document = documents[0]; options = receivedOptions; };
+    try {
+        await logActivity('Student contact details updated', 'brand', {
+            session, required: true, actor: { _id: 'actor-id', name: 'Student', role: 'student' },
+            action: 'student.contact.update', resourceType: 'student', resourceId: 'student-id'
+        });
+        assert.equal(options.session, session);
+        assert.deepEqual(document, {
+            text: 'Student contact details updated', tone: 'brand', actorId: 'actor-id', actorName: 'Student',
+            actorRole: 'student', action: 'student.contact.update', resourceType: 'student', resourceId: 'student-id'
+        });
+        assert.equal(JSON.stringify(document).includes('password'), false);
+        assert.equal(JSON.stringify(document).includes('token'), false);
+    } finally {
+        Activity.create = originalCreate;
+    }
+});
+
+test('admin and staff retain access to operational list reads', async (t) => {
+    const originals = {
+        studentFind: Student.find,
+        roomFind: Room.find,
+        checkinFind: CheckInRecord.find,
+        paymentFind: Payment.find,
+        ticketFind: MaintenanceTicket.find
+    };
+    Student.find = async () => [];
+    Room.find = () => ({ sort: async () => [] });
+    CheckInRecord.find = () => ({ sort: () => ({ limit: async () => [] }) });
+    Payment.find = () => ({ sort: async () => [] });
+    MaintenanceTicket.find = () => ({ sort: async () => [] });
+    try {
+        for (const role of ['admin', 'staff']) {
+            const api = createRoleApi(t, role);
+            for (const path of ['/api/students', '/api/rooms', '/api/checkin', '/api/payments', '/api/maintenance']) {
+                assert.equal((await api.request(path)).status, 200, `${role} should retain ${path} read access`);
+            }
+            assert.equal((await api.request('/api/checkin/in', { method: 'POST', body: '{}' })).status, 400, `${role} should pass the check-in role gate`);
+            assert.equal((await api.request('/api/payments', { method: 'POST', body: '{}' })).status, 400, `${role} should pass the payment role gate`);
+            assert.equal((await api.request('/api/maintenance', { method: 'POST', body: '{}' })).status, 400, `${role} should pass the maintenance role gate`);
+            assert.equal((await api.request('/api/students', { method: 'POST', body: '{}' })).status, 400, `${role} should pass the student-create role gate`);
+        }
+    } finally {
+        Student.find = originals.studentFind;
+        Room.find = originals.roomFind;
+        CheckInRecord.find = originals.checkinFind;
+        Payment.find = originals.paymentFind;
+        MaintenanceTicket.find = originals.ticketFind;
+    }
+});
+
+test('admin can create Staff with a hashed password and receives no credential fields', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originals = { findOne: User.findOne, create: User.create, activity: Activity.create };
+    const id = new mongoose.Types.ObjectId();
+    let inserted;
+    let activity;
+    User.findOne = async (filter) => { assert.equal(filter.email, 'new.staff@example.com'); return null; };
+    User.create = async (document) => { inserted = document; return { _id: id, ...document, createdAt: new Date('2025-01-01T00:00:00Z') }; };
+    Activity.create = async (document) => { activity = document; };
+    try {
+        const response = await api.request('/api/accounts/staff', {
+            method: 'POST',
+            body: JSON.stringify({ name: 'New Staff', email: ' New.Staff@Example.com ', password: 'secure-pass-1' })
+        });
+        const body = await response.json();
+        assert.equal(response.status, 201);
+        assert.equal(inserted.role, 'staff');
+        assert.equal(inserted.isActive, true);
+        assert.notEqual(inserted.passwordHash, 'secure-pass-1');
+        assert.equal(verifyPassword('secure-pass-1', inserted.passwordHash), true);
+        assert.deepEqual(body.data, {
+            _id: String(id), name: 'New Staff', email: 'new.staff@example.com', role: 'staff',
+            isActive: true, createdAt: '2025-01-01T00:00:00.000Z'
+        });
+        assert.equal(JSON.stringify(body).includes('passwordHash'), false);
+        assert.equal(JSON.stringify(body).includes('secure-pass-1'), false);
+        assert.equal(activity.action, 'staff_account.create');
+        assert.equal(activity.actorRole, 'admin');
+        assert.equal(String(activity.resourceId), String(id));
+        assert.equal(JSON.stringify(activity).includes('secure-pass-1'), false);
+    } finally {
+        User.findOne = originals.findOne;
+        User.create = originals.create;
+        Activity.create = originals.activity;
+    }
+});
+
+test('Staff and Students cannot create, list, or disable accounts; unauthenticated access is denied', async (t) => {
+    const staffApi = createRoleApi(t, 'staff');
+    const studentApi = createRoleApi(t, 'student', new mongoose.Types.ObjectId());
+    const paths = [
+        ['/api/accounts/staff', { method: 'GET' }],
+        ['/api/accounts/staff', { method: 'POST', body: JSON.stringify({ name: 'X', email: 'x@example.com', password: 'abcdef' }) }],
+        [`/api/accounts/staff/${new mongoose.Types.ObjectId()}/disable`, { method: 'PATCH' }]
+    ];
+    for (const api of [staffApi, studentApi]) {
+        for (const [path, options] of paths) {
+            assert.equal((await api.request(path, options)).status, 403);
+        }
+    }
+    const unauthenticated = await staffApi.request('/api/accounts/staff', { headers: { Authorization: '' } });
+    assert.equal(unauthenticated.status, 401);
+});
+
+test('staff creation rejects client-supplied roles and duplicate email addresses', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originals = { findOne: User.findOne, create: User.create };
+    let createCalls = 0;
+    User.findOne = async (filter) => filter.email === 'taken@example.com' ? { _id: new mongoose.Types.ObjectId() } : null;
+    User.create = async () => { createCalls += 1; throw Object.assign(new Error('duplicate'), { code: 11000 }); };
+    try {
+        const escalation = await api.request('/api/accounts/staff', {
+            method: 'POST', body: JSON.stringify({ name: 'Admin Try', email: 'admin.try@example.com', password: 'abcdef', role: 'admin' })
+        });
+        assert.equal(escalation.status, 400);
+        const duplicate = await api.request('/api/accounts/staff', {
+            method: 'POST', body: JSON.stringify({ name: 'Taken', email: 'taken@example.com', password: 'abcdef' })
+        });
+        assert.equal(duplicate.status, 409);
+        assert.equal(createCalls, 0);
+    } finally {
+        User.findOne = originals.findOne;
+        User.create = originals.create;
+    }
+});
+
+test('Staff creation returns 409 when User.create encounters a duplicate-key race', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originals = {
+        findOne: User.findOne,
+        create: User.create,
+        findOneAndUpdate: User.findOneAndUpdate,
+        updateOne: User.updateOne,
+        deleteOne: User.deleteOne,
+        deleteMany: User.deleteMany
+    };
+    let lookupCalls = 0;
+    let createCalls = 0;
+    let unintendedWrites = 0;
+    User.findOne = async (filter) => {
+        lookupCalls += 1;
+        assert.deepEqual(filter, { email: 'race@example.com' });
+        return null;
+    };
+    User.create = async () => {
+        createCalls += 1;
+        throw Object.assign(new Error('duplicate key'), { code: 11000 });
+    };
+    User.findOneAndUpdate = User.updateOne = User.deleteOne = User.deleteMany = async () => {
+        unintendedWrites += 1;
+    };
+    try {
+        const response = await api.request('/api/accounts/staff', {
+            method: 'POST',
+            body: JSON.stringify({ name: 'Race Staff', email: 'Race@Example.com', password: 'secure-pass-1' })
+        });
+        const body = await response.json();
+        assert.equal(response.status, 409);
+        assert.equal(lookupCalls, 1);
+        assert.equal(createCalls, 1);
+        assert.equal(unintendedWrites, 0);
+        const serialized = JSON.stringify(body);
+        assert.equal(Object.hasOwn(body, 'data'), false);
+        assert.equal(Object.hasOwn(body, 'token'), false);
+        assert.equal(serialized.includes('passwordHash'), false);
+        assert.equal(serialized.includes('secure-pass-1'), false);
+    } finally {
+        User.findOne = originals.findOne;
+        User.create = originals.create;
+        User.findOneAndUpdate = originals.findOneAndUpdate;
+        User.updateOne = originals.updateOne;
+        User.deleteOne = originals.deleteOne;
+        User.deleteMany = originals.deleteMany;
+    }
+});
+
+test('admin can list only safe Staff account fields and active status', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originalFind = User.find;
+    let filter;
+    let projection;
+    const rows = [{ _id: new mongoose.Types.ObjectId(), name: 'Staff One', email: 'one@example.com', passwordHash: 'secret-hash', role: 'staff', isActive: false }];
+    User.find = (query) => {
+        filter = query;
+        return { select(fields) { projection = fields; return { sort: async () => rows }; } };
+    };
+    try {
+        const response = await api.request('/api/accounts/staff');
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.deepEqual(filter, { role: 'staff' });
+        assert.equal(projection.includes('passwordHash'), false);
+        assert.equal(body.data.length, 1);
+        assert.equal(body.data[0].role, 'staff');
+        assert.equal(body.data[0].isActive, false);
+        assert.equal(JSON.stringify(body).includes('secret-hash'), false);
+    } finally {
+        User.find = originalFind;
+    }
+});
+
+test('admin can disable Staff without deleting historical records or changing Admin accounts', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originals = { findOneAndUpdate: User.findOneAndUpdate, studentDelete: Student.deleteMany, checkInDelete: CheckInRecord.deleteMany, paymentDelete: Payment.deleteMany, ticketDelete: MaintenanceTicket.deleteMany, activity: Activity.create };
+    const targetId = new mongoose.Types.ObjectId();
+    let filter;
+    let update;
+    let options;
+    const history = { students: [{ id: 's1' }], checkIns: [{ id: 'c1' }], payments: [{ id: 'p1' }], tickets: [{ id: 'm1' }] };
+    let historyDeleteCalls = 0;
+    Activity.create = async () => ({});
+    User.findOneAndUpdate = (query, change, opts) => {
+        filter = query; update = change; options = opts;
+        return { select: async () => ({ _id: targetId, name: 'Staff One', email: 'one@example.com', role: 'staff', isActive: false }) };
+    };
+    Student.deleteMany = CheckInRecord.deleteMany = Payment.deleteMany = MaintenanceTicket.deleteMany = async () => { historyDeleteCalls += 1; };
+    try {
+        const response = await api.request(`/api/accounts/staff/${targetId}/disable`, { method: 'PATCH' });
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.deepEqual(filter, { _id: String(targetId), role: 'staff' });
+        assert.deepEqual(update, { $set: { isActive: false } });
+        assert.equal(options.new, true);
+        assert.equal(body.data.isActive, false);
+        assert.equal(historyDeleteCalls, 0);
+        assert.equal(Object.values(history).flat().length, 4);
+
+        const selfDisable = await api.request(`/api/accounts/staff/${api.user._id}/disable`, { method: 'PATCH' });
+        assert.equal(selfDisable.status, 400);
+    } finally {
+        User.findOneAndUpdate = originals.findOneAndUpdate;
+        Student.deleteMany = originals.studentDelete;
+        CheckInRecord.deleteMany = originals.checkInDelete;
+        Payment.deleteMany = originals.paymentDelete;
+        MaintenanceTicket.deleteMany = originals.ticketDelete;
+        Activity.create = originals.activity;
+    }
+});
+
+test('disabled accounts cannot access authenticated account-management APIs', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    api.user.isActive = false;
+    assert.equal((await api.request('/api/accounts/staff')).status, 401);
+});
+
+test('room bed claim uses a conditional capacity update under the supplied session', async () => {
+    const { claimRoomBed } = require('../utils/roomHelpers');
+    const originalFindOneAndUpdate = Room.findOneAndUpdate;
+    const originalActivityCreate = Activity.create;
+    const state = { capacity: 1, occupied: 0, unavailable: 0, occupants: [] };
+    const session = { id: 'mock-session' };
+    let observedFilter;
+    let observedOptions;
+    let activityDocument;
+    let activityOptions;
+    Activity.create = async (documents, options) => { activityDocument = documents[0]; activityOptions = options; return []; };
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        observedFilter = filter;
+        observedOptions = options;
+        if (state.occupied + state.unavailable >= state.capacity) return null;
+        state.occupied += 1;
+        state.occupants.push('Student');
+        return { _id: 'room-record-id', number: '101', ...state };
+    };
+    try {
+        const results = await Promise.all([
+            claimRoomBed('101', { name: 'Student' }, { session, actor: { _id: 'actor-id', name: 'Staff', role: 'staff' } }),
+            claimRoomBed('101', { name: 'Student' }, { session, actor: { _id: 'actor-id', name: 'Staff', role: 'staff' } })
+        ]);
+        assert.equal(results.filter(Boolean).length, 1);
+        assert.equal(state.occupied, 1);
+        assert.equal(observedFilter.number, '101');
+        assert.ok(observedFilter.$expr.$lt);
+        assert.equal(observedOptions.session, session);
+        assert.equal(activityOptions.session, session);
+        assert.equal(activityDocument.action, 'room.student_assign');
+        assert.equal(activityDocument.actorRole, 'staff');
+        assert.equal(activityDocument.resourceId, 'room-record-id');
+        assert.ok(Array.isArray(Room.schema.path('occupants').options.type));
+    } finally {
+        Room.findOneAndUpdate = originalFindOneAndUpdate;
+        Activity.create = originalActivityCreate;
+    }
+});
+
+test('room assignment rejects missing, empty, or malformed canonical Student IDs before database work', async () => {
+    const originals = { startSession: mongoose.startSession, studentFindById: Student.findById, studentFindOne: Student.findOne };
+    let sessionCalls = 0;
+    let idLookupCalls = 0;
+    let nameLookupCalls = 0;
+    mongoose.startSession = async () => { sessionCalls += 1; throw new Error('Invalid IDs must be rejected before starting a transaction.'); };
+    Student.findById = () => { idLookupCalls += 1; throw new Error('Invalid IDs must not query Students.'); };
+    Student.findOne = () => { nameLookupCalls += 1; throw new Error('Name lookup must not be used.'); };
+    try {
+        for (const body of [{}, { studentId: '' }, { studentId: '   ' }, { studentId: 'not-an-object-id' }, { studentId: '123' }]) {
+            const response = responseHarness();
+            await require('../controllers/roomController').assignStudentToRoom({
+                user: { role: 'staff' }, params: { number: '101' }, body
+            }, response);
+            assert.equal(response.statusCode, 400);
+            assert.equal(response.body.message, 'A valid student ID is required.');
+        }
+        assert.equal(sessionCalls, 0);
+        assert.equal(idLookupCalls, 0);
+        assert.equal(nameLookupCalls, 0);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        Student.findById = originals.studentFindById;
+        Student.findOne = originals.studentFindOne;
+    }
+});
+
+test('room assignment resolves only the canonical Student ID and preserves capacity, session, and activity behavior', async () => {
+    const originals = {
+        startSession: mongoose.startSession,
+        studentFindById: Student.findById,
+        studentFindOne: Student.findOne,
+        roomFind: Room.findOne,
+        roomUpdate: Room.findOneAndUpdate,
+        activity: Activity.create
+    };
+    const expectedStudentId = new mongoose.Types.ObjectId();
+    const state = { roomNumber: null, occupied: 0, unavailable: 0, capacity: 1, occupants: [] };
+    const room = { _id: new mongoose.Types.ObjectId(), number: '101' };
+    const student = {
+        _id: expectedStudentId,
+        name: 'Canonical Student',
+        roomNumber: null,
+        async save({ session }) { assert.equal(session, transactionSession); }
+    };
+    let idLookup;
+    let nameLookupCalls = 0;
+    let assignmentOptions;
+    let activityOptions;
+    const transactionSession = {
+        async withTransaction(callback) { return callback(transactionSession); },
+        async endSession() {}
+    };
+    mongoose.startSession = async () => transactionSession;
+    Student.findById = (id) => {
+        idLookup = id;
+        return { session: async (session) => { assert.equal(session, transactionSession); return student; } };
+    };
+    Student.findOne = () => { nameLookupCalls += 1; throw new Error('Name-based fallback must not be used.'); };
+    Room.findOne = (filter) => {
+        assert.deepEqual(filter, { number: '101' });
+        return { session: async (session) => { assert.equal(session, transactionSession); return room; } };
+    };
+    Room.findOneAndUpdate = async (filter, _pipeline, options) => {
+        assignmentOptions = options;
+        assert.equal(options.session, transactionSession);
+        assert.equal(filter.number, '101');
+        assert.ok(filter.$expr.$lt);
+        if (state.occupied + state.unavailable >= state.capacity) return null;
+        state.occupied += 1;
+        state.occupants.push(student.name);
+        return { ...room, ...state };
+    };
+    Activity.create = async (_documents, options) => { activityOptions = options; return []; };
+    try {
+        const response = responseHarness();
+        await require('../controllers/roomController').assignStudentToRoom({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            params: { number: '101' },
+            body: { studentId: String(expectedStudentId), studentName: 'Different Student' }
+        }, response);
+
+        assert.equal(response.statusCode, 200);
+        assert.equal(idLookup, String(expectedStudentId));
+        assert.equal(nameLookupCalls, 0);
+        assert.equal(student.roomNumber, '101');
+        assert.equal(state.occupied, 1);
+        assert.deepEqual(state.occupants, ['Canonical Student']);
+        assert.equal(assignmentOptions.session, transactionSession);
+        assert.equal(activityOptions.session, transactionSession);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        Student.findById = originals.studentFindById;
+        Student.findOne = originals.studentFindOne;
+        Room.findOne = originals.roomFind;
+        Room.findOneAndUpdate = originals.roomUpdate;
+        Activity.create = originals.activity;
+    }
+});
+
+test('room and check-in operations return safe service-unavailable errors when transactions are unsupported', async () => {
+    const originalStartSession = mongoose.startSession;
+    const unsupported = Object.assign(new Error('transactions are not supported'), { code: 20 });
+    mongoose.startSession = async () => { throw unsupported; };
+    try {
+        const roomResponse = responseHarness();
+        await require('../controllers/roomController').assignStudentToRoom({
+            user: { role: 'staff' }, params: { number: '101' }, body: { studentId: '507f1f77bcf86cd799439011' }
+        }, roomResponse);
+        const checkInResponse = responseHarness();
+        await require('../controllers/checkInController').processCheckIn({
+            user: { role: 'staff' },
+            body: { studentId: '507f1f77bcf86cd799439011', date: '2025-06-01', idDocument: 'ID', roomNumber: '101', bed: 'A' }
+        }, checkInResponse);
+        for (const response of [roomResponse, checkInResponse]) {
+            assert.equal(response.statusCode, 503);
+            assert.match(response.body.message, /replica set or sharded deployment/);
+            assert.doesNotMatch(response.body.message, /transactions are not supported/);
+        }
+    } finally {
+        mongoose.startSession = originalStartSession;
+    }
+});
+
+test('room assignment rolls back prior-room release, target claim, Student change, and activity on failure (mocked)', async () => {
+    const state = {
+        studentRoom: '100', oldOccupied: 1, oldOccupants: ['Alex'],
+        targetOccupied: 0, targetOccupants: [], targetCapacity: 1
+    };
+    const restoreSession = installMockTransaction(state);
+    const originals = { studentFind: Student.findById, roomFind: Room.findOne, roomUpdate: Room.findOneAndUpdate, activity: Activity.create };
+    const student = {
+        _id: new mongoose.Types.ObjectId(), name: 'Alex', roomNumber: state.studentRoom,
+        async save({ session }) { assert.ok(session); state.studentRoom = this.roomNumber; }
+    };
+    Student.findById = () => valueQuery(student);
+    Room.findOne = () => valueQuery({ number: '101' });
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        assert.ok(options.session);
+        if (filter.$expr) {
+            if (state.targetOccupied + state.targetUnavailable >= state.targetCapacity) return null;
+            state.targetOccupied += 1;
+            state.targetOccupants.push('Alex');
+            return { number: '101', occupied: state.targetOccupied };
+        }
+        state.oldOccupied -= 1;
+        state.oldOccupants = [];
+        return { number: '100' };
+    };
+    Activity.create = async (_documents, options) => { assert.ok(options.session); throw new Error('simulated later write failure'); };
+    try {
+        const res = responseHarness();
+        await require('../controllers/roomController').assignStudentToRoom({
+            user: { role: 'staff' }, params: { number: '101' }, body: { studentId: String(student._id) }
+        }, res);
+        assert.equal(res.statusCode, 500);
+        assert.deepEqual(state, { studentRoom: '100', oldOccupied: 1, oldOccupants: ['Alex'], targetOccupied: 0, targetOccupants: [], targetCapacity: 1 });
+    } finally {
+        restoreSession();
+        Student.findById = originals.studentFind; Room.findOne = originals.roomFind;
+        Room.findOneAndUpdate = originals.roomUpdate; Activity.create = originals.activity;
+    }
+});
+
+test('serialized transaction mock keeps one Student assigned to one Room during concurrent moves (mocked)', async () => {
+    const state = {
+        studentRoom: null,
+        rooms: {
+            A: { capacity: 1, occupied: 0, unavailable: 0, occupants: [] },
+            B: { capacity: 1, occupied: 0, unavailable: 0, occupants: [] }
+        }
+    };
+    const originalStartSession = mongoose.startSession;
+    const originals = { studentFind: Student.findById, roomFind: Room.findOne, roomUpdate: Room.findOneAndUpdate, activity: Activity.create };
+    let transactionQueue = Promise.resolve();
+    mongoose.startSession = async () => ({
+        async withTransaction(callback) {
+            const previous = transactionQueue;
+            let release;
+            transactionQueue = new Promise((resolve) => { release = resolve; });
+            await previous;
+            try { return await callback(this); } finally { release(); }
+        },
+        async endSession() {}
+    });
+    const studentId = new mongoose.Types.ObjectId();
+    Student.findById = () => ({ session: async () => ({
+        _id: studentId,
+        name: 'Concurrent Student',
+        get roomNumber() { return state.studentRoom; },
+        set roomNumber(value) { state.studentRoom = value; },
+        async save({ session }) { assert.ok(session); }
+    }) });
+    Room.findOne = ({ number }) => ({ session: async () => state.rooms[number] ? { number, ...state.rooms[number] } : null });
+    Room.findOneAndUpdate = async (filter, _pipeline, options) => {
+        assert.ok(options.session);
+        const room = state.rooms[filter.number];
+        if (!room) return null;
+        if (filter.$expr) {
+            if (room.occupied + room.unavailable >= room.capacity) return null;
+            room.occupied += 1; room.occupants.push('Concurrent Student');
+        } else {
+            room.occupied -= 1; room.occupants = [];
+        }
+        return { number: filter.number, ...room };
+    };
+    Activity.create = async () => [];
+    try {
+        const assign = require('../controllers/roomController').assignStudentToRoom;
+        const first = responseHarness(); const second = responseHarness();
+        await Promise.all([
+            assign({ user: { role: 'staff' }, params: { number: 'A' }, body: { studentId: String(studentId) } }, first),
+            assign({ user: { role: 'staff' }, params: { number: 'B' }, body: { studentId: String(studentId) } }, second)
+        ]);
+        assert.deepEqual([first.statusCode, second.statusCode], [200, 200]);
+        const occupiedRooms = Object.entries(state.rooms).filter(([, room]) => room.occupied === 1);
+        assert.equal(occupiedRooms.length, 1);
+        assert.equal(state.studentRoom, occupiedRooms[0][0]);
+    } finally {
+        mongoose.startSession = originalStartSession;
+        Student.findById = originals.studentFind; Room.findOne = originals.roomFind;
+        Room.findOneAndUpdate = originals.roomUpdate; Activity.create = originals.activity;
+    }
+});
+
+test('check-in and checkout roll back their preceding writes when later writes fail (mocked)', async () => {
+    const checkInState = { studentRoom: null, roomOccupied: 0, occupants: [], records: 0 };
+    const restoreSession = installMockTransaction(checkInState);
+    const originals = {
+        studentFind: Student.findById, roomFind: Room.findOne, roomUpdate: Room.findOneAndUpdate,
+        checkinCreate: CheckInRecord.create, activity: Activity.create
+    };
+    const student = {
+        _id: new mongoose.Types.ObjectId(), name: 'Alex', roomNumber: null,
+        async save({ session }) { assert.ok(session); checkInState.studentRoom = this.roomNumber; }
+    };
+    Student.findById = () => valueQuery(student);
+    Room.findOne = () => valueQuery({ number: '101' });
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        assert.ok(options.session);
+        if (!filter.$expr || checkInState.roomOccupied >= 1) return null;
+        checkInState.roomOccupied += 1; checkInState.occupants.push('Alex');
+        return { number: '101', occupied: checkInState.roomOccupied };
+    };
+    CheckInRecord.create = async (_docs, options) => { assert.ok(options.session); throw new Error('simulated check-in record failure'); };
+    Activity.create = async () => [];
+    try {
+        const res = responseHarness();
+        await require('../controllers/checkInController').processCheckIn({
+            user: { role: 'staff' }, body: { studentId: String(student._id), date: '2025-06-01', idDocument: 'ID', roomNumber: '101', bed: 'A' }
+        }, res);
+        assert.equal(res.statusCode, 500);
+        assert.deepEqual(checkInState, { studentRoom: null, roomOccupied: 0, occupants: [], records: 0 });
+    } finally {
+        restoreSession(); Student.findById = originals.studentFind; Room.findOne = originals.roomFind;
+        Room.findOneAndUpdate = originals.roomUpdate; CheckInRecord.create = originals.checkinCreate; Activity.create = originals.activity;
+    }
+
+    const checkOutState = { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0 };
+    const restoreCheckOut = installMockTransaction(checkOutState);
+    const checkOutStudent = {
+        _id: new mongoose.Types.ObjectId(), name: 'Alex', roomNumber: '101',
+        async save({ session }) { assert.ok(session); checkOutState.studentRoom = this.roomNumber; }
+    };
+    Student.findById = () => valueQuery(checkOutStudent);
+    Room.findOneAndUpdate = async (_filter, _pipeline, options) => {
+        assert.ok(options.session); checkOutState.roomOccupied -= 1; checkOutState.occupants = [];
+        return { number: '101' };
+    };
+    CheckInRecord.create = async (_docs, options) => { assert.ok(options.session); checkOutState.records += 1; return [{ _id: 'record' }]; };
+    Activity.create = async (_documents, options) => { assert.ok(options.session); throw new Error('simulated activity failure'); };
+    try {
+        const res = responseHarness();
+        await require('../controllers/checkInController').processCheckOut({
+            user: { role: 'staff' }, body: { studentId: String(checkOutStudent._id), date: '2025-06-01', keysReturned: true }
+        }, res);
+        assert.equal(res.statusCode, 500);
+        assert.deepEqual(checkOutState, { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0 });
+    } finally {
+        restoreCheckOut(); Student.findById = originals.studentFind; Room.findOneAndUpdate = originals.roomUpdate;
+        CheckInRecord.create = originals.checkinCreate; Activity.create = originals.activity;
+    }
+});
+
+test('checkout damage-ticket identifier allocation failure rolls back prior writes (mocked)', async () => {
+    const state = { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0 };
+    const restoreSession = installMockTransaction(state);
+    const originals = {
+        studentFind: Student.findById,
+        roomUpdate: Room.findOneAndUpdate,
+        checkInCreate: CheckInRecord.create,
+        ticketCreate: MaintenanceTicket.create,
+        ticketCount: MaintenanceTicket.countDocuments,
+        counterUpdate: IdentifierCounter.findOneAndUpdate,
+        activityCreate: Activity.create
+    };
+    const session = { marker: 'checkout-session' };
+    let countCalls = 0;
+    const student = {
+        _id: new mongoose.Types.ObjectId(), name: 'Alex',
+        get roomNumber() { return state.studentRoom; },
+        set roomNumber(value) { state.studentRoom = value; },
+        async save(options) { assert.ok(options.session); }
+    };
+    Student.findById = () => valueQuery(student);
+    Room.findOneAndUpdate = async (_filter, _pipeline, options) => {
+        assert.ok(options.session);
+        state.roomOccupied -= 1;
+        state.occupants = [];
+        return { number: '101' };
+    };
+    CheckInRecord.create = async (_documents, options) => {
+        assert.ok(options.session);
+        state.records += 1;
+        return [{ _id: 'checkout-record' }];
+    };
+    MaintenanceTicket.create = async (_documents, options) => {
+        assert.ok(options.session);
+        state.tickets += 1;
+    };
+    MaintenanceTicket.countDocuments = async () => { countCalls += 1; throw new Error('count-based fallback must not run'); };
+    IdentifierCounter.findOneAndUpdate = async (filter, update, options) => {
+        assert.deepEqual(filter, { _id: 'maintenance' });
+        assert.deepEqual(update, { $inc: { sequence: 1 } });
+        assert.ok(options.session);
+        throw Object.assign(new Error('counter unavailable'), { status: 503 });
+    };
+    Activity.create = async (_documents, options) => { assert.ok(options.session); };
+    try {
+        const response = responseHarness();
+        await require('../controllers/checkInController').processCheckOut({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: { studentId: String(student._id), date: '2025-06-01', keysReturned: true, condition: 'Damage to report' }
+        }, response);
+        assert.equal(response.statusCode, 503);
+        assert.deepEqual(state, { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0 });
+        assert.equal(countCalls, 0);
+    } finally {
+        restoreSession();
+        Student.findById = originals.studentFind;
+        Room.findOneAndUpdate = originals.roomUpdate;
+        CheckInRecord.create = originals.checkInCreate;
+        MaintenanceTicket.create = originals.ticketCreate;
+        MaintenanceTicket.countDocuments = originals.ticketCount;
+        IdentifierCounter.findOneAndUpdate = originals.counterUpdate;
+        Activity.create = originals.activityCreate;
+    }
+});
+
+const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff', userId, userStudentId, roomUpdateError }) => {
+    const originals = {
+        startSession: mongoose.startSession,
+        studentFindById: Student.findById,
+        studentFindByIdAndUpdate: Student.findByIdAndUpdate,
+        roomFind: Room.findOne,
+        roomUpdate: Room.findOneAndUpdate,
+        userUpdate: User.updateOne,
+        activity: Activity.create
+    };
+    mongoose.startSession = async () => ({
+        async withTransaction(callback) {
+            const studentBefore = { ...student };
+            const roomsBefore = structuredClone(rooms);
+            try {
+                return await callback(this);
+            } catch (error) {
+                Object.assign(student, studentBefore);
+                rooms.splice(0, rooms.length, ...roomsBefore);
+                throw error;
+            }
+        },
+        async endSession() {}
+    });
+    Student.findById = () => ({ session: async () => student });
+    Student.findByIdAndUpdate = async (_id, updates) => {
+        Object.assign(student, updates);
+        return student;
+    };
+    Room.findOne = ({ number }) => ({ session: async () => rooms.find((room) => room.number === number) || null });
+    Room.findOneAndUpdate = async (filter, pipeline, options) => {
+        assert.ok(options.session);
+        const room = rooms.find((candidate) => candidate.number === filter.number);
+        if (!room) return null;
+        if (roomUpdateError) throw roomUpdateError;
+        if (filter.$expr) {
+            if (room.occupied + room.unavailable >= room.capacity) return null;
+            room.occupied += 1;
+            room.occupants.push(student.name);
+            return room;
+        }
+        if (room.occupied <= 0 || !room.occupants.includes(filter.occupants)) return null;
+        const occupantUpdate = pipeline[0]?.$set?.occupants;
+        const replacement = occupantUpdate?.$let?.in?.$cond?.[1]?.$concatArrays?.[1];
+        const index = room.occupants.indexOf(filter.occupants);
+        if (Array.isArray(replacement)) {
+            assert.deepEqual(replacement, [{ $literal: student.name }]);
+            room.occupants[index] = replacement[0].$literal;
+        } else {
+            room.occupants.splice(index, 1);
+            room.occupied -= 1;
+        }
+        return room;
+    };
+    User.updateOne = async (_filter, _update, options) => {
+        assert.ok(options.session);
+        return { acknowledged: true };
+    };
+    Activity.create = async () => [];
+    student.set = function set(updates) { Object.assign(this, updates); };
+    student.save = async ({ session }) => { assert.ok(session); return student; };
+
+    try {
+        const response = responseHarness();
+        await require('../controllers/studentController').updateStudent({
+            user: { _id: userId || new mongoose.Types.ObjectId(), role, studentId: userStudentId || student._id },
+            params: { id: String(student._id) },
+            body
+        }, response);
+        return response;
+    } finally {
+        mongoose.startSession = originals.startSession;
+        Student.findById = originals.studentFindById;
+        Student.findByIdAndUpdate = originals.studentFindByIdAndUpdate;
+        Room.findOne = originals.roomFind;
+        Room.findOneAndUpdate = originals.roomUpdate;
+        User.updateOne = originals.userUpdate;
+        Activity.create = originals.activity;
+    }
+};
+
+const makeStudentRoomFixture = () => {
+    const student = {
+        _id: new mongoose.Types.ObjectId(),
+        name: 'Alex Student',
+        email: 'alex@example.edu',
+        phone: '555-0100',
+        roomNumber: '101'
+    };
+    const rooms = [
+        { number: '101', capacity: 2, occupied: 1, unavailable: 0, occupants: ['Alex Student'] },
+        { number: '102', capacity: 2, occupied: 0, unavailable: 0, occupants: [] }
+    ];
+    return { student, rooms };
+};
+
+test('email-only and contact-only Student updates preserve room assignment and occupants (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const emailResponse = await runStudentUpdateWithMocks({ student, rooms, body: { email: 'alex.new@example.edu' } });
+    assert.equal(emailResponse.statusCode, 200, JSON.stringify(emailResponse.body));
+    assert.equal(student.roomNumber, '101');
+    assert.deepEqual(rooms[0].occupants, ['Alex Student']);
+
+    const phoneResponse = await runStudentUpdateWithMocks({ student, rooms, body: { phone: '555-0101' } });
+    assert.equal(phoneResponse.statusCode, 200);
+    assert.equal(student.roomNumber, '101');
+    assert.deepEqual(rooms[0].occupants, ['Alex Student']);
+});
+
+test('name-only Student update changes the room occupant snapshot (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const response = await runStudentUpdateWithMocks({ student, rooms, body: { name: 'Alex Newname' } });
+    assert.equal(response.statusCode, 200);
+    assert.equal(student.name, 'Alex Newname');
+    assert.deepEqual(rooms[0].occupants, ['Alex Newname']);
+});
+
+test('renamed Student can subsequently release the room and move rooms (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { name: 'Alex Newname' } })).statusCode, 200);
+    assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: null } })).statusCode, 200);
+    assert.equal(student.roomNumber, null);
+    assert.equal(rooms[0].occupied, 0);
+    assert.deepEqual(rooms[0].occupants, []);
+
+    student.roomNumber = '101';
+    rooms[0].occupied = 1;
+    rooms[0].occupants = ['Alex Newname'];
+    assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: '102' } })).statusCode, 200);
+    assert.equal(student.roomNumber, '102');
+    assert.equal(rooms[0].occupied, 0);
+    assert.deepEqual(rooms[0].occupants, []);
+    assert.equal(rooms[1].occupied, 1);
+    assert.deepEqual(rooms[1].occupants, ['Alex Newname']);
+});
+
+test('renamed Student moves rooms sequentially with both room snapshots kept consistent (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const renameResponse = await runStudentUpdateWithMocks({ student, rooms, body: { name: 'Alex Newname' } });
+    assert.equal(renameResponse.statusCode, 200);
+    assert.equal(student.name, 'Alex Newname');
+    assert.deepEqual(rooms[0].occupants, ['Alex Newname']);
+
+    const moveResponse = await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: '102' } });
+    assert.equal(moveResponse.statusCode, 200);
+    assert.equal(student.roomNumber, '102');
+    assert.equal(rooms[0].occupied, 0);
+    assert.deepEqual(rooms[0].occupants, []);
+    assert.equal(rooms[1].occupied, 1);
+    assert.deepEqual(rooms[1].occupants, ['Alex Newname']);
+});
+
+test('name update rejects a missing Room occupant without partially changing data (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    rooms[0].occupants = ['Different Student'];
+    const roomBefore = structuredClone(rooms[0]);
+    const response = await runStudentUpdateWithMocks({ student, rooms, body: { name: 'Alex Newname' } });
+    assert.equal(response.statusCode, 409);
+    assert.equal(student.name, 'Alex Student');
+    assert.deepEqual(rooms[0], roomBefore);
+});
+
+test('name beginning with dollar is stored as literal Room occupant text (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const exactName = '$Alex Student';
+    const response = await runStudentUpdateWithMocks({ student, rooms, body: { name: exactName } });
+    assert.equal(response.statusCode, 200);
+    assert.equal(student.name, exactName);
+    assert.deepEqual(rooms[0].occupants, [exactName]);
+});
+
+test('Student name change rolls back if the Room snapshot update fails (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const response = await runStudentUpdateWithMocks({
+        student,
+        rooms,
+        body: { name: 'Alex Newname' },
+        roomUpdateError: new Error('simulated room update failure')
+    });
+    assert.equal(response.statusCode, 500);
+    assert.equal(student.name, 'Alex Student');
+    assert.deepEqual(rooms[0].occupants, ['Alex Student']);
+});
+
+test('Student update ownership and role restrictions remain enforced (mocked)', async () => {
+    const { student, rooms } = makeStudentRoomFixture();
+    const otherStudentId = new mongoose.Types.ObjectId();
+    const ownerResponse = await runStudentUpdateWithMocks({
+        student,
+        rooms,
+        body: { name: 'Not allowed' },
+        role: 'student',
+        userId: new mongoose.Types.ObjectId(),
+        userStudentId: new mongoose.Types.ObjectId()
+    });
+    assert.equal(ownerResponse.statusCode, 404);
+    const staffRoleResponse = await runStudentUpdateWithMocks({
+        student: { ...student, _id: otherStudentId },
+        rooms,
+        body: { name: 'Not allowed' },
+        role: 'guest'
+    });
+    assert.equal(staffRoleResponse.statusCode, 403);
+});
+
+const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', userUpdateError } = {}) => {
+    const originals = {
+        startSession: mongoose.startSession,
+        studentUpdate: Student.findOneAndUpdate,
+        userUpdate: User.findOneAndUpdate,
+        activityCreate: Activity.create
+    };
+    const studentId = new mongoose.Types.ObjectId();
+    const userId = new mongoose.Types.ObjectId();
+    const state = { studentEmail: 'student@example.test', userEmail: 'student@example.test' };
+    let inTransaction = false;
+    let studentUpdateSession;
+    let userUpdateSession;
+    let sessionEnded = false;
+    const session = {
+        async withTransaction(callback) {
+            const before = { ...state };
+            inTransaction = true;
+            try {
+                return await callback(session);
+            } catch (error) {
+                Object.assign(state, before);
+                throw error;
+            } finally {
+                inTransaction = false;
+            }
+        },
+        async endSession() { sessionEnded = true; }
+    };
+
+    mongoose.startSession = async () => session;
+    Student.findOneAndUpdate = async (filter, update, options) => {
+        assert.equal(inTransaction, true);
+        assert.deepEqual(filter, { _id: studentId });
+        assert.deepEqual(update, { $set: { email: 'new.student@example.test' } });
+        studentUpdateSession = options.session;
+        assert.equal(studentUpdateSession, session);
+        state.studentEmail = update.$set.email;
+        return { _id: studentId, email: state.studentEmail };
+    };
+    User.findOneAndUpdate = async (filter, update, options) => {
+        assert.equal(inTransaction, true);
+        assert.deepEqual(filter, { _id: userId, studentId, role: 'student' });
+        assert.deepEqual(update, { $set: { email: 'new.student@example.test' } });
+        userUpdateSession = options.session;
+        assert.equal(userUpdateSession, session);
+        if (userUpdateError) throw userUpdateError;
+        if (userUpdateResult === 'missing') return null;
+        state.userEmail = update.$set.email;
+        return { _id: userId, studentId, role: 'student', email: state.userEmail };
+    };
+    Activity.create = async (documents, options) => {
+        assert.equal(inTransaction, true);
+        assert.equal(options.session, session);
+        assert.equal(documents[0].action, 'student.contact.update');
+        return [];
+    };
+
+    try {
+        const response = responseHarness();
+        await require('../controllers/studentController').updateStudent({
+            user: { _id: userId, role: 'student', studentId },
+            params: { id: String(studentId) },
+            body: { email: 'NEW.STUDENT@example.test' }
+        }, response);
+        return { response, state, studentId, userId, studentUpdateSession, userUpdateSession, session, sessionEnded };
+    } finally {
+        mongoose.startSession = originals.startSession;
+        Student.findOneAndUpdate = originals.studentUpdate;
+        User.findOneAndUpdate = originals.userUpdate;
+        Activity.create = originals.activityCreate;
+    }
+};
+
+test('Student email update synchronizes Student and linked User in one authenticated transaction (mocked)', async () => {
+    const result = await runStudentEmailSyncWithMocks();
+    assert.equal(result.response.statusCode, 200, JSON.stringify(result.response.body));
+    assert.equal(result.state.studentEmail, 'new.student@example.test');
+    assert.equal(result.state.userEmail, 'new.student@example.test');
+    assert.equal(result.studentUpdateSession, result.session);
+    assert.equal(result.userUpdateSession, result.session);
+    assert.equal(result.sessionEnded, true);
+});
+
+test('Student email update rolls back Student email when linked User update throws (mocked)', async () => {
+    const result = await runStudentEmailSyncWithMocks({ userUpdateError: new Error('simulated User update failure') });
+    assert.equal(result.response.statusCode, 500);
+    assert.deepEqual(result.state, { studentEmail: 'student@example.test', userEmail: 'student@example.test' });
+    assert.equal(result.studentUpdateSession, result.session);
+    assert.equal(result.userUpdateSession, result.session);
+    assert.equal(result.sessionEnded, true);
+});
+
+test('Student email update rolls back when linked User query finds no matching account (mocked)', async () => {
+    const result = await runStudentEmailSyncWithMocks({ userUpdateResult: 'missing' });
+    assert.equal(result.response.statusCode, 404);
+    assert.deepEqual(result.state, { studentEmail: 'student@example.test', userEmail: 'student@example.test' });
+    assert.equal(result.studentUpdateSession, result.session);
+    assert.equal(result.userUpdateSession, result.session);
+    assert.equal(result.sessionEnded, true);
+});
