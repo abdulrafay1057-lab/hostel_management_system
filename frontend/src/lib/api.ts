@@ -1,4 +1,66 @@
-export const API_URL = 'http://localhost:5000/api/students'
+const DEFAULT_API_BASE_URL = 'http://localhost:5000/api'
+
+export const normalizeApiBaseUrl = (configuredUrl?: string) => {
+  const configured = configuredUrl?.trim()
+  const base = (configured || DEFAULT_API_BASE_URL).replace(/\/+$/, '')
+  const withoutApiSuffix = base.replace(/(?:\/api)+$/i, '')
+  return withoutApiSuffix ? `${withoutApiSuffix}/api` : DEFAULT_API_BASE_URL
+}
+
+const configuredApiBaseUrl = typeof import.meta.env === 'undefined' ? undefined : import.meta.env.VITE_API_BASE_URL
+export const API_BASE = normalizeApiBaseUrl(configuredApiBaseUrl)
+export const API_URL = `${API_BASE}/students`
+
+const TOKEN_KEY = 'hms_auth_token'
+type UnauthorizedHandler = () => void
+let unauthorizedHandler: UnauthorizedHandler | null = null
+let notifiedUnauthorizedToken: string | null = null
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY)
+export const setToken = (t: string | null) => {
+  if (t) {
+    localStorage.setItem(TOKEN_KEY, t)
+    notifiedUnauthorizedToken = null
+  }
+  else localStorage.removeItem(TOKEN_KEY)
+}
+
+export const registerUnauthorizedHandler = (handler: UnauthorizedHandler) => {
+  unauthorizedHandler = handler
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null
+  }
+}
+
+export type AuthUser = {
+  _id: string
+  name: string
+  email: string
+  role: 'admin' | 'staff' | 'student'
+  studentId?: string
+}
+
+export type StaffAccount = {
+  _id: string
+  name: string
+  email: string
+  role: 'staff'
+  isActive: boolean
+  createdAt?: string
+}
+
+export type CheckInRecord = {
+  _id: string
+  studentName: string
+  type: 'checkin' | 'checkout'
+  date: string
+  roomNumber: string
+  bed?: string
+  idDocument?: string
+  condition?: string
+  notes?: string
+  createdAt?: string
+}
 
 export type Student = {
   _id: string
@@ -10,6 +72,56 @@ export type Student = {
   roomNumber: string
 }
 export type StudentInput = Omit<Student, '_id'>
+export type StudentContactInput =
+  | (Pick<Student, 'email'> & Partial<Pick<Student, 'phone'>>)
+  | (Pick<Student, 'phone'> & Partial<Pick<Student, 'email'>>)
+
+export type Room = {
+  _id?: string
+  number: string
+  type: 'Single' | 'Double' | 'Triple' | 'Dorm'
+  floor: number
+  capacity: number
+  occupied: number
+  unavailable: number
+  status: 'Available' | 'Full' | 'Maintenance'
+  occupants: string[]
+}
+
+export type Payment = {
+  _id?: string
+  id: string
+  student: string
+  reg: string
+  description: string
+  amount: number
+  date: string
+  status: 'Paid' | 'Overdue' | 'Upcoming'
+}
+
+export type Ticket = {
+  _id?: string
+  id: string
+  room: string
+  issue: string
+  priority: 'High' | 'Medium' | 'Low'
+  date: string
+  status: 'Open' | 'In progress' | 'Resolved' | 'Cancelled'
+  notes?: string
+}
+
+export type ActivityItem = {
+  _id?: string
+  text: string
+  tone: 'brand' | 'green' | 'amber' | 'slate' | 'red'
+  actorId?: string
+  actorName?: string
+  actorRole?: AuthUser['role']
+  action?: string
+  resourceType?: string
+  resourceId?: string
+  createdAt?: string
+}
 
 export class ApiError extends Error {
   field?: 'registrationNumber' | 'email'
@@ -23,8 +135,7 @@ export class ApiError extends Error {
   }
 }
 
-// Accept common key variants so the UI tolerates small schema naming differences.
-function normalize(r: any): Student {
+function normalizeStudent(r: any): Student {
   return {
     _id: String(r._id ?? r.id),
     name: r.name ?? r.fullName ?? '',
@@ -36,15 +147,51 @@ function normalize(r: any): Student {
   }
 }
 
-async function request(path: string, init?: RequestInit) {
+function normalizePayment(p: any): Payment {
+  return {
+    _id: p._id ? String(p._id) : undefined,
+    id: p.transactionId ?? p.id ?? '',
+    student: p.student ?? '',
+    reg: p.reg ?? '',
+    description: p.description ?? '',
+    amount: Number(p.amount ?? 0),
+    date: p.date ?? '',
+    status: p.status ?? 'Upcoming',
+  }
+}
+
+function normalizeTicket(t: any): Ticket {
+  return {
+    _id: t._id ? String(t._id) : undefined,
+    id: t.ticketId ?? t.id ?? '',
+    room: t.room ?? '',
+    issue: t.issue ?? '',
+    priority: t.priority ?? 'Medium',
+    date: t.date ?? '',
+    status: t.status ?? 'Open',
+    notes: t.notes ?? '',
+  }
+}
+
+async function request(path: string, init?: RequestInit, base = API_URL) {
   let res: Response
+  const token = getToken()
   try {
-    res = await fetch(API_URL + path, {
+    res = await fetch(base + path, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
     })
   } catch {
-    throw new ApiError('Cannot reach the server at http://localhost:5000. Check that the backend is running and allows requests from this page (CORS).', { network: true })
+    throw new ApiError('Cannot reach the backend. Check that it is running and allows requests from this page (CORS).', { network: true })
+  }
+  if (res.status === 401 && token && getToken() === token && path !== '/auth/login' && path !== '/auth/register' && notifiedUnauthorizedToken !== token) {
+    notifiedUnauthorizedToken = token
+    setToken(null)
+    unauthorizedHandler?.()
   }
   const text = await res.text()
   let body: any = null
@@ -66,7 +213,7 @@ function toError(status: number, body: any) {
     if (lower.includes('reg')) return new ApiError('A student with this registration number already exists.', { field: 'registrationNumber', status })
     return new ApiError('This registration number or email is already in use.', { status })
   }
-  if (status === 404) return new ApiError('Student not found. They may have been deleted.', { status })
+  if (status === 404) return new ApiError('Record not found. It may have been deleted.', { status })
   const msg = body && typeof body === 'object' ? body.message || body.error : null
   return new ApiError(typeof msg === 'string' ? msg : `The server returned an error (${status}). Please try again.`, { status })
 }
@@ -77,18 +224,126 @@ export const studentsApi = {
   async list(): Promise<Student[]> {
     const b = await request('')
     const arr = Array.isArray(b) ? b : Array.isArray(b?.students) ? b.students : Array.isArray(b?.data) ? b.data : []
-    return arr.map(normalize)
+    return arr.map(normalizeStudent)
   },
   async get(id: string): Promise<Student> {
-    return normalize(unwrap(await request('/' + encodeURIComponent(id))))
+    return normalizeStudent(unwrap(await request('/' + encodeURIComponent(id))))
   },
   async create(input: StudentInput): Promise<Student> {
-    return normalize(unwrap(await request('', { method: 'POST', body: JSON.stringify(input) })))
+    return normalizeStudent(unwrap(await request('', { method: 'POST', body: JSON.stringify(input) })))
   },
-  async update(id: string, input: StudentInput): Promise<Student> {
-    return normalize(unwrap(await request('/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) })))
+  async update(id: string, input: StudentInput | StudentContactInput): Promise<Student> {
+    return normalizeStudent(unwrap(await request('/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) })))
   },
   async remove(id: string): Promise<void> {
     await request('/' + encodeURIComponent(id), { method: 'DELETE' })
+  },
+}
+
+export const roomsApi = {
+  async list(): Promise<Room[]> {
+    const b = await request('/rooms', undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async create(input: Omit<Room, '_id' | 'occupied' | 'unavailable' | 'status' | 'occupants'>): Promise<Room> {
+    const b = await request('/rooms', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async assign(roomNumber: string, studentId: string): Promise<{ message: string; data: Room }> {
+    return request(`/rooms/${encodeURIComponent(roomNumber)}/assign`, { method: 'POST', body: JSON.stringify({ studentId }) }, API_BASE)
+  },
+  async blockBed(roomNumber: string): Promise<{ message: string; data: Room }> {
+    return request(`/rooms/${encodeURIComponent(roomNumber)}/block`, { method: 'POST' }, API_BASE)
+  },
+  async releaseBed(roomNumber: string): Promise<{ message: string; data: Room }> {
+    return request(`/rooms/${encodeURIComponent(roomNumber)}/release`, { method: 'POST' }, API_BASE)
+  },
+}
+
+export const authApi = {
+  async login(email: string, password: string): Promise<{ token: string; user: AuthUser }> {
+    return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, API_BASE)
+  },
+  async register(input: { registrationCode: string; email: string; password: string }): Promise<{ token: string; user: AuthUser }> {
+    return request('/auth/register', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+  },
+  async me(): Promise<{ user: AuthUser }> {
+    return request('/auth/me', undefined, API_BASE)
+  },
+  async issueRegistrationCode(studentId: string): Promise<{ success: true; registrationCode: string; expiresAt: string; student: Pick<Student, '_id' | 'name' | 'email'> }> {
+    return request(`/auth/registration-codes/${encodeURIComponent(studentId)}`, { method: 'POST' }, API_BASE)
+  },
+}
+
+export const accountsApi = {
+  async listStaff(): Promise<StaffAccount[]> {
+    const b = await request('/accounts/staff', undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async createStaff(input: { name: string; email: string; password: string }): Promise<StaffAccount> {
+    const b = await request('/accounts/staff', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async disableStaff(id: string): Promise<StaffAccount> {
+    const b = await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE)
+    return b.data
+  },
+}
+
+export const checkInApi = {
+  async list(): Promise<CheckInRecord[]> {
+    const b = await request('/checkin', undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async checkIn(input: { studentId: string; date: string; idDocument: string; roomNumber: string; bed: string; notes: string }): Promise<{ message: string }> {
+    return request('/checkin/in', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+  },
+  async checkOut(input: { studentId: string; date: string; keysReturned: boolean; condition: string; notes: string }): Promise<{ message: string }> {
+    return request('/checkin/out', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+  },
+}
+
+export const paymentsApi = {
+  async list(): Promise<Payment[]> {
+    const b = await request('/payments', undefined, API_BASE)
+    return (Array.isArray(b?.data) ? b.data : []).map(normalizePayment)
+  },
+  async create(input: { student: string; reg: string; description: string; amount: number; date: string; status: Payment['status'] }): Promise<Payment> {
+    const b = await request('/payments', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return normalizePayment(b.data)
+  },
+  async updateStatus(id: string, status: Payment['status']): Promise<Payment> {
+    const b = await request(`/payments/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status }) }, API_BASE)
+    return normalizePayment(b.data)
+  },
+}
+
+export const maintenanceApi = {
+  async list(): Promise<Ticket[]> {
+    const b = await request('/maintenance', undefined, API_BASE)
+    return (Array.isArray(b?.data) ? b.data : []).map(normalizeTicket)
+  },
+  async create(input: { room: string; issue: string; priority: Ticket['priority']; notes?: string }): Promise<Ticket> {
+    const b = await request('/maintenance', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return normalizeTicket(b.data)
+  },
+  async createForStudent(input: { room: string; issue: string; notes?: string }): Promise<Ticket> {
+    const b = await request('/maintenance', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return normalizeTicket(b.data)
+  },
+  async update(id: string, input: Partial<Ticket>): Promise<Ticket> {
+    const b = await request(`/maintenance/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }, API_BASE)
+    return normalizeTicket(b.data)
+  },
+  async cancel(id: string): Promise<Ticket> {
+    const b = await request(`/maintenance/${encodeURIComponent(id)}/cancel`, { method: 'PATCH' }, API_BASE)
+    return normalizeTicket(b.data)
+  },
+}
+
+export const activityApi = {
+  async list(limit = 50): Promise<ActivityItem[]> {
+    const b = await request(`/activity?limit=${encodeURIComponent(String(limit))}`, undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
   },
 }
