@@ -127,6 +127,21 @@ test('required unique indexes can be prepared and verified in the guarded test d
     });
 });
 
+test('production startup readiness verifies transaction support, all required indexes, and counters read-only', { timeout: 120_000 }, async () => {
+    await database.withTestDatabase(async ({ db }) => {
+        const readiness = require('../../config/databaseReadiness');
+        const { verifyIndexReadiness } = require('../../config/indexReadiness');
+
+        assert.equal(await readiness.verifyTransactionReadiness(), true);
+        assert.equal(await verifyIndexReadiness(), true);
+        const counters = await readiness.verifyIdentifierCounterReadiness();
+        assert.equal(counters.payment.counterId, 'payment');
+        assert.equal(counters.maintenance.counterId, 'maintenance');
+        assert.ok(counters.payment.sequence >= counters.payment.minimumSequence);
+        assert.ok(counters.maintenance.sequence >= counters.maintenance.minimumSequence);
+    });
+});
+
 test('identifier counters preserve allocations made after initial preparation', { timeout: 120_000 }, async () => {
     await database.withTestDatabase(async ({ db, models }) => {
         await database.prepareRequiredIndexes(db);
