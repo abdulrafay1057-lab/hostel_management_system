@@ -46,7 +46,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             const user = await fixtures.create('User', {
                 name: `Integration ${role}`,
                 email,
-                passwordHash: hashPassword(PASSWORD),
+                passwordHash: await hashPassword(PASSWORD),
                 role,
                 isActive,
                 ...(studentId ? { studentId } : {})
@@ -135,7 +135,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(createdStaff.studentId, undefined);
             assert.notEqual(createdStaff.passwordHash, PASSWORD);
             assert.notEqual(createdStaff.passwordHash, 'attacker-controlled-hash');
-            assert.equal(verifyPassword(PASSWORD, createdStaff.passwordHash), true);
+            assert.equal(await verifyPassword(PASSWORD, createdStaff.passwordHash), true);
             assert.equal(JSON.stringify(response.body).includes(PASSWORD), false);
             assert.equal(JSON.stringify(response.body).includes(createdStaff.passwordHash), false);
             assert.equal(Object.hasOwn(response.body, 'token'), false);
@@ -179,6 +179,8 @@ test('real HTTP account administration and role permission boundaries', { timeou
                 { name: 'Name', email: uniqueEmail('blank-password'), password: '' },
                 { name: 'Name', email: 'invalid-email', password: PASSWORD },
                 { name: 'Name', email: uniqueEmail('short-password'), password: '12345' },
+                { name: 'Name', email: uniqueEmail('fourteen-character-password'), password: 'a'.repeat(14) },
+                { name: 'Name', email: uniqueEmail('long-password'), password: 'a'.repeat(129) },
                 { name: 42, email: uniqueEmail('number-name'), password: PASSWORD },
                 { name: true, email: uniqueEmail('boolean-name'), password: PASSWORD },
                 { name: [], email: uniqueEmail('array-name'), password: PASSWORD },
@@ -231,7 +233,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(racedUsers.length, 1);
             assert.equal(racedUsers[0].role, 'staff');
             assert.equal(racedUsers[0].isActive, true);
-            assert.equal(verifyPassword(PASSWORD, racedUsers[0].passwordHash), true);
+            assert.equal(await verifyPassword(PASSWORD, racedUsers[0].passwordHash), true);
             const raceActivities = await models.Activity.find({
                 actorId: admin.user._id,
                 action: 'staff_account.create',
