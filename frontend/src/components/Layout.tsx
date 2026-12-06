@@ -24,7 +24,11 @@ const navFor = (role: string | undefined) => role === 'student'
     ]
   : role === 'admin'
     ? [...adminStaffNav, { to: '/reports', label: 'Reports', icon: 'info' }, { to: '/accounts', label: 'Staff Accounts', icon: 'users' }, { to: '/activity', label: 'Activity', icon: 'info' }]
-    : adminStaffNav
+    : role === 'warden'
+      ? [{ to: '/students', label: 'Students', icon: 'users' }, { to: '/rooms', label: 'Rooms & Beds', icon: 'bed' }, { to: '/checkin', label: 'Check-in / out', icon: 'door' }]
+      : role === 'office_staff'
+        ? [{ to: '/students', label: 'Students', icon: 'users' }, { to: '/rooms', label: 'Rooms & Beds', icon: 'bed' }, { to: '/checkin', label: 'Check-in / out', icon: 'door' }]
+        : role === 'staff' ? adminStaffNav : []
 
 const active = (path: string, to: string) => (to === '/' ? path === '/' : path === to || path.startsWith(to + '/'))
 
