@@ -347,4 +347,3 @@ test('canonical Hostel, Bed, and Allotment APIs enforce ownership, uniqueness, c
         assert.equal(counterAfter.maintenance.sequence, counterBefore.maintenance.sequence);
     });
 });
-
