@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const mongoose = require('mongoose');
 const database = require('./helpers/testDatabase');
 
 const TEST_URI = database.APPROVED.uri;
@@ -114,6 +115,65 @@ test('verified test replica set commits and rolls back fixture writes', { timeou
     });
 });
 
+test('fixture cleanup discovers API-style canonical Beds and Allotments after an assertion failure', { timeout: 120_000 }, async () => {
+    const ownedIds = {
+        hostel: new mongoose.Types.ObjectId(),
+        student: new mongoose.Types.ObjectId(),
+        room: new mongoose.Types.ObjectId(),
+        bed: new mongoose.Types.ObjectId(),
+        allotment: new mongoose.Types.ObjectId()
+    };
+    await assert.rejects(database.withTestDatabase(async ({ fixtures, models }) => {
+        const hostel = await fixtures.create('Hostel', {
+            _id: ownedIds.hostel,
+            code: database.uniqueTestIdentifier('cleanup-hostel'),
+            name: 'Cleanup failure fixture',
+            status: 'Active'
+        });
+        const student = await fixtures.create('Student', {
+            _id: ownedIds.student,
+            name: 'Cleanup failure fixture Student',
+            registrationNumber: database.uniqueTestIdentifier('cleanup-registration'),
+            email: `${database.uniqueTestIdentifier('cleanup-email')}@integration.invalid`,
+            phone: '03000000000',
+            department: 'Integration Testing',
+            roomNumber: null
+        });
+        const room = await models.Room.create({
+            _id: ownedIds.room,
+            hostelId: hostel._id,
+            number: database.uniqueTestIdentifier('cleanup-room'),
+            type: 'Single', floor: 1, capacity: 1, occupied: 1,
+            unavailable: 0, status: 'Full', occupants: [student.name],
+            allocationVersion: 0, archivedAt: null
+        });
+        fixtures.track('Room', room._id);
+        await models.Bed.create({
+            _id: ownedIds.bed, roomId: room._id, label: 'A',
+            operationalState: 'Available', archivedAt: null
+        });
+        await models.Allotment.create({
+            _id: ownedIds.allotment, studentId: student._id, roomId: room._id,
+            bedId: ownedIds.bed, status: 'active', assignmentResolution: 'verified'
+        });
+        student.roomNumber = room.number;
+        await student.save();
+        throw new Error('Intentional failure after API-style housing writes.');
+    }), /Intentional failure after API-style housing writes/);
+
+    await database.withTestDatabase(async ({ models }) => {
+        for (const [modelName, id] of Object.entries({
+            Hostel: ownedIds.hostel,
+            Student: ownedIds.student,
+            Room: ownedIds.room,
+            Bed: ownedIds.bed,
+            Allotment: ownedIds.allotment
+        })) {
+            assert.equal(await models[modelName].exists({ _id: id }), null, `Exact fixture ${modelName} ID must be cleaned after failure.`);
+        }
+    });
+});
+
 test('required unique indexes can be prepared and verified in the guarded test database', { timeout: 120_000 }, async () => {
     await database.withTestDatabase(async ({ db }) => {
         const prepared = await database.prepareRequiredIndexes(db);
@@ -175,9 +235,9 @@ test('development seed writes consistent sample records atomically and can be cl
         assert.equal(topology.databaseName, database.APPROVED.databaseName);
         assert.equal(topology.replicaSetName, database.APPROVED.replicaSet);
         assert.equal(topology.isWritablePrimary, true);
-        const sampleCollections = [models.Student, models.Room, models.Payment, models.MaintenanceTicket, models.Activity];
+        const sampleCollections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket, models.Activity];
         const existingCounts = await Promise.all(sampleCollections.map((model) => model.countDocuments({})));
-        assert.deepEqual(existingCounts, [0, 0, 0, 0, 0], 'seed integration requires empty sample-data collections');
+        assert.deepEqual(existingCounts, [0, 0, 0, 0, 0, 0, 0, 0], 'seed integration requires all canonical housing and sample-data collections empty');
 
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const beforeCounters = {
@@ -207,16 +267,23 @@ test('development seed writes consistent sample records atomically and can be cl
             for (const id of ids) fixtures.track(modelName, id);
         }
 
-        const [students, rooms, payments, tickets, activities] = await Promise.all([
+        const [hostels, students, rooms, beds, allotments, payments, tickets, activities] = await Promise.all([
+            models.Hostel.find({ _id: { $in: seedResult.createdIds.Hostel } }).lean(),
             models.Student.find({ _id: { $in: seedResult.createdIds.Student } }).lean(),
             models.Room.find({ _id: { $in: seedResult.createdIds.Room } }).lean(),
+            models.Bed.find({ _id: { $in: seedResult.createdIds.Bed } }).lean(),
+            models.Allotment.find({ _id: { $in: seedResult.createdIds.Allotment } }).lean(),
             models.Payment.find({ _id: { $in: seedResult.createdIds.Payment } }).lean(),
             models.MaintenanceTicket.find({ _id: { $in: seedResult.createdIds.MaintenanceTicket } }).lean(),
             models.Activity.find({ _id: { $in: seedResult.createdIds.Activity } }).lean()
         ]);
 
+        assert.equal(hostels.length, 1);
+        assert.equal(hostels[0].code, 'H01');
         assert.equal(students.length, 8);
         assert.equal(rooms.length, 8);
+        assert.equal(beds.length, rooms.reduce((total, room) => total + room.capacity, 0));
+        assert.equal(allotments.length, 7);
         assert.equal(payments.length, 8);
         assert.equal(tickets.length, 5);
         assert.equal(activities.length, 4);
@@ -227,6 +294,16 @@ test('development seed writes consistent sample records atomically and can be cl
             for (const name of room.occupants) {
                 assert.ok(students.some((student) => student.roomNumber === room.number && student.name === name));
             }
+        }
+        for (const allotment of allotments) {
+            const student = students.find((record) => String(record._id) === String(allotment.studentId));
+            const room = rooms.find((record) => String(record._id) === String(allotment.roomId));
+            const bed = beds.find((record) => String(record._id) === String(allotment.bedId));
+            assert.ok(student && room && bed);
+            assert.equal(student.roomNumber, room.number);
+            assert.equal(String(bed.roomId), String(room._id));
+            assert.equal(allotment.assignmentResolution, 'verified');
+            assert.equal(allotment.status, 'active');
         }
         assert.ok(payments.every((payment) => students.some((student) => String(student._id) === String(payment.studentId))));
         assert.equal(new Set(payments.map((payment) => payment.transactionId)).size, payments.length);
