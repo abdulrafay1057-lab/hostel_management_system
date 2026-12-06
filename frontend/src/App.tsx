@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Layout } from './components/Layout'
 import { Button, Card, EmptyState } from './components/ui'
 import { AuthProvider, useAuth } from './lib/auth-context'
-import { go, routeAccess, usePath } from './lib/router'
+import { fallbackRouteForRole, go, routeAccess, usePath } from './lib/router'
 import { StudentsProvider } from './lib/students-context'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
@@ -26,7 +26,7 @@ function AppContent() {
   const access = user ? routeAccess(path, user.role) : 'unknown'
 
   useEffect(() => {
-    if (user && access === 'forbidden') go('/')
+    if (user && access === 'forbidden') go(fallbackRouteForRole(user.role))
   }, [user, access])
 
   if (loading) {
@@ -42,7 +42,9 @@ function AppContent() {
   }
 
   if (access === 'forbidden') {
-    return <div className="flex min-h-screen items-center justify-center bg-canvas text-sm font-medium text-muted">Redirecting to your dashboard…</div>
+    return user.role === 'warden'
+      ? <div className="flex min-h-screen items-center justify-center bg-canvas text-sm font-medium text-muted">Opening room inventory…</div>
+      : <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-sm font-medium text-muted">This account does not have access to this area.</div>
   }
 
   let page
