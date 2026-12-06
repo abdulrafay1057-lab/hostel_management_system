@@ -27,6 +27,9 @@ const Student = require('../models/Student');
 const RegistrationCode = require('../models/RegistrationCode');
 const Activity = require('../models/Activity');
 const Room = require('../models/Room');
+const Hostel = require('../models/Hostel');
+const Bed = require('../models/Bed');
+const Allotment = require('../models/Allotment');
 const CheckInRecord = require('../models/CheckInRecord');
 const Payment = require('../models/Payment');
 const MaintenanceTicket = require('../models/MaintenanceTicket');
@@ -41,6 +44,8 @@ const { hashRegistrationCode } = require('../utils/registrationCode');
 const paymentController = require('../controllers/paymentController');
 const maintenanceController = require('../controllers/maintenanceController');
 const accountController = require('../controllers/accountController');
+const allotmentController = require('../controllers/allotmentController');
+const bedController = require('../controllers/bedController');
 const connectDB = require('../config/db');
 const { allocateIdentifier } = require('../utils/identifiers');
 const { todayInCampusTimeZone } = require('../utils/campusDate');
@@ -95,7 +100,16 @@ const completeIndexCollections = () => ({
         { key: { email: 1 }, unique: true },
         { key: { registrationNumber: 1 }, unique: true }
     ]),
-    Room: indexCollection([{ key: { number: 1 }, unique: true }]),
+    Hostel: indexCollection([{ key: { code: 1 }, unique: true }]),
+    Room: indexCollection([
+        { key: { number: 1 }, unique: true },
+        { key: { hostelId: 1, number: 1 }, unique: true }
+    ]),
+    Bed: indexCollection([{ key: { roomId: 1, label: 1 }, unique: true }]),
+    Allotment: indexCollection([
+        { key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'active' } },
+        { key: { bedId: 1 }, unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }
+    ]),
     Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -654,14 +668,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all eight required index definitions without creating indexes', async () => {
+test('index readiness accepts all thirteen required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 8);
+    assert.equal(REQUIRED_INDEXES.length, 13);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -677,7 +691,10 @@ test('index readiness rejects missing and incompatible required indexes', async 
         { key: { email: 1 }, unique: true, partialFilterExpression: { email: { $exists: true } } },
         { key: { registrationNumber: 1 }, unique: true, expireAfterSeconds: 60 }
     ]);
-    collections.Room = indexCollection([{ key: { number: 1 }, unique: true, collation: { locale: 'en' } }]);
+    collections.Hostel = indexCollection([]);
+    collections.Room = indexCollection([{ key: { hostelId: 1, number: 1 }, unique: true, collation: { locale: 'en' } }]);
+    collections.Bed = indexCollection([]);
+    collections.Allotment = indexCollection([]);
     collections.Payment = indexCollection([]);
     collections.MaintenanceTicket = indexCollection([]);
 
@@ -688,7 +705,12 @@ test('index readiness rejects missing and incompatible required indexes', async 
         assert.match(error.message, /RegistrationCode\.codeHash/);
         assert.match(error.message, /Student\.email/);
         assert.match(error.message, /Student\.registrationNumber/);
+        assert.match(error.message, /Hostel\.code/);
         assert.match(error.message, /Room\.number/);
+        assert.match(error.message, /Room\.hostelId\+number/);
+        assert.match(error.message, /Bed\.roomId\+label/);
+        assert.match(error.message, /Allotment\.studentId/);
+        assert.match(error.message, /Allotment\.bedId/);
         assert.match(error.message, /Payment\.transactionId/);
         assert.match(error.message, /MaintenanceTicket\.ticketId/);
         assert.match(error.message, /will not create, replace, or drop indexes/);
@@ -707,6 +729,7 @@ test('server does not listen or accept registration traffic when index readiness
         verifyTransactions: async () => true,
         verifyIndexes: () => verifyIndexReadiness(incompleteCollections),
         verifyCounters: async () => true,
+        verifyHousing: async () => true,
         disconnect: async () => { disconnectCalled = true; },
         listen: async () => { listenCalled = true; },
         port: 0
@@ -872,12 +895,13 @@ test('server verifies readiness in order and never listens after a failed prereq
         verifyTransactions: async () => { events.push('transactions'); },
         verifyIndexes: async () => { events.push('indexes'); },
         verifyCounters: async () => { events.push('counters'); },
+        verifyHousing: async () => { events.push('housing'); },
         listen: async () => { events.push('listen'); return 'server'; },
         port: 0
     });
-    assert.deepEqual(events, ['connect', 'transactions', 'indexes', 'counters', 'listen']);
+    assert.deepEqual(events, ['connect', 'transactions', 'indexes', 'counters', 'housing', 'listen']);
 
-    for (const failureAt of ['transactions', 'indexes', 'counters']) {
+    for (const failureAt of ['transactions', 'indexes', 'counters', 'housing']) {
         const failedEvents = [];
         await assert.rejects(startServer({
             connect: async () => { failedEvents.push('connect'); },
@@ -892,6 +916,10 @@ test('server verifies readiness in order and never listens after a failed prereq
             verifyCounters: async () => {
                 failedEvents.push('counters');
                 if (failureAt === 'counters') throw new Error('counter readiness failed safely');
+            },
+            verifyHousing: async () => {
+                failedEvents.push('housing');
+                if (failureAt === 'housing') throw new Error('housing readiness failed safely');
             },
             disconnect: async () => { failedEvents.push('disconnect'); },
             listen: async () => { failedEvents.push('listen'); },
@@ -1587,11 +1615,19 @@ test('database schemas enforce required values, references, date formats, and ro
     await assert.rejects(nonIntegerFloor.validate(), (error) => Boolean(error.errors.floor));
 });
 
-test('database schemas declare unique integrity and query-supporting indexes', () => {
+test('database schemas declare canonical housing references and query-supporting indexes', () => {
     const keysOf = (model) => model.schema.indexes().map(([keys, options]) => ({ keys, options }));
     assert.ok(keysOf(Student).some(({ keys, options }) => keys.email === 1 && options.unique));
     assert.ok(keysOf(Student).some(({ keys, options }) => keys.registrationNumber === 1 && options.unique));
-    assert.ok(keysOf(Room).some(({ keys, options }) => keys.number === 1 && options.unique));
+    assert.ok(keysOf(Room).some(({ keys, options }) => Object.keys(keys).length === 1 && keys.number === 1 && options.unique));
+    assert.ok(keysOf(Room).some(({ keys, options }) => keys.hostelId === 1 && keys.number === 1 && options.unique));
+    assert.ok(keysOf(Bed).some(({ keys, options }) => keys.roomId === 1 && keys.label === 1 && options.unique));
+    assert.ok(keysOf(Allotment).some(({ keys, options }) => keys.studentId === 1 && options.unique && options.partialFilterExpression?.status === 'active'));
+    assert.equal(Room.schema.path('hostelId').options.ref, 'Hostel');
+    assert.equal(Bed.schema.path('roomId').options.ref, 'Room');
+    assert.equal(Allotment.schema.path('studentId').options.ref, 'Student');
+    assert.equal(Allotment.schema.path('roomId').options.ref, 'Room');
+    assert.equal(Allotment.schema.path('bedId').options.ref, 'Bed');
     assert.ok(keysOf(Payment).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
     assert.ok(keysOf(MaintenanceTicket).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
     assert.ok(keysOf(CheckInRecord).some(({ keys }) => keys.studentId === 1 && keys.createdAt === -1));
@@ -1604,40 +1640,31 @@ test('database schemas declare unique integrity and query-supporting indexes', (
 });
 
 test('development seed rejects partially populated collections before making writes', async () => {
+    const models = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity };
     const originals = {
         nodeEnv: process.env.NODE_ENV,
-        studentCount: Student.countDocuments, studentInsert: Student.insertMany,
-        roomCount: Room.countDocuments, roomInsert: Room.insertMany,
-        paymentCount: Payment.countDocuments, paymentInsert: Payment.insertMany,
-        ticketCount: MaintenanceTicket.countDocuments, ticketInsert: MaintenanceTicket.insertMany,
-        activityCount: Activity.countDocuments, activityInsert: Activity.insertMany
+        methods: Object.fromEntries(Object.values(models).map((model) => [model.modelName, model.countDocuments]))
     };
     const writes = [];
     const mockSession = { mocked: true };
     process.env.NODE_ENV = 'development';
-    Student.countDocuments = async () => 1;
-    Student.insertMany = async (...args) => writes.push(['students', args]);
-    Room.countDocuments = async () => 1;
-    Room.insertMany = async (...args) => writes.push(['rooms', args]);
-    Payment.countDocuments = async () => 0;
-    Payment.insertMany = async (...args) => writes.push(['payments', args]);
-    MaintenanceTicket.countDocuments = async () => 1;
-    MaintenanceTicket.insertMany = async (...args) => writes.push(['tickets', args]);
-    Activity.countDocuments = async () => 1;
-    Activity.insertMany = async (...args) => writes.push(['activity', args]);
+    Object.values(models).forEach((model, index) => {
+        model.countDocuments = async (_filter, options) => {
+            assert.equal(options.session, mockSession);
+            return index === 0 ? 1 : 0;
+        };
+        model.insertMany = async (...args) => writes.push([model.modelName, args]);
+    });
     try {
         await assert.rejects(seedDatabase({
+            models,
             runTransaction: async (work) => work(mockSession)
         }), (error) => error.code === 'HMS_SEED_UNSAFE_STATE');
         assert.equal(writes.length, 0);
     } finally {
         if (originals.nodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originals.nodeEnv;
-        Student.countDocuments = originals.studentCount; Student.insertMany = originals.studentInsert; Student.find = originals.studentFind;
-        Room.countDocuments = originals.roomCount; Room.insertMany = originals.roomInsert;
-        Payment.countDocuments = originals.paymentCount; Payment.insertMany = originals.paymentInsert;
-        MaintenanceTicket.countDocuments = originals.ticketCount; MaintenanceTicket.insertMany = originals.ticketInsert;
-        Activity.countDocuments = originals.activityCount; Activity.insertMany = originals.activityInsert;
+        Object.values(models).forEach((model) => { model.countDocuments = originals.methods[model.modelName]; });
     }
 });
 
@@ -2477,11 +2504,17 @@ test('missing identifier counter fails safely without a count fallback', async (
 });
 
 test('new Room creation initializes occupancy fields and rejects client occupancy snapshots', async () => {
-    const originals = { startSession: mongoose.startSession, save: Room.prototype.save, activity: Activity.create };
+    const originals = {
+        startSession: mongoose.startSession, save: Room.prototype.save, activity: Activity.create,
+        hostelFind: Hostel.findOne, bedCreate: Bed.create
+    };
     const session = makeTransactionSession();
+    const hostel = { _id: new mongoose.Types.ObjectId() };
+    let createdBedRows = [];
     const createdRooms = [];
     let saveFailure;
     mongoose.startSession = async () => session;
+    Hostel.findOne = () => ({ session: async (provided) => { assert.equal(provided, session); return hostel; } });
     Room.prototype.save = async function save(options) {
         assert.equal(options.session, session);
         if (saveFailure) throw saveFailure;
@@ -2489,43 +2522,51 @@ test('new Room creation initializes occupancy fields and rejects client occupanc
         createdRooms.push(this.toObject());
         return this;
     };
+    Bed.create = async (rows, options) => {
+        assert.equal(options.session, session);
+        assert.equal(options.ordered, true, 'Mongoose 9 requires ordered inserts for multi-document create inside a transaction.');
+        createdBedRows = rows.map((row) => ({ ...row, _id: new mongoose.Types.ObjectId() }));
+        return createdBedRows;
+    };
     Activity.create = async (_documents, options) => { assert.equal(options.session, session); };
     try {
         const createRoom = require('../controllers/roomController').createRoom;
         const valid = responseHarness();
-        await createRoom({ user: { role: 'staff' }, body: { number: '901', type: 'Double', floor: 9, capacity: 2 } }, valid);
+        await createRoom({ user: { role: 'warden' }, body: { number: '901', type: 'Double', floor: 9, capacity: 2 } }, valid);
         assert.equal(valid.statusCode, 201);
         assert.equal(createdRooms.length, 1);
         assert.equal(createdRooms[0].occupied, 0);
         assert.equal(createdRooms[0].unavailable, 0);
         assert.deepEqual(createdRooms[0].occupants, []);
+        assert.equal(createdRooms[0].hostelId.toString(), hostel._id.toString());
+        assert.deepEqual(createdBedRows.map((bed) => bed.label), ['A', 'B']);
 
         for (const fieldValue of [{ occupied: 1 }, { unavailable: 1 }, { occupants: ['Fabricated Resident'] }]) {
             const rejected = responseHarness();
-            await createRoom({ user: { role: 'staff' }, body: { number: '902', type: 'Double', floor: 9, capacity: 2, ...fieldValue } }, rejected);
+            await createRoom({ user: { role: 'warden' }, body: { number: '902', type: 'Double', floor: 9, capacity: 2, ...fieldValue } }, rejected);
             assert.equal(rejected.statusCode, 400);
             assert.equal(createdRooms.length, 1);
         }
 
-        for (const [index, invalidBody] of [
-            { number: '903', type: 'Double', floor: 9, capacity: 0 },
-            { number: '904', floor: 9, capacity: 2 }
+        for (const [index, invalidCase] of [
+            { body: { number: '903', type: 'Double', floor: 9, capacity: 0 }, message: 'Room capacity must be a positive whole number.' },
+            { body: { number: '904', floor: 9, capacity: 2 }, message: 'Room details are invalid.' }
         ].entries()) {
             const invalid = responseHarness();
-            await createRoom({ user: { role: 'staff' }, body: invalidBody }, invalid);
+            await createRoom({ user: { role: 'warden' }, body: invalidCase.body }, invalid);
             assert.equal(invalid.statusCode, 400, `invalid Room case ${index}`);
-            assert.equal(invalid.body.message, 'Room details are invalid.');
+            assert.equal(invalid.body.message, invalidCase.message);
             assert.equal(createdRooms.length, 1);
         }
 
         saveFailure = Object.assign(new Error('duplicate room'), { code: 11000 });
         const duplicate = responseHarness();
-        await createRoom({ user: { role: 'staff' }, body: { number: '905', type: 'Double', floor: 9, capacity: 2 } }, duplicate);
-        assert.equal(duplicate.statusCode, 400);
+        await createRoom({ user: { role: 'warden' }, body: { number: '905', type: 'Double', floor: 9, capacity: 2 } }, duplicate);
+        assert.equal(duplicate.statusCode, 409);
 
         saveFailure = new Error('private database detail');
         const unexpected = responseHarness();
-        await createRoom({ user: { role: 'staff' }, body: { number: '906', type: 'Double', floor: 9, capacity: 2 } }, unexpected);
+        await createRoom({ user: { role: 'warden' }, body: { number: '906', type: 'Double', floor: 9, capacity: 2 } }, unexpected);
         assert.equal(unexpected.statusCode, 500);
         assert.equal(unexpected.body.message, 'Unable to process the room request.');
         assert.doesNotMatch(JSON.stringify(unexpected.body), /private database detail/);
@@ -2533,6 +2574,36 @@ test('new Room creation initializes occupancy fields and rejects client occupanc
         mongoose.startSession = originals.startSession;
         Room.prototype.save = originals.save;
         Activity.create = originals.activity;
+        Hostel.findOne = originals.hostelFind;
+        Bed.create = originals.bedCreate;
+    }
+});
+
+test('Mongoose 9 accepts multi-Bed transactional creation only with ordered inserts (offline)', async () => {
+    const originalSave = Bed.prototype.$save;
+    const session = { marker: 'offline-session' };
+    const saves = [];
+    Bed.prototype.$save = async function save(options) {
+        saves.push({ label: this.label, session: options.session, ordered: options.ordered });
+        return this;
+    };
+    try {
+        const rows = [
+            { roomId: new mongoose.Types.ObjectId(), label: 'A', operationalState: 'Available' },
+            { roomId: new mongoose.Types.ObjectId(), label: 'B', operationalState: 'Available' }
+        ];
+        await assert.rejects(
+            Bed.create(rows, { session }),
+            /Cannot call `create\(\)` with a session and multiple documents unless `ordered: true` is set/
+        );
+        assert.equal(saves.length, 0, 'Mongoose must reject the invalid call before attempting document saves.');
+
+        const created = await Bed.create(rows, { session, ordered: true });
+        assert.equal(created.length, 2);
+        assert.deepEqual(saves.map((entry) => entry.label), ['A', 'B']);
+        assert.ok(saves.every((entry) => entry.session === session && entry.ordered === true));
+    } finally {
+        Bed.prototype.$save = originalSave;
     }
 });
 
@@ -2679,17 +2750,27 @@ test('student reads are filtered by linked Student ID and cannot edit another St
 test('student room view is limited to the assigned room and redacts occupant names', async (t) => {
     const studentId = new mongoose.Types.ObjectId();
     const api = createRoleApi(t, 'student', studentId);
-    const originals = { studentFind: Student.findById, roomFind: Room.findOne };
-    Student.findById = () => ({ select: async () => ({ roomNumber: '101' }) });
-    Room.findOne = async () => ({ toObject: () => ({ number: '101', capacity: 2, occupants: ['Other Student'] }) });
+    const originals = { allotmentFind: Allotment.findOne, roomFind: Room.findById, bedFind: Bed.findById };
+    const roomId = new mongoose.Types.ObjectId();
+    const bedId = new mongoose.Types.ObjectId();
+    Allotment.findOne = async (filter) => {
+        assert.deepEqual(filter, { studentId, status: 'active' });
+        return { roomId, bedId, assignmentResolution: 'verified' };
+    };
+    Room.findById = async (id) => {
+        assert.equal(String(id), String(roomId));
+        return { toObject: () => ({ number: '101', capacity: 2, occupants: ['Other Student'] }) };
+    };
+    Bed.findById = () => ({ select: async () => ({ _id: bedId, label: 'A', operationalState: 'Occupied' }) });
     try {
         const response = await api.request('/api/rooms');
         const body = await response.json();
         assert.equal(response.status, 200);
-        assert.deepEqual(body.data, [{ number: '101', capacity: 2 }]);
+        assert.deepEqual(body.data, [{ number: '101', capacity: 2, assignmentResolution: 'verified', assignedBed: { _id: String(bedId), label: 'A', state: 'Occupied' } }]);
     } finally {
-        Student.findById = originals.studentFind;
-        Room.findOne = originals.roomFind;
+        Allotment.findOne = originals.allotmentFind;
+        Room.findById = originals.roomFind;
+        Bed.findById = originals.bedFind;
     }
 });
 
@@ -3324,9 +3405,16 @@ test('room assignment resolves only the canonical Student ID and preserves capac
         startSession: mongoose.startSession,
         studentFindById: Student.findById,
         studentFindOne: Student.findOne,
-        roomFind: Room.findOne,
+        roomFind: Room.find,
         roomUpdate: Room.findOneAndUpdate,
-        activity: Activity.create
+        activity: Activity.create,
+        hostelFind: Hostel.findOne,
+        bedFind: Bed.find,
+        bedUpdate: Bed.findOneAndUpdate,
+        allotmentFind: Allotment.findOne,
+        allotmentList: Allotment.find,
+        allotmentExists: Allotment.exists,
+        allotmentSave: Allotment.prototype.save
     };
     const expectedStudentId = new mongoose.Types.ObjectId();
     const state = { roomNumber: null, occupied: 0, unavailable: 0, capacity: 1, occupants: [] };
@@ -3341,6 +3429,8 @@ test('room assignment resolves only the canonical Student ID and preserves capac
     let nameLookupCalls = 0;
     let assignmentOptions;
     let activityOptions;
+    const bedId = new mongoose.Types.ObjectId();
+    const bed = { _id: bedId, roomId: room._id, label: 'A', operationalState: 'Available' };
     const transactionSession = {
         async withTransaction(callback) { return callback(transactionSession); },
         async endSession() {}
@@ -3351,14 +3441,28 @@ test('room assignment resolves only the canonical Student ID and preserves capac
         return { session: async (session) => { assert.equal(session, transactionSession); return student; } };
     };
     Student.findOne = () => { nameLookupCalls += 1; throw new Error('Name-based fallback must not be used.'); };
-    Room.findOne = (filter) => {
-        assert.deepEqual(filter, { number: '101' });
-        return { session: async (session) => { assert.equal(session, transactionSession); return room; } };
+    Room.find = (filter) => {
+        assert.deepEqual(filter, { number: '101', archivedAt: null });
+        return { limit: () => ({ session: async (session) => { assert.equal(session, transactionSession); return [room]; } }) };
     };
+    Hostel.findOne = () => ({ session: async (session) => { assert.equal(session, transactionSession); return { _id: room.hostelId || new mongoose.Types.ObjectId() }; } });
+    room.hostelId = new mongoose.Types.ObjectId();
+    Allotment.findOne = () => ({ session: async (session) => { assert.equal(session, transactionSession); return null; } });
+    Allotment.find = () => ({ select() { return this; }, session: async (session) => { assert.equal(session, transactionSession); return []; } });
+    Allotment.exists = () => {
+        const query = {
+            session(session) { assert.equal(session, transactionSession); return query; },
+            then(resolve, reject) { return Promise.resolve(null).then(resolve, reject); }
+        };
+        return query;
+    };
+    Allotment.prototype.save = async function save({ session }) { assert.equal(session, transactionSession); };
+    Bed.find = () => ({ sort: () => ({ session: async (session) => { assert.equal(session, transactionSession); return [bed]; } }) });
+    Bed.findOneAndUpdate = async (_filter, _update, options) => { assert.equal(options.session, transactionSession); return bed; };
     Room.findOneAndUpdate = async (filter, _pipeline, options) => {
         assignmentOptions = options;
         assert.equal(options.session, transactionSession);
-        assert.equal(filter.number, '101');
+        assert.equal(String(filter._id), String(room._id));
         assert.ok(filter.$expr.$lt);
         if (state.occupied + state.unavailable >= state.capacity) return null;
         state.occupied += 1;
@@ -3386,9 +3490,16 @@ test('room assignment resolves only the canonical Student ID and preserves capac
         mongoose.startSession = originals.startSession;
         Student.findById = originals.studentFindById;
         Student.findOne = originals.studentFindOne;
-        Room.findOne = originals.roomFind;
+        Room.find = originals.roomFind;
         Room.findOneAndUpdate = originals.roomUpdate;
         Activity.create = originals.activity;
+        Hostel.findOne = originals.hostelFind;
+        Bed.find = originals.bedFind;
+        Bed.findOneAndUpdate = originals.bedUpdate;
+        Allotment.findOne = originals.allotmentFind;
+        Allotment.find = originals.allotmentList;
+        Allotment.exists = originals.allotmentExists;
+        Allotment.prototype.save = originals.allotmentSave;
     }
 });
 
@@ -3457,15 +3568,26 @@ test('room assignment rolls back prior-room release, target claim, Student chang
 });
 
 test('serialized transaction mock keeps one Student assigned to one Room during concurrent moves (mocked)', async () => {
+    const hostelId = new mongoose.Types.ObjectId();
+    const roomIdA = new mongoose.Types.ObjectId();
+    const roomIdB = new mongoose.Types.ObjectId();
+    const bedIdA = new mongoose.Types.ObjectId();
+    const bedIdB = new mongoose.Types.ObjectId();
     const state = {
         studentRoom: null,
         rooms: {
-            A: { capacity: 1, occupied: 0, unavailable: 0, occupants: [] },
-            B: { capacity: 1, occupied: 0, unavailable: 0, occupants: [] }
-        }
+            A: { _id: roomIdA, hostelId, number: 'A', capacity: 1, occupied: 0, unavailable: 0, occupants: [], beds: [{ _id: bedIdA, operationalState: 'Available' }] },
+            B: { _id: roomIdB, hostelId, number: 'B', capacity: 1, occupied: 0, unavailable: 0, occupants: [], beds: [{ _id: bedIdB, operationalState: 'Available' }] }
+        },
+        activeAllotment: null
     };
     const originalStartSession = mongoose.startSession;
-    const originals = { studentFind: Student.findById, roomFind: Room.findOne, roomUpdate: Room.findOneAndUpdate, activity: Activity.create };
+    const originals = {
+        studentFind: Student.findById, roomFind: Room.find, roomFindById: Room.findById, roomUpdate: Room.findOneAndUpdate,
+        hostelFind: Hostel.findOne, bedFind: Bed.find, bedUpdate: Bed.findOneAndUpdate,
+        allotmentFind: Allotment.findOne, allotmentList: Allotment.find, allotmentExists: Allotment.exists,
+        allotmentSave: Allotment.prototype.save, activity: Activity.create
+    };
     let transactionQueue = Promise.resolve();
     mongoose.startSession = async () => ({
         async withTransaction(callback) {
@@ -3485,20 +3607,39 @@ test('serialized transaction mock keeps one Student assigned to one Room during 
         set roomNumber(value) { state.studentRoom = value; },
         async save({ session }) { assert.ok(session); }
     }) });
-    Room.findOne = ({ number }) => ({ session: async () => state.rooms[number] ? { number, ...state.rooms[number] } : null });
+    Room.find = (filter) => ({ limit: () => ({ session: async () => Object.values(state.rooms).filter((room) => room.number === filter.number) }) });
+    Room.findById = (id) => ({ session: async () => Object.values(state.rooms).find((room) => String(room._id) === String(id)) || null });
+    Hostel.findOne = () => ({ session: async () => ({ _id: hostelId }) });
+    Allotment.findOne = () => ({ session: async () => state.activeAllotment?.status === 'active' ? state.activeAllotment : null });
+    Allotment.find = (filter) => ({ select() { return this; }, session: async () => state.activeAllotment?.status === 'active' && String(state.activeAllotment.roomId) === String(filter.roomId) ? [state.activeAllotment] : [] });
+    Allotment.exists = () => {
+        const query = { session() { return query; }, then(resolve, reject) { return Promise.resolve(null).then(resolve, reject); } };
+        return query;
+    };
+    Allotment.prototype.save = async function save({ session }) { assert.ok(session); state.activeAllotment = this; };
+    Bed.find = (filter) => ({ sort() { return this; }, session: async () => {
+        const room = Object.values(state.rooms).find((item) => String(item._id) === String(filter.roomId));
+        return room ? room.beds.filter((bed) => bed.operationalState === 'Available') : [];
+    } });
+    Bed.findOneAndUpdate = async (filter, _update, options) => {
+        assert.ok(options.session);
+        const room = Object.values(state.rooms).find((item) => String(item._id) === String(filter.roomId));
+        return room?.beds.find((bed) => String(bed._id) === String(filter._id)) || null;
+    };
     Room.findOneAndUpdate = async (filter, _pipeline, options) => {
         assert.ok(options.session);
-        const room = state.rooms[filter.number];
+        const room = Object.values(state.rooms).find((item) => String(item._id) === String(filter._id));
         if (!room) return null;
         if (filter.$expr) {
             if (room.occupied + room.unavailable >= room.capacity) return null;
             room.occupied += 1; room.occupants.push('Concurrent Student');
         } else {
+            if (!room.occupants.includes(filter.occupants)) return null;
             room.occupied -= 1; room.occupants = [];
         }
-        return { number: filter.number, ...room };
+        return room;
     };
-    Activity.create = async () => [];
+    Activity.create = async (_documents, options) => { assert.ok(options.session); return []; };
     try {
         const assign = require('../controllers/roomController').assignStudentToRoom;
         const first = responseHarness(); const second = responseHarness();
@@ -3507,13 +3648,120 @@ test('serialized transaction mock keeps one Student assigned to one Room during 
             assign({ user: { role: 'staff' }, params: { number: 'B' }, body: { studentId: String(studentId) } }, second)
         ]);
         assert.deepEqual([first.statusCode, second.statusCode], [200, 200]);
-        const occupiedRooms = Object.entries(state.rooms).filter(([, room]) => room.occupied === 1);
+        const occupiedRooms = Object.values(state.rooms).filter((room) => room.occupied === 1);
         assert.equal(occupiedRooms.length, 1);
-        assert.equal(state.studentRoom, occupiedRooms[0][0]);
+        assert.equal(state.studentRoom, occupiedRooms[0].number);
+        assert.equal(state.activeAllotment.status, 'active');
+        assert.equal(String(state.activeAllotment.roomId), String(occupiedRooms[0]._id));
     } finally {
         mongoose.startSession = originalStartSession;
-        Student.findById = originals.studentFind; Room.findOne = originals.roomFind;
-        Room.findOneAndUpdate = originals.roomUpdate; Activity.create = originals.activity;
+        Student.findById = originals.studentFind; Room.find = originals.roomFind; Room.findById = originals.roomFindById;
+        Room.findOneAndUpdate = originals.roomUpdate; Hostel.findOne = originals.hostelFind;
+        Bed.find = originals.bedFind; Bed.findOneAndUpdate = originals.bedUpdate;
+        Allotment.findOne = originals.allotmentFind; Allotment.find = originals.allotmentList;
+        Allotment.exists = originals.allotmentExists; Allotment.prototype.save = originals.allotmentSave;
+        Activity.create = originals.activity;
+    }
+});
+
+test('check-in reuses the authenticated Student\'s existing verified Bed allotment (mocked)', async () => {
+    const session = makeTransactionSession();
+    const originalStartSession = mongoose.startSession;
+    const originals = {
+        studentFindById: Student.findById,
+        roomFind: Room.find,
+        roomFindById: Room.findById,
+        bedFindOne: Bed.findOne,
+        allotmentFindOne: Allotment.findOne,
+        allotmentSave: Allotment.prototype.save,
+        roomUpdate: Room.findOneAndUpdate,
+        bedUpdate: Bed.findOneAndUpdate,
+        checkInCreate: CheckInRecord.create,
+        activityCreate: Activity.create
+    };
+    const studentId = new mongoose.Types.ObjectId();
+    const roomId = new mongoose.Types.ObjectId();
+    const bedId = new mongoose.Types.ObjectId();
+    const allotmentId = new mongoose.Types.ObjectId();
+    const student = { _id: studentId, name: 'Verified Allotment Student', roomNumber: '101' };
+    const room = { _id: roomId, number: '101' };
+    const bed = { _id: bedId, roomId, label: 'A', operationalState: 'Available' };
+    const existingAllotment = {
+        _id: allotmentId, studentId, roomId, bedId,
+        status: 'active', assignmentResolution: 'verified'
+    };
+    let activeAllotmentLookups = 0;
+    let recordsCreated = 0;
+    let activitiesCreated = 0;
+    mongoose.startSession = async () => session;
+    Student.findById = (id) => {
+        assert.equal(String(id), String(studentId));
+        return valueQuery(student);
+    };
+    Room.find = (filter) => {
+        assert.equal(filter.number, room.number);
+        return {
+            limit(count) { assert.equal(count, 2); return this; },
+            session: async (value) => { assert.equal(value, session); return [room]; }
+        };
+    };
+    Room.findById = (id) => {
+        assert.equal(String(id), String(roomId));
+        return valueQuery(room);
+    };
+    Bed.findOne = (filter) => {
+        assert.equal(String(filter._id), String(bedId));
+        assert.equal(String(filter.roomId), String(roomId));
+        return valueQuery(bed);
+    };
+    Allotment.findOne = (filter) => {
+        activeAllotmentLookups += 1;
+        assert.equal(String(filter.studentId), String(studentId));
+        assert.equal(filter.status, 'active');
+        return valueQuery(existingAllotment);
+    };
+    Allotment.prototype.save = async () => { throw new Error('Existing allotment must not be recreated.'); };
+    Room.findOneAndUpdate = async () => { throw new Error('Existing Room projection must not be allocated twice.'); };
+    Bed.findOneAndUpdate = async () => { throw new Error('Existing Bed must not be allocated twice.'); };
+    CheckInRecord.create = async (documents, options) => {
+        assert.equal(options.session, session);
+        recordsCreated += 1;
+        assert.equal(String(documents[0].allotmentId), String(allotmentId));
+        assert.equal(String(documents[0].bedId), String(bedId));
+        return [{ _id: new mongoose.Types.ObjectId(), ...documents[0] }];
+    };
+    Activity.create = async (_documents, options) => {
+        assert.equal(options.session, session);
+        activitiesCreated += 1;
+        return [];
+    };
+    try {
+        const response = responseHarness();
+        await require('../controllers/checkInController').processCheckIn({
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
+            body: {
+                studentId: String(studentId), date: '2026-12-06', idDocument: 'University ID',
+                roomNumber: room.number, bedId: String(bedId)
+            }
+        }, response);
+        assert.equal(response.statusCode, 201);
+        assert.equal(response.body.data.type, 'checkin');
+        assert.equal(String(response.body.data.allotmentId), String(allotmentId));
+        assert.equal(activeAllotmentLookups, 1);
+        assert.equal(recordsCreated, 1);
+        assert.equal(activitiesCreated, 1);
+    } finally {
+        mongoose.startSession = originalStartSession;
+        Student.findById = originals.studentFindById;
+        Room.find = originals.roomFind;
+        Room.findById = originals.roomFindById;
+        Bed.findOne = originals.bedFindOne;
+        Allotment.findOne = originals.allotmentFindOne;
+        Allotment.prototype.save = originals.allotmentSave;
+        Room.findOneAndUpdate = originals.roomUpdate;
+        Bed.findOneAndUpdate = originals.bedUpdate;
+        CheckInRecord.create = originals.checkInCreate;
+        Activity.create = originals.activityCreate;
     }
 });
 
@@ -3577,11 +3825,19 @@ test('check-in and checkout roll back their preceding writes when later writes f
 });
 
 test('checkout damage-ticket identifier allocation failure rolls back prior writes (mocked)', async () => {
-    const state = { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0 };
+    const roomId = new mongoose.Types.ObjectId();
+    const bedId = new mongoose.Types.ObjectId();
+    const allotmentId = new mongoose.Types.ObjectId();
+    const state = { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0, allotmentStatus: 'active' };
     const restoreSession = installMockTransaction(state);
     const originals = {
         studentFind: Student.findById,
+        roomFindById: Room.findById,
         roomUpdate: Room.findOneAndUpdate,
+        bedUpdate: Bed.findOneAndUpdate,
+        allotmentFind: Allotment.findOne,
+        allotmentFindById: Allotment.findById,
+        allotmentSave: Allotment.prototype.save,
         checkInCreate: CheckInRecord.create,
         ticketCreate: MaintenanceTicket.create,
         ticketCount: MaintenanceTicket.countDocuments,
@@ -3596,12 +3852,21 @@ test('checkout damage-ticket identifier allocation failure rolls back prior writ
         set roomNumber(value) { state.studentRoom = value; },
         async save(options) { assert.ok(options.session); }
     };
+    const allotment = {
+        _id: allotmentId, studentId: student._id, roomId, bedId, status: 'active', assignmentResolution: 'verified',
+        async save({ session }) { assert.ok(session); state.allotmentStatus = this.status; }
+    };
     Student.findById = () => valueQuery(student);
+    Room.findById = () => valueQuery({ _id: roomId, number: '101' });
+    Allotment.findOne = () => valueQuery(state.allotmentStatus === 'active' ? allotment : null);
+    Allotment.findById = () => valueQuery(allotment);
+    Bed.findOneAndUpdate = async (_filter, _update, options) => { assert.ok(options.session); return { _id: bedId }; };
+    Allotment.prototype.save = async function save({ session }) { assert.ok(session); state.allotmentStatus = this.status; };
     Room.findOneAndUpdate = async (_filter, _pipeline, options) => {
         assert.ok(options.session);
         state.roomOccupied -= 1;
         state.occupants = [];
-        return { number: '101' };
+        return { _id: roomId, number: '101', occupied: 0, unavailable: 0, occupants: [] };
     };
     CheckInRecord.create = async (_documents, options) => {
         assert.ok(options.session);
@@ -3627,12 +3892,17 @@ test('checkout damage-ticket identifier allocation failure rolls back prior writ
             body: { studentId: String(student._id), date: '2025-06-01', keysReturned: true, condition: 'Damage to report' }
         }, response);
         assert.equal(response.statusCode, 503);
-        assert.deepEqual(state, { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0 });
+        assert.deepEqual(state, { studentRoom: '101', roomOccupied: 1, occupants: ['Alex'], records: 0, tickets: 0, allotmentStatus: 'active' });
         assert.equal(countCalls, 0);
     } finally {
         restoreSession();
         Student.findById = originals.studentFind;
+        Room.findById = originals.roomFindById;
         Room.findOneAndUpdate = originals.roomUpdate;
+        Bed.findOneAndUpdate = originals.bedUpdate;
+        Allotment.findOne = originals.allotmentFind;
+        Allotment.findById = originals.allotmentFindById;
+        Allotment.prototype.save = originals.allotmentSave;
         CheckInRecord.create = originals.checkInCreate;
         MaintenanceTicket.create = originals.ticketCreate;
         MaintenanceTicket.countDocuments = originals.ticketCount;
@@ -3752,20 +4022,36 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         startSession: mongoose.startSession,
         studentFindById: Student.findById,
         studentFindByIdAndUpdate: Student.findByIdAndUpdate,
-        roomFind: Room.findOne,
+        roomFind: Room.find,
+        roomFindById: Room.findById,
         roomUpdate: Room.findOneAndUpdate,
+        bedFind: Bed.find,
+        bedFindOneAndUpdate: Bed.findOneAndUpdate,
+        hostelFind: Hostel.findOne,
+        allotmentFind: Allotment.findOne,
+        allotmentExists: Allotment.exists,
+        allotmentSave: Allotment.prototype.save,
         userUpdate: User.updateOne,
         activity: Activity.create
     };
+    let activeAllotment = student.roomNumber ? {
+        _id: new mongoose.Types.ObjectId(), studentId: student._id,
+        roomId: rooms.find((room) => room.number === student.roomNumber)?._id,
+        bedId: rooms.find((room) => room.number === student.roomNumber)?.beds?.[0]?._id,
+        status: 'active', assignmentResolution: 'verified',
+        async save() { activeAllotment = this; }
+    } : null;
     mongoose.startSession = async () => ({
         async withTransaction(callback) {
             const studentBefore = { ...student };
             const roomsBefore = structuredClone(rooms);
+            const allotmentBefore = activeAllotment && { ...activeAllotment };
             try {
                 return await callback(this);
             } catch (error) {
                 Object.assign(student, studentBefore);
                 rooms.splice(0, rooms.length, ...roomsBefore);
+                activeAllotment = allotmentBefore;
                 throw error;
             }
         },
@@ -3776,10 +4062,34 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         Object.assign(student, updates);
         return student;
     };
-    Room.findOne = ({ number }) => ({ session: async () => rooms.find((room) => room.number === number) || null });
+    Room.find = (filter) => ({
+        limit: () => ({ session: async () => rooms.filter((room) => room.number === filter.number) })
+    });
+    Room.findById = (id) => ({ session: async () => rooms.find((room) => String(room._id) === String(id)) || null });
+    Hostel.findOne = () => ({ session: async () => ({ _id: rooms[0]?.hostelId || new mongoose.Types.ObjectId() }) });
+    Allotment.findOne = (filter) => ({
+        session: async () => filter.assignmentResolution === 'legacy-unresolved' ? null
+            : activeAllotment && activeAllotment.status === 'active' ? activeAllotment : null
+    });
+    Allotment.find = () => ({ select() { return this; }, session: async () => activeAllotment?.status === 'active' && activeAllotment.bedId ? [activeAllotment] : [] });
+    Allotment.exists = () => {
+        const query = { session() { return query; }, then(resolve, reject) { return Promise.resolve(null).then(resolve, reject); } };
+        return query;
+    };
+    Allotment.prototype.save = async function save() { activeAllotment = this; };
+    Bed.find = (filter) => ({ sort: () => ({ session: async () => {
+        const room = rooms.find((item) => String(item._id) === String(filter.roomId));
+        return (room?.beds || []).filter((bed) => bed.operationalState === 'Available');
+    } }) });
+    Bed.findOneAndUpdate = async (filter, update) => {
+        const room = rooms.find((item) => String(item._id) === String(filter.roomId));
+        const bed = room?.beds?.find((item) => String(item._id) === String(filter._id));
+        if (bed) bed.allocationVersion = (bed.allocationVersion || 0) + 1;
+        return bed || null;
+    };
     Room.findOneAndUpdate = async (filter, pipeline, options) => {
         assert.ok(options.session);
-        const room = rooms.find((candidate) => candidate.number === filter.number);
+        const room = rooms.find((candidate) => String(candidate._id) === String(filter._id));
         if (!room) return null;
         if (roomUpdateError) throw roomUpdateError;
         if (filter.$expr) {
@@ -3821,14 +4131,27 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         mongoose.startSession = originals.startSession;
         Student.findById = originals.studentFindById;
         Student.findByIdAndUpdate = originals.studentFindByIdAndUpdate;
-        Room.findOne = originals.roomFind;
+        Room.find = originals.roomFind;
+        Room.findById = originals.roomFindById;
         Room.findOneAndUpdate = originals.roomUpdate;
+        Bed.find = originals.bedFind;
+        Bed.findOneAndUpdate = originals.bedFindOneAndUpdate;
+        Hostel.findOne = originals.hostelFind;
+        Allotment.findOne = originals.allotmentFind;
+        Allotment.find = originals.allotmentList;
+        Allotment.exists = originals.allotmentExists;
+        Allotment.prototype.save = originals.allotmentSave;
         User.updateOne = originals.userUpdate;
         Activity.create = originals.activity;
     }
 };
 
 const makeStudentRoomFixture = () => {
+    const hostelId = new mongoose.Types.ObjectId();
+    const firstRoomId = new mongoose.Types.ObjectId();
+    const secondRoomId = new mongoose.Types.ObjectId();
+    const firstBedId = new mongoose.Types.ObjectId();
+    const secondBedId = new mongoose.Types.ObjectId();
     const student = {
         _id: new mongoose.Types.ObjectId(),
         name: 'Alex Student',
@@ -3837,8 +4160,8 @@ const makeStudentRoomFixture = () => {
         roomNumber: '101'
     };
     const rooms = [
-        { number: '101', capacity: 2, occupied: 1, unavailable: 0, occupants: ['Alex Student'] },
-        { number: '102', capacity: 2, occupied: 0, unavailable: 0, occupants: [] }
+        { _id: firstRoomId, hostelId, number: '101', capacity: 2, occupied: 1, unavailable: 0, occupants: ['Alex Student'], beds: [{ _id: firstBedId, operationalState: 'Available' }] },
+        { _id: secondRoomId, hostelId, number: '102', capacity: 2, occupied: 0, unavailable: 0, occupants: [], beds: [{ _id: secondBedId, operationalState: 'Available' }] }
     ];
     return { student, rooms };
 };
@@ -3867,7 +4190,8 @@ test('name-only Student update changes the room occupant snapshot (mocked)', asy
 test('renamed Student can subsequently release the room and move rooms (mocked)', async () => {
     const { student, rooms } = makeStudentRoomFixture();
     assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { name: 'Alex Newname' } })).statusCode, 200);
-    assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: null } })).statusCode, 200);
+    const releaseResponse = await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: null } });
+    assert.equal(releaseResponse.statusCode, 200, JSON.stringify(releaseResponse.body));
     assert.equal(student.roomNumber, null);
     assert.equal(rooms[0].occupied, 0);
     assert.deepEqual(rooms[0].occupants, []);
@@ -3875,7 +4199,8 @@ test('renamed Student can subsequently release the room and move rooms (mocked)'
     student.roomNumber = '101';
     rooms[0].occupied = 1;
     rooms[0].occupants = ['Alex Newname'];
-    assert.equal((await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: '102' } })).statusCode, 200);
+    const moveResponse = await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: '102' } });
+    assert.equal(moveResponse.statusCode, 200, JSON.stringify(moveResponse.body));
     assert.equal(student.roomNumber, '102');
     assert.equal(rooms[0].occupied, 0);
     assert.deepEqual(rooms[0].occupants, []);
@@ -3891,7 +4216,7 @@ test('renamed Student moves rooms sequentially with both room snapshots kept con
     assert.deepEqual(rooms[0].occupants, ['Alex Newname']);
 
     const moveResponse = await runStudentUpdateWithMocks({ student, rooms, body: { roomNumber: '102' } });
-    assert.equal(moveResponse.statusCode, 200);
+    assert.equal(moveResponse.statusCode, 200, JSON.stringify(moveResponse.body));
     assert.equal(student.roomNumber, '102');
     assert.equal(rooms[0].occupied, 0);
     assert.deepEqual(rooms[0].occupants, []);
@@ -3950,6 +4275,15 @@ test('Student update ownership and role restrictions remain enforced (mocked)', 
         role: 'guest'
     });
     assert.equal(staffRoleResponse.statusCode, 403);
+    const archivalAttempt = await runStudentUpdateWithMocks({
+        student,
+        rooms,
+        body: { isArchived: true, archivedAt: new Date() },
+        role: 'staff'
+    });
+    assert.equal(archivalAttempt.statusCode, 400);
+    assert.equal(student.isArchived, undefined);
+    assert.equal(student.roomNumber, '101');
 });
 
 const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', userUpdateError } = {}) => {
@@ -4052,4 +4386,191 @@ test('Student email update rolls back when linked User query finds no matching a
     assert.equal(result.studentUpdateSession, result.session);
     assert.equal(result.userUpdateSession, result.session);
     assert.equal(result.sessionEnded, true);
+});
+
+test('Student-owned allotment history returns Hostel metadata through linked records, including archived Hostels (mocked)', async () => {
+    const originals = {
+        allotmentFind: Allotment.find,
+        studentFindById: Student.findById,
+        roomFindById: Room.findById,
+        bedFindById: Bed.findById,
+        hostelFindById: Hostel.findById,
+        activityFindOne: Activity.findOne
+    };
+    const studentId = new mongoose.Types.ObjectId();
+    const roomId = new mongoose.Types.ObjectId();
+    const hostelId = new mongoose.Types.ObjectId();
+    const bedId = new mongoose.Types.ObjectId();
+    const allotmentId = new mongoose.Types.ObjectId();
+    let seenFilter;
+    const chain = (value, expectedSelection) => ({
+        select(selection) { assert.equal(selection, expectedSelection); return this; },
+        sort(specification) { assert.deepEqual(specification, { createdAt: -1 }); return this; },
+        limit(count) { assert.equal(count, 100); return this; },
+        lean: async () => value
+    });
+    Allotment.find = (filter) => {
+        seenFilter = filter;
+        return chain([{
+            _id: allotmentId, studentId, roomId, bedId, status: 'released',
+            assignmentResolution: 'verified', assignedAt: new Date('2025-08-01T00:00:00.000Z'),
+            releasedAt: new Date('2025-12-01T00:00:00.000Z'), academicSession: '2025-2026'
+        }]);
+    };
+    Student.findById = (id) => { assert.equal(String(id), String(studentId)); return chain({ _id: studentId, name: 'Owned Student', registrationNumber: 'OWN-1' }, '_id name registrationNumber'); };
+    Room.findById = (id) => { assert.equal(String(id), String(roomId)); return chain({ _id: roomId, number: '204', hostelId }, '_id number hostelId'); };
+    Bed.findById = (id) => { assert.equal(String(id), String(bedId)); return chain({ _id: bedId, label: 'A', operationalState: 'Occupied' }, '_id label operationalState'); };
+    Hostel.findById = (id) => {
+        assert.equal(String(id), String(hostelId));
+        return chain({ _id: hostelId, name: 'Archived Harbor Hostel', code: 'H01', archivedAt: new Date() }, '_id name code');
+    };
+    const resolutionTime = new Date('2026-12-06T10:20:00.000Z');
+    Activity.findOne = (filter) => {
+        assert.equal(filter.action, 'allotment.resolve_legacy');
+        assert.equal(filter.resourceId, String(allotmentId));
+        return { sort() { return this; }, select() { return this; }, lean: async () => ({ createdAt: resolutionTime }) };
+    };
+    try {
+        const response = responseHarness();
+        await allotmentController.listOwnAllotments({ user: { role: 'student', studentId } }, response);
+        assert.equal(response.statusCode, 200);
+        assert.equal(String(seenFilter.studentId), String(studentId));
+        assert.deepEqual(Object.keys(seenFilter), ['studentId']);
+        assert.equal(response.body.data.length, 1);
+        assert.equal(response.body.data[0].hostel.name, 'Archived Harbor Hostel');
+        assert.equal(response.body.data[0].hostel.code, 'H01');
+        assert.equal(response.body.data[0].room.number, '204');
+        assert.equal(response.body.data[0].bed.label, 'A');
+        assert.equal(response.body.data[0].assignedAt, null);
+        assert.equal(response.body.data[0].resolvedAt, resolutionTime);
+        assert.equal('archivedAt' in response.body.data[0].hostel, false);
+        assert.equal('address' in response.body.data[0].hostel, false);
+    } finally {
+        Allotment.find = originals.allotmentFind;
+        Student.findById = originals.studentFindById;
+        Room.findById = originals.roomFindById;
+        Bed.findById = originals.bedFindById;
+        Hostel.findById = originals.hostelFindById;
+        Activity.findOne = originals.activityFindOne;
+    }
+});
+
+test('Bed inventory reports unresolved legacy occupancy as unverified instead of a request failure (mocked)', async () => {
+    const originals = { roomFindById: Room.findById, bedFind: Bed.find, allotmentFind: Allotment.find, allotmentCount: Allotment.countDocuments };
+    const roomId = new mongoose.Types.ObjectId();
+    const bedIds = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+    Room.findById = () => ({ select() { return this; }, lean: async () => ({ _id: roomId }) });
+    Bed.find = () => ({ sort() { return this; }, lean: async () => [
+        { _id: bedIds[0], roomId, label: 'A', operationalState: 'Available' },
+        { _id: bedIds[1], roomId, label: 'B', operationalState: 'Maintenance' },
+        { _id: bedIds[2], roomId, label: 'C', operationalState: 'Available' }
+    ] });
+    Allotment.find = () => ({ select() { return this; }, lean: async () => [] });
+    Allotment.countDocuments = async (filter) => {
+        assert.equal(String(filter.roomId), String(roomId));
+        assert.equal(filter.status, 'active');
+        assert.equal(filter.assignmentResolution, 'legacy-unresolved');
+        return 1;
+    };
+    try {
+        const response = responseHarness();
+        await bedController.listRoomBeds({ user: { role: 'admin' }, params: { roomId: String(roomId) } }, response);
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.body.allocationBlockedByUnresolved, true);
+        assert.equal(response.body.unresolvedAssignments, 1);
+        assert.deepEqual(response.body.data.map((bed) => bed.state), ['Unverified', 'Maintenance', 'Unverified']);
+    } finally {
+        Room.findById = originals.roomFindById;
+        Bed.find = originals.bedFind;
+        Allotment.find = originals.allotmentFind;
+        Allotment.countDocuments = originals.allotmentCount;
+    }
+});
+
+test('resolving a legacy allotment preserves unknown assignment date and records resolution separately (mocked)', async () => {
+    const { resolveLegacyAllotment } = require('../utils/allotments');
+    const originals = { allotmentFindOne: Allotment.findOne, bedFindOne: Bed.findOne, bedFindOneAndUpdate: Bed.findOneAndUpdate, activityCreate: Activity.create };
+    const allotmentId = new mongoose.Types.ObjectId();
+    const roomId = new mongoose.Types.ObjectId();
+    const bedId = new mongoose.Types.ObjectId();
+    let savedOptions;
+    let activityOptions;
+    const allotment = {
+        _id: allotmentId, roomId, status: 'active', assignmentResolution: 'legacy-unresolved',
+        assignedAt: undefined, resolvedAt: undefined,
+        async save(options) { savedOptions = options; }
+    };
+    const session = { withTransaction: async (callback) => callback(session) };
+    Allotment.findOne = (filter) => ({ session: async (usedSession) => {
+        assert.equal(usedSession, session);
+        assert.equal(filter.assignmentResolution, 'legacy-unresolved');
+        return allotment;
+    } });
+    Bed.findOne = (filter) => ({ session: async (usedSession) => {
+        assert.equal(usedSession, session);
+        assert.equal(String(filter.roomId), String(roomId));
+        return { _id: bedId, roomId, operationalState: 'Available' };
+    } });
+    Bed.findOneAndUpdate = async (filter, update, options) => {
+        assert.equal(String(filter._id), String(bedId));
+        assert.equal(options.session, session);
+        return { _id: bedId, roomId, operationalState: 'Available' };
+    };
+    Activity.create = async (documents, options) => { activityOptions = options; return documents; };
+    try {
+        const before = Date.now();
+        await resolveLegacyAllotment({ allotmentId, bedId, actor: { _id: new mongoose.Types.ObjectId(), role: 'admin' }, session });
+        assert.equal(allotment.assignmentResolution, 'verified');
+        assert.equal(allotment.bedId, bedId);
+        assert.equal(allotment.assignedAt, undefined);
+        assert.ok(allotment.resolvedAt instanceof Date);
+        assert.ok(allotment.resolvedAt.getTime() >= before);
+        assert.equal(savedOptions.session, session);
+        assert.equal(activityOptions.session, session);
+    } finally {
+        Allotment.findOne = originals.allotmentFindOne;
+        Bed.findOne = originals.bedFindOne;
+        Bed.findOneAndUpdate = originals.bedFindOneAndUpdate;
+        Activity.create = originals.activityCreate;
+    }
+});
+
+test('legacy allotment resolution is authorized for Admin and Warden only (mocked)', async () => {
+    const originalStartSession = mongoose.startSession;
+    const originalAllotmentFindOne = Allotment.findOne;
+    let sessionCount = 0;
+    let lookupCount = 0;
+    mongoose.startSession = async () => {
+        sessionCount += 1;
+        const session = { withTransaction: async (callback) => callback(session), endSession: async () => {} };
+        return session;
+    };
+    Allotment.findOne = (filter) => {
+        lookupCount += 1;
+        assert.equal(filter.status, 'active');
+        assert.equal(filter.assignmentResolution, 'legacy-unresolved');
+        return { session: async () => null };
+    };
+    try {
+        const allotmentId = new mongoose.Types.ObjectId().toString();
+        const bedId = new mongoose.Types.ObjectId().toString();
+        for (const role of ['admin', 'warden']) {
+            const response = responseHarness();
+            await allotmentController.resolveLegacy({ user: { role }, params: { allotmentId }, body: { bedId } }, response);
+            assert.equal(response.statusCode, 404, `${role} passed authorization and reached the missing-record result`);
+        }
+        assert.equal(sessionCount, 2);
+        assert.equal(lookupCount, 2);
+
+        for (const role of ['staff', 'office_staff', 'student', 'security_staff', 'university_management']) {
+            const response = responseHarness();
+            await allotmentController.resolveLegacy({ user: { role }, params: { allotmentId }, body: { bedId } }, response);
+            assert.equal(response.statusCode, 403, `${role} must be denied`);
+        }
+        assert.equal(sessionCount, 2);
+        assert.equal(lookupCount, 2);
+    } finally {
+        mongoose.startSession = originalStartSession;
+        Allotment.findOne = originalAllotmentFindOne;
+    }
 });
