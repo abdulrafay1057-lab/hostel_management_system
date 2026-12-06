@@ -40,10 +40,10 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             })}`);
         };
         const makeStudent = (label, overrides = {}) => fixtures.create('Student', newStudentData(label, overrides));
-        const makeUser = (name, email, role, studentId) => fixtures.create('User', {
+        const makeUser = async (name, email, role, studentId) => fixtures.create('User', {
             name,
             email,
-            passwordHash: hashPassword(PASSWORD),
+            passwordHash: await hashPassword(PASSWORD),
             role,
             isActive: true,
             ...(studentId ? { studentId } : {})
@@ -263,7 +263,7 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             const persistedUser = await models.User.findById(selfUser._id);
             assert.equal(persistedStudent.email, updatedEmail);
             assert.equal(persistedUser.email, updatedEmail);
-            assert.equal(verifyPassword(PASSWORD, persistedUser.passwordHash), true);
+            assert.equal(await verifyPassword(PASSWORD, persistedUser.passwordHash), true);
             assert.equal(await activityExists('student.contact.update', selfStudent._id), true);
 
             const login = await call('/api/auth/login', {
