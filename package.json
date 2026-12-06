@@ -11,7 +11,9 @@
     "start": "node backend/server.js",
     "dev": "nodemon backend/server.js",
     "test": "node --test backend/tests/*.test.js",
-    "test:integration": "node --test --test-concurrency=1 backend/tests/integration/database.integration.test.js backend/tests/integration/auth.integration.test.js backend/tests/integration/registration.integration.test.js backend/tests/integration/studentRoom.integration.test.js backend/tests/integration/checkIn.integration.test.js backend/tests/integration/payment.integration.test.js backend/tests/integration/maintenance.integration.test.js backend/tests/integration/accounts.integration.test.js backend/tests/integration/activityRollback.integration.test.js",
+    "test:integration": "node --test --test-concurrency=1 backend/tests/integration/database.integration.test.js backend/tests/integration/auth.integration.test.js backend/tests/integration/registration.integration.test.js backend/tests/integration/studentRoom.integration.test.js backend/tests/integration/checkIn.integration.test.js backend/tests/integration/payment.integration.test.js backend/tests/integration/maintenance.integration.test.js backend/tests/integration/accounts.integration.test.js backend/tests/integration/activityRollback.integration.test.js backend/tests/integration/hostelBedAllotment.integration.test.js",
+    "test:integration:housing-migration": "node --test --test-concurrency=1 backend/tests/integration/housingMigration.integration.test.js",
+    "migrate:housing": "node backend/scripts/migrateHousing.js",
     "seed:dev": "node backend/seed.js",
     "provision:admin": "node backend/provisionAdmin.js"
   },
