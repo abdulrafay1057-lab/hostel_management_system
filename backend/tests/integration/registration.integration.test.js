@@ -22,10 +22,10 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
             department: 'Integration Testing',
             roomNumber: null
         });
-        const makeUser = (name, email, role, { studentId, isActive = true } = {}) => fixtures.create('User', {
+        const makeUser = async (name, email, role, { studentId, isActive = true } = {}) => fixtures.create('User', {
             name,
             email,
-            passwordHash: hashPassword(PASSWORD),
+            passwordHash: await hashPassword(PASSWORD),
             role,
             isActive,
             ...(studentId ? { studentId } : {})
@@ -85,9 +85,9 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
                 }
             }
         };
-        const submitRegistration = async (body, expectedStudentId) => {
+        const submitRegistration = async (body, expectedStudentId, requestOptions = {}) => {
             try {
-                return await request('/api/auth/register', { method: 'POST', body });
+                return await request('/api/auth/register', { method: 'POST', body, ...requestOptions });
             } finally {
                 const userFilter = expectedStudentId
                     ? { $or: [{ studentId: expectedStudentId }, { email: body?.email }] }
@@ -180,7 +180,7 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
             assert.equal(String(successfulUser.studentId), String(registrationTarget._id));
             assert.equal(successfulUser.role, 'student');
             assert.notEqual(successfulUser.passwordHash, PASSWORD);
-            assert.equal(verifyPassword(PASSWORD, successfulUser.passwordHash), true);
+            assert.equal(await verifyPassword(PASSWORD, successfulUser.passwordHash), true);
 
             const storedCode = await models.RegistrationCode.findOne({ studentId: registrationTarget._id, createdBy: admin._id }).select('+codeHash');
             assert.ok(storedCode.consumedAt instanceof Date);
@@ -217,6 +217,11 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
         });
 
         await t.test('invalid, expired, consumed, incomplete, conflicting, and privilege-override registrations do not mutate protected records', { timeout: USER_TIMEOUT_MS }, async () => {
+            // The successful and concurrent redemption cases above share the
+            // default client address. Use a second real loopback source address
+            // so this validation group gets its own production-sized limiter
+            // window without changing the limiter or trusting forwarded headers.
+            const validationSource = { sourceAddress: '127.0.0.2' };
             const expiredPlaintext = database.uniqueTestIdentifier('expired-code');
             expiredCode = await fixtures.create('RegistrationCode', {
                 studentId: expiredTarget._id,
@@ -244,13 +249,16 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
                 consumedAt: null
             });
 
-            const invalid = await submitRegistration({ registrationCode: database.uniqueTestIdentifier('invalid-code'), email: registrationTarget.email, password: PASSWORD }, registrationTarget._id);
-            const expired = await submitRegistration({ registrationCode: expiredPlaintext, email: expiredTarget.email, password: PASSWORD }, expiredTarget._id);
-            const reused = await submitRegistration({ registrationCode: issuedCode, email: registrationTarget.email, password: PASSWORD }, registrationTarget._id);
-            const missing = await request('/api/auth/register', { method: 'POST', body: { email: expiredTarget.email, password: PASSWORD } });
-            const conflict = await submitRegistration({ registrationCode: conflictPlaintext, email: conflictTarget.email, password: PASSWORD }, conflictTarget._id);
-            const roleOverride = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: PASSWORD, role: 'admin' }, identityGuardTarget._id);
-            const studentIdOverride = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: PASSWORD, studentId: alternateStudent._id }, identityGuardTarget._id);
+            const invalid = await submitRegistration({ registrationCode: database.uniqueTestIdentifier('invalid-code'), email: registrationTarget.email, password: PASSWORD }, registrationTarget._id, validationSource);
+            const expired = await submitRegistration({ registrationCode: expiredPlaintext, email: expiredTarget.email, password: PASSWORD }, expiredTarget._id, validationSource);
+            const reused = await submitRegistration({ registrationCode: issuedCode, email: registrationTarget.email, password: PASSWORD }, registrationTarget._id, validationSource);
+            const missing = await request('/api/auth/register', { method: 'POST', body: { email: expiredTarget.email, password: PASSWORD }, ...validationSource });
+            const conflict = await submitRegistration({ registrationCode: conflictPlaintext, email: conflictTarget.email, password: PASSWORD }, conflictTarget._id, validationSource);
+            const roleOverride = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: PASSWORD, role: 'admin' }, identityGuardTarget._id, validationSource);
+            const studentIdOverride = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: PASSWORD, studentId: alternateStudent._id }, identityGuardTarget._id, validationSource);
+            const shortPassword = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: 'a'.repeat(14) }, identityGuardTarget._id, validationSource);
+            const longPassword = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: 'a'.repeat(129) }, identityGuardTarget._id, validationSource);
+            const nonStringPassword = await submitRegistration({ registrationCode: identityPlaintext, email: identityGuardTarget.email, password: { value: PASSWORD } }, identityGuardTarget._id, validationSource);
 
             assert.equal(invalid.status, 400);
             assert.equal(expired.status, 400);
@@ -259,6 +267,9 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
             assert.equal(conflict.status, 409);
             assert.equal(roleOverride.status, 400);
             assert.equal(studentIdOverride.status, 400);
+            assert.equal(shortPassword.status, 400);
+            assert.equal(longPassword.status, 400);
+            assert.equal(nonStringPassword.status, 400);
 
             assert.equal(await models.User.countDocuments({ studentId: expiredTarget._id }), 0);
             assert.equal(await models.User.countDocuments({ studentId: conflictTarget._id }), 0);
