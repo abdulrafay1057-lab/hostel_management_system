@@ -80,32 +80,45 @@ const getModels = () => {
             Payment: require('../../../models/Payment'),
             MaintenanceTicket: require('../../../models/MaintenanceTicket'),
             IdentifierCounter: require('../../../models/IdentifierCounter'),
-            Activity: require('../../../models/Activity')
+            Activity: require('../../../models/Activity'),
+            Hostel: require('../../../models/Hostel'),
+            Bed: require('../../../models/Bed'),
+            Allotment: require('../../../models/Allotment')
         };
     }
     return models;
 };
 
 const REQUIRED_TEST_INDEXES = Object.freeze([
-    { model: 'User', field: 'email', unique: true, sparse: false },
-    { model: 'User', field: 'studentId', unique: true, sparse: true },
-    { model: 'RegistrationCode', field: 'codeHash', unique: true, sparse: false },
-    { model: 'Student', field: 'email', unique: true, sparse: false },
-    { model: 'Student', field: 'registrationNumber', unique: true, sparse: false },
-    { model: 'Room', field: 'number', unique: true, sparse: false },
-    { model: 'Payment', field: 'transactionId', unique: true, sparse: false },
-    { model: 'MaintenanceTicket', field: 'ticketId', unique: true, sparse: false }
+    { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
+    { model: 'User', keys: { studentId: 1 }, unique: true, sparse: true },
+    { model: 'RegistrationCode', keys: { codeHash: 1 }, unique: true, sparse: false },
+    { model: 'Student', keys: { email: 1 }, unique: true, sparse: false },
+    { model: 'Student', keys: { registrationNumber: 1 }, unique: true, sparse: false },
+    { model: 'Hostel', keys: { code: 1 }, unique: true, sparse: false },
+    { model: 'Room', keys: { number: 1 }, unique: true, sparse: false },
+    { model: 'Room', keys: { hostelId: 1, number: 1 }, unique: true, sparse: false },
+    { model: 'Bed', keys: { roomId: 1, label: 1 }, unique: true, sparse: false },
+    { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
+    { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
+    { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
+    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false }
 ].map((index) => Object.freeze(index)));
 
-const indexKeyMatches = (actual, requirement) => {
-    const entries = Object.entries(actual.key || {});
-    return entries.length === 1 && entries[0][0] === requirement.field && entries[0][1] === 1;
+const sameOrderedObject = (left, right) => {
+    const a = Object.entries(left || {});
+    const b = Object.entries(right || {});
+    return a.length === b.length && a.every(([key, value], index) => key === b[index][0]
+        && JSON.stringify(value) === JSON.stringify(b[index][1]));
 };
+const indexKeyMatches = (actual, requirement) => sameOrderedObject(actual.key, requirement.keys);
 
 const indexIsCompatible = (actual, requirement) => indexKeyMatches(actual, requirement)
     && actual.unique === requirement.unique
     && (actual.sparse === true) === requirement.sparse
-    && actual.partialFilterExpression === undefined
+    && (requirement.partialFilterExpression
+        ? sameOrderedObject(actual.partialFilterExpression, requirement.partialFilterExpression)
+        : actual.partialFilterExpression === undefined)
     && actual.expireAfterSeconds === undefined
     && (!actual.collation || actual.collation.locale === 'simple');
 
@@ -323,12 +336,12 @@ const verifyRequiredIndexes = async (db) => {
             indexes = await model.collection.listIndexes().toArray();
         } catch (error) {
             if (error.code === 26 || error.codeName === 'NamespaceNotFound') indexes = [];
-            else throw safetyError(`Could not inspect indexes for ${requirement.model}.${requirement.field}.`);
+            else throw safetyError(`Could not inspect indexes for ${requirement.model}.${Object.keys(requirement.keys).join('+')}.`);
         }
         if (indexes.some((index) => indexIsCompatible(index, requirement))) {
-            available.push(`${requirement.model}.${requirement.field}`);
+            available.push(`${requirement.model}.${Object.keys(requirement.keys).join('+')}`);
         } else {
-            missing.push(`${requirement.model}.${requirement.field}`);
+            missing.push(`${requirement.model}.${Object.keys(requirement.keys).join('+')}`);
         }
     }
 
@@ -343,22 +356,23 @@ const prepareRequiredIndexes = async (db) => {
         const sameKey = indexes.find((index) => sameIndexKey(index, requirement));
 
         if (sameKey && !indexIsCompatible(sameKey, requirement)) {
-            throw safetyError(`An incompatible index already exists for ${requirement.model}.${requirement.field}; no index was replaced or dropped.`);
+            throw safetyError(`An incompatible index already exists for ${requirement.model}.${Object.keys(requirement.keys).join('+')}; no index was replaced or dropped.`);
         }
         if (sameKey) continue;
 
         await assertWritableTestDatabase(db);
         try {
             await model.collection.createIndex(
-                { [requirement.field]: 1 },
+                requirement.keys,
                 {
                     unique: requirement.unique,
                     ...(requirement.sparse ? { sparse: true } : {}),
-                    name: `${requirement.model.toLowerCase()}_${requirement.field}_unique`
+                    ...(requirement.partialFilterExpression ? { partialFilterExpression: requirement.partialFilterExpression } : {}),
+                    name: `${requirement.model.toLowerCase()}_${Object.keys(requirement.keys).join('_')}_unique`
                 }
             );
         } catch {
-            throw safetyError(`Could not create the expected test-only unique index for ${requirement.model}.${requirement.field}. Check for duplicate fixture data; no existing index was dropped or replaced.`);
+            throw safetyError(`Could not create the expected test-only unique index for ${requirement.model}.${Object.keys(requirement.keys).join('+')}. Check for duplicate fixture data; no existing index was dropped or replaced.`);
         }
     }
 
@@ -458,6 +472,32 @@ const createFixtureManager = (db) => {
         }
     };
 
+    const discoverCanonicalHousingChildren = async () => {
+        await assertWritableTestDatabase(db);
+        const roomIds = owned.filter((entry) => entry.modelName === 'Room').map((entry) => entry.id);
+        const studentIds = owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id);
+        const bedIds = owned.filter((entry) => entry.modelName === 'Bed').map((entry) => entry.id);
+
+        // Discover only child records reachable from explicitly fixture-owned
+        // canonical IDs. In particular, never scan the shared H01 Hostel or
+        // delete by timestamps, room numbers, or broad collection filters.
+        if (roomIds.length) {
+            const beds = await getModels().Bed.find({ roomId: { $in: roomIds } }).select('_id').lean();
+            for (const bed of beds) trackOwned('Bed', bed._id);
+        }
+
+        const ownedRoomIds = owned.filter((entry) => entry.modelName === 'Room').map((entry) => entry.id);
+        const ownedBedIds = owned.filter((entry) => entry.modelName === 'Bed').map((entry) => entry.id);
+        const relationshipFilters = [];
+        if (studentIds.length) relationshipFilters.push({ studentId: { $in: studentIds } });
+        if (ownedRoomIds.length) relationshipFilters.push({ roomId: { $in: ownedRoomIds } });
+        if (ownedBedIds.length) relationshipFilters.push({ bedId: { $in: ownedBedIds } });
+        if (relationshipFilters.length) {
+            const allotments = await getModels().Allotment.find({ $or: relationshipFilters }).select('_id').lean();
+            for (const allotment of allotments) trackOwned('Allotment', allotment._id);
+        }
+    };
+
     return {
         track(modelName, id) {
             trackOwned(modelName, id);
@@ -465,6 +505,13 @@ const createFixtureManager = (db) => {
         async create(modelName, document, { session } = {}) {
             let model;
             let created;
+            let input = document;
+            if (modelName === 'Room' && !input.hostelId) {
+                const Hostel = getModels().Hostel;
+                const defaultHostel = await Hostel.findOne({ code: 'H01' });
+                if (!defaultHostel) throw safetyError('Create the tracked H01 fixture Hostel before creating Rooms.');
+                input = { ...input, hostelId: defaultHostel._id, archivedAt: null, allocationVersion: 0 };
+            }
             if (session) {
                 if (!verifiedTransactions.has(session) || !verifiedDatabases.has(db) || mongoose.connection.db !== db) {
                     throw safetyError('A verified transaction on the approved test database is required for transactional fixtures.');
@@ -472,18 +519,71 @@ const createFixtureManager = (db) => {
                 validateTransactionSession(session, mongoose.connection.getClient());
                 model = getModels()[modelName];
                 if (!model) throw safetyError(`Unknown test model: ${String(modelName)}.`);
-                [created] = await model.create([document], { session });
+                [created] = await model.create([input], { session });
             } else {
                 await assertWritableTestDatabase(db);
                 model = await ensureTestCollection(db, modelName);
-                created = await model.create(document);
+                created = await model.create(input);
             }
             trackOwned(modelName, created._id);
+            if (modelName === 'Room') {
+                const { generateBedLabels } = require('../../../utils/bedLabels');
+                const Bed = getModels().Bed;
+                const labels = generateBedLabels(created.capacity);
+                const occupiedNames = Array.isArray(created.occupants) ? created.occupants : [];
+                const unavailable = Number(created.unavailable) || 0;
+                const bedDocuments = labels.map((label, index) => ({
+                    roomId: created._id,
+                    label,
+                    operationalState: index < unavailable ? 'Maintenance' : 'Available'
+                }));
+                const createdBeds = await Bed.create(bedDocuments, session ? { session, ordered: true } : undefined);
+                for (const bed of createdBeds) trackOwned('Bed', bed._id);
+                const Allotment = getModels().Allotment;
+                const Student = getModels().Student;
+                const assignedIds = new Set();
+                let nextBed = unavailable;
+                for (const name of occupiedNames) {
+                    const matches = await Student.find({ name, isArchived: { $ne: true } }).limit(2).session(session || null);
+                    if (matches.length !== 1 || assignedIds.has(String(matches[0]._id)) || !labels[nextBed]) {
+                        throw safetyError('Room test fixture occupant must map to one exact tracked Student and one available Bed.');
+                    }
+                    const student = matches[0];
+                    if (!owned.some((entry) => entry.modelName === 'Student' && String(entry.id) === String(student._id))) {
+                        throw safetyError('Room test fixtures may only link a Student created by this fixture manager.');
+                    }
+                    const [allotment] = await Allotment.create([{
+                        studentId: student._id,
+                        roomId: created._id,
+                        bedId: createdBeds[nextBed]._id,
+                        status: 'active',
+                        assignmentResolution: 'verified'
+                    }], session ? { session } : undefined);
+                    trackOwned('Allotment', allotment._id);
+                    student.roomNumber = created.number;
+                    await student.save(session ? { session } : undefined);
+                    assignedIds.add(String(student._id));
+                    nextBed += 1;
+                }
+            }
             return created;
         },
         async cleanup() {
+            // API operations can create canonical Beds and Allotments before
+            // a test assertion fails and before its local tracking callback
+            // runs. Discover those exact relationship-owned IDs first.
+            await discoverCanonicalHousingChildren();
             const failures = [];
-            for (const entry of [...owned].reverse()) {
+            const cleanupOrder = new Map([
+                ['Activity', 0],
+                ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
+                ['Allotment', 2], ['Bed', 3], ['User', 4], ['Room', 5], ['Student', 6], ['Hostel', 7]
+            ]);
+            const orderedOwned = owned.map((entry, index) => ({ entry, index }))
+                .sort((left, right) => (cleanupOrder.get(left.entry.modelName) ?? 1) - (cleanupOrder.get(right.entry.modelName) ?? 1)
+                    || right.index - left.index)
+                .map(({ entry }) => entry);
+            for (const entry of orderedOwned) {
                 try {
                     await assertWritableTestDatabase(db);
                     await getModels()[entry.modelName].collection.deleteOne({ _id: entry.id });
