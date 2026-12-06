@@ -1,15 +1,17 @@
 const CheckInRecord = require('../models/CheckInRecord');
 const MaintenanceTicket = require('../models/MaintenanceTicket');
-const Room = require('../models/Room');
 const Student = require('../models/Student');
+const Room = require('../models/Room');
+const Bed = require('../models/Bed');
+const Allotment = require('../models/Allotment');
 const logActivity = require('../utils/logActivity');
-const { claimRoomBed, releaseStudentFromCurrentRoom } = require('../utils/roomHelpers');
 const { denyUnlessRole } = require('../utils/accessControl');
 const { sendTransactionError, withTransaction } = require('../utils/transactions');
 const { allocateIdentifier } = require('../utils/identifiers');
 const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
+const { allocateStudent, findRoomByNumber, releaseStudentAllotment, transferStudentAllotment } = require('../utils/allotments');
 
-const staffOnly = (req, res) => denyUnlessRole(req, res, 'admin', 'staff');
+const staffOnly = (req, res) => denyUnlessRole(req, res, 'admin', 'warden', 'staff', 'office_staff');
 
 const getCheckInRecords = async (req, res) => {
     try {
@@ -18,7 +20,7 @@ const getCheckInRecords = async (req, res) => {
             const records = await CheckInRecord.find({ studentId: req.user.studentId }).sort({ createdAt: -1 }).limit(50);
             return res.status(200).json({ success: true, count: records.length, data: records });
         }
-        if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+        if (denyUnlessRole(req, res, 'admin', 'warden', 'staff', 'office_staff')) return;
         const records = await CheckInRecord.find().sort({ createdAt: -1 }).limit(50);
         res.status(200).json({ success: true, count: records.length, data: records });
     } catch (error) {
@@ -29,8 +31,8 @@ const getCheckInRecords = async (req, res) => {
 const processCheckIn = async (req, res) => {
     if (staffOnly(req, res)) return;
     try {
-        const { studentId, date, idDocument, roomNumber, bed, notes } = req.body || {};
-        if (!studentId || !date || !idDocument || !roomNumber || !bed) {
+        const { studentId, date, idDocument, roomNumber, bed, bedId, notes } = req.body || {};
+        if (!studentId || !date || !idDocument || !roomNumber || (!bed && !bedId)) {
             return res.status(400).json({ success: false, message: 'Student, arrival date, ID document, room, and bed are required.' });
         }
         if (!isObjectIdString(studentId)) {
@@ -40,24 +42,45 @@ const processCheckIn = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Date must be a valid YYYY-MM-DD calendar date.' });
         }
 
-        const { student, room, record } = await withTransaction(async (session) => {
+        if (bedId !== undefined && !isObjectIdString(bedId)) return res.status(400).json({ success: false, message: 'A valid Bed ID is required.' });
+        const { student, room, record, selectedBed } = await withTransaction(async (session) => {
             const student = await Student.findById(studentId).session(session);
-            if (!student) throw Object.assign(new Error('Student not found.'), { status: 404 });
-            await releaseStudentFromCurrentRoom(student, { session, actor: req.user });
-            const room = await claimRoomBed(roomNumber, student, { session, actor: req.user });
-            if (!room) {
-                const exists = await Room.exists({ number: roomNumber }).session(session);
-                throw Object.assign(new Error(exists ? `Room ${roomNumber} has no available beds.` : 'Room not found.'), { status: exists ? 400 : 404 });
+            if (!student || student.isArchived) throw Object.assign(new Error('Student not found or archived.'), { status: 404 });
+            const room = await findRoomByNumber(roomNumber, session);
+            if (!room) throw Object.assign(new Error('Room not found.'), { status: 404 });
+            const labelMatch = typeof bed === 'string' ? bed.trim().match(/^(?:Bed\s+)?([A-Za-z]+)$/i) : null;
+            const label = labelMatch ? labelMatch[1].toUpperCase() : null;
+            if (!bedId && !label) throw Object.assign(new Error('A valid canonical Bed is required.'), { status: 400 });
+            const bedQuery = { roomId: room._id, archivedAt: null };
+            if (bedId) bedQuery._id = bedId;
+            else bedQuery.label = label;
+            const selectedBed = await Bed.findOne(bedQuery).session(session);
+            if (!selectedBed) throw Object.assign(new Error('Bed not found in the selected Room.'), { status: 400 });
+            if (selectedBed.operationalState !== 'Available') throw Object.assign(new Error('Bed is not available for allocation.'), { status: 409 });
+            const current = await Allotment.findOne({ studentId: student._id, status: 'active' }).session(session);
+            if (!current && student.roomNumber) throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
+            if (current?.assignmentResolution === 'legacy-unresolved') throw Object.assign(new Error('Resolve the legacy Room assignment before check-in.'), { status: 409 });
+            let allotment;
+            if (current && String(current.roomId) === String(room._id) && String(current.bedId) === String(selectedBed._id)) {
+                if (current.assignmentResolution !== 'verified') throw Object.assign(new Error('Legacy room assignment must be resolved before check-in.'), { status: 409 });
+                allotment = current;
+            } else if (current) {
+                ({ allotment } = await transferStudentAllotment({ studentId: student._id, roomId: room._id, bedId: selectedBed._id, actor: req.user, session }));
+            } else {
+                ({ allotment } = await allocateStudent({ studentId: student._id, roomId: room._id, bedId: selectedBed._id, actor: req.user, session }));
             }
-            student.roomNumber = room.number;
-            await student.save({ session });
+            const freshStudent = await Student.findById(student._id).session(session);
+            const freshRoom = await Room.findById(room._id).session(session);
+            if (!freshStudent || !freshRoom) throw Object.assign(new Error('Allotment relationships are inconsistent.'), { status: 409 });
             const [record] = await CheckInRecord.create([{
-                studentId: student._id,
-                studentName: student.name,
+                studentId: freshStudent._id,
+                studentName: freshStudent.name,
+                allotmentId: allotment._id,
+                bedId: selectedBed._id,
                 type: 'checkin',
                 date,
-                roomNumber: room.number,
-                bed,
+                roomNumber: freshRoom.number,
+                bed: String(bed || selectedBed.label).trim(),
                 idDocument,
                 notes: notes || ''
             }], { session });
@@ -65,12 +88,12 @@ const processCheckIn = async (req, res) => {
                 session, required: true, actor: req.user, action: 'checkin.create',
                 resourceType: 'checkin', resourceId: record._id
             });
-            return { student, room, record };
+            return { student: freshStudent, room: freshRoom, record, selectedBed };
         });
 
         res.status(201).json({
             success: true,
-            message: `${student.name} checked in to room ${room.number}, bed ${bed}.`,
+            message: `${student.name} checked in to room ${room.number}, bed ${bed || selectedBed.label}.`,
             data: record
         });
     } catch (error) {
@@ -97,16 +120,19 @@ const processCheckOut = async (req, res) => {
 
         const { student, prevRoomNumber, record } = await withTransaction(async (session) => {
             const student = await Student.findById(studentId).session(session);
-            if (!student) throw Object.assign(new Error('Student not found.'), { status: 404 });
+            if (!student || student.isArchived) throw Object.assign(new Error('Student not found or archived.'), { status: 404 });
             if (!student.roomNumber) throw Object.assign(new Error('Student does not have an assigned room.'), { status: 400 });
 
             const prevRoomNumber = student.roomNumber;
-            await releaseStudentFromCurrentRoom(student, { session, actor: req.user });
-            student.roomNumber = null;
-            await student.save({ session });
+            const activeAllotment = await Allotment.findOne({ studentId: student._id, status: 'active' }).session(session);
+            if (!activeAllotment) throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
+            await releaseStudentAllotment({ studentId: student._id, actor: req.user, session, reason: 'Checkout.' });
+            const released = await Allotment.findById(activeAllotment._id).session(session);
             const [record] = await CheckInRecord.create([{
                 studentId: student._id,
                 studentName: student.name,
+                allotmentId: released._id,
+                bedId: released.bedId || null,
                 type: 'checkout',
                 date,
                 roomNumber: prevRoomNumber,
