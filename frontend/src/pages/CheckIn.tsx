@@ -4,8 +4,9 @@ import { useStudents } from '../lib/students-context'
 import { checkInApi, roomsApi, type CheckInRecord, type Room } from '../lib/api'
 import { fmtDate } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
+import { todayInCampusTimeZone } from '../lib/dates'
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = todayInCampusTimeZone
 
 function CheckIn({ rooms, onSuccess }: { rooms: Room[]; onSuccess: () => void }) {
   const { students, reload: reloadStudents } = useStudents()
