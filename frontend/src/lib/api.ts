@@ -36,7 +36,7 @@ export type AuthUser = {
   _id: string
   name: string
   email: string
-  role: 'admin' | 'staff' | 'student'
+  role: 'admin' | 'warden' | 'staff' | 'office_staff' | 'student' | 'security_staff' | 'university_management'
   studentId?: string
 }
 
@@ -51,6 +51,9 @@ export type StaffAccount = {
 
 export type CheckInRecord = {
   _id: string
+  studentId?: string
+  allotmentId?: string | null
+  bedId?: string | null
   studentName: string
   type: 'checkin' | 'checkout'
   date: string
@@ -70,26 +73,73 @@ export type Student = {
   phone: string
   department: string
   roomNumber: string
+  isArchived?: boolean
+  archivedAt?: string | null
 }
-export type StudentInput = Omit<Student, '_id'>
+export type StudentInput = Omit<Student, '_id' | 'isArchived' | 'archivedAt'>
 export type StudentContactInput =
   | (Pick<Student, 'email'> & Partial<Pick<Student, 'phone'>>)
   | (Pick<Student, 'phone'> & Partial<Pick<Student, 'email'>>)
 
 export type Room = {
-  _id?: string
+  _id: string
+  hostelId: string
   number: string
   type: 'Single' | 'Double' | 'Triple' | 'Dorm'
   floor: number
   capacity: number
   occupied: number
   unavailable: number
-  status: 'Available' | 'Full' | 'Maintenance'
-  occupants: string[]
+  status: 'Available' | 'Full' | 'Maintenance' | 'Archived'
+  occupants?: string[]
+  archivedAt?: string | null
+  assignmentResolution?: 'verified' | 'legacy-unresolved'
+  assignedBed?: Pick<Bed, '_id' | 'label' | 'state'> | null
+}
+
+export type Hostel = {
+  _id: string
+  code: string
+  name: string
+  address: string
+  status: 'Active' | 'Inactive' | 'Archived'
+  archivedAt?: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type Bed = {
+  _id: string
+  roomId: string
+  label: string
+  state: 'Available' | 'Occupied' | 'Maintenance' | 'Unverified'
+  allocatable?: boolean
+}
+
+export type RoomBedInventory = {
+  beds: Bed[]
+  unresolvedAssignments: number
+  allocationBlockedByUnresolved: boolean
+}
+
+export type Allotment = {
+  _id: string
+  studentId: string
+  student: { _id: string; name: string; registrationNumber: string } | null
+  hostel?: { _id: string; name: string; code: string } | null
+  room: { _id: string; number: string; hostelId: string } | null
+  bed: { _id: string; label: string; state: Bed['state'] } | null
+  status: 'active' | 'released' | 'transferred' | 'cancelled'
+  assignmentResolution: 'verified' | 'legacy-unresolved'
+  assignedAt?: string | null
+  resolvedAt?: string | null
+  releasedAt?: string | null
+  academicSession?: string | null
 }
 
 export type Payment = {
   _id?: string
+  studentId?: string
   id: string
   student: string
   reg: string
@@ -144,12 +194,15 @@ function normalizeStudent(r: any): Student {
     phone: r.phone ?? r.phoneNumber ?? '',
     department: r.department ?? '',
     roomNumber: r.roomNumber ?? r.room ?? '',
+    isArchived: !!r.isArchived,
+    archivedAt: r.archivedAt ?? null,
   }
 }
 
 function normalizePayment(p: any): Payment {
   return {
     _id: p._id ? String(p._id) : undefined,
+    studentId: p.studentId ? String(p.studentId) : undefined,
     id: p.transactionId ?? p.id ?? '',
     student: p.student ?? '',
     reg: p.reg ?? '',
@@ -207,11 +260,12 @@ async function request(path: string, init?: RequestInit, base = API_URL) {
 function toError(status: number, body: any) {
   const raw = typeof body === 'string' ? body : JSON.stringify(body ?? {})
   const lower = raw.toLowerCase()
-  const duplicate = status === 409 || lower.includes('e11000') || lower.includes('duplicate') || lower.includes('already exist') || lower.includes('unique')
+  const duplicate = lower.includes('e11000') || lower.includes('duplicate') || lower.includes('already exist') || lower.includes('unique')
   if (duplicate) {
     if (lower.includes('email')) return new ApiError('A student with this email address already exists.', { field: 'email', status })
-    if (lower.includes('reg')) return new ApiError('A student with this registration number already exists.', { field: 'registrationNumber', status })
-    return new ApiError('This registration number or email is already in use.', { status })
+    if (lower.includes('registration')) return new ApiError('A student with this registration number already exists.', { field: 'registrationNumber', status })
+    const message = body && typeof body === 'object' ? body.message || body.error : null
+    return new ApiError(typeof message === 'string' ? message : `The server returned a conflict (${status}).`, { status })
   }
   if (status === 404) return new ApiError('Record not found. It may have been deleted.', { status })
   const msg = body && typeof body === 'object' ? body.message || body.error : null
@@ -235,18 +289,31 @@ export const studentsApi = {
   async update(id: string, input: StudentInput | StudentContactInput): Promise<Student> {
     return normalizeStudent(unwrap(await request('/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(input) })))
   },
-  async remove(id: string): Promise<void> {
-    await request('/' + encodeURIComponent(id), { method: 'DELETE' })
+  async archive(id: string): Promise<{ message: string; data: Student }> {
+    return request('/' + encodeURIComponent(id), { method: 'DELETE' })
   },
 }
 
 export const roomsApi = {
-  async list(): Promise<Room[]> {
-    const b = await request('/rooms', undefined, API_BASE)
+  async list(options: { hostelId?: string; includeArchived?: boolean } = {}): Promise<Room[]> {
+    const params = new URLSearchParams()
+    if (options.hostelId) params.set('hostelId', options.hostelId)
+    if (options.includeArchived) params.set('includeArchived', 'true')
+    const encoded = params.toString()
+    const query = encoded ? `?${encoded}` : ''
+    const b = await request(`/rooms${query}`, undefined, API_BASE)
     return Array.isArray(b?.data) ? b.data : []
   },
-  async create(input: Omit<Room, '_id' | 'occupied' | 'unavailable' | 'status' | 'occupants'>): Promise<Room> {
+  async create(input: { hostelId: string; number: string; type: Room['type']; floor: number; capacity: number }): Promise<Room> {
     const b = await request('/rooms', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async update(id: string, input: Partial<Pick<Room, 'number' | 'type' | 'floor'>>): Promise<Room> {
+    const b = await request(`/rooms/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async archive(id: string): Promise<Room> {
+    const b = await request(`/rooms/${encodeURIComponent(id)}/archive`, { method: 'POST' }, API_BASE)
     return b.data
   },
   async assign(roomNumber: string, studentId: string): Promise<{ message: string; data: Room }> {
@@ -257,6 +324,74 @@ export const roomsApi = {
   },
   async releaseBed(roomNumber: string): Promise<{ message: string; data: Room }> {
     return request(`/rooms/${encodeURIComponent(roomNumber)}/release`, { method: 'POST' }, API_BASE)
+  },
+}
+
+export const hostelsApi = {
+  async list(): Promise<Hostel[]> {
+    const b = await request('/hostels', undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async get(id: string): Promise<Hostel> {
+    const b = await request(`/hostels/${encodeURIComponent(id)}`, undefined, API_BASE)
+    return b.data
+  },
+  async create(input: Pick<Hostel, 'code' | 'name'> & Partial<Pick<Hostel, 'address'>>): Promise<Hostel> {
+    const b = await request('/hostels', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async update(id: string, input: Partial<Pick<Hostel, 'name' | 'address' | 'status'>>): Promise<Hostel> {
+    const b = await request(`/hostels/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async archive(id: string): Promise<Hostel> {
+    const b = await request(`/hostels/${encodeURIComponent(id)}/archive`, { method: 'POST' }, API_BASE)
+    return b.data
+  },
+}
+
+export const bedsApi = {
+  async listForRoom(roomId: string): Promise<RoomBedInventory> {
+    const b = await request(`/beds/rooms/${encodeURIComponent(roomId)}`, undefined, API_BASE)
+    return {
+      beds: Array.isArray(b?.data) ? b.data : [],
+      unresolvedAssignments: Number.isSafeInteger(b?.unresolvedAssignments) ? b.unresolvedAssignments : 0,
+      allocationBlockedByUnresolved: b?.allocationBlockedByUnresolved === true,
+    }
+  },
+  async setMaintenance(id: string, state: Extract<Bed['state'], 'Available' | 'Maintenance'>): Promise<Bed> {
+    const b = await request(`/beds/${encodeURIComponent(id)}/maintenance`, { method: 'PATCH', body: JSON.stringify({ state }) }, API_BASE)
+    return b.data
+  },
+}
+
+export const allotmentsApi = {
+  async listMine(): Promise<Allotment[]> {
+    const b = await request('/allotments/me', undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async listForStudent(studentId: string): Promise<Allotment[]> {
+    const b = await request(`/allotments/students/${encodeURIComponent(studentId)}`, undefined, API_BASE)
+    return Array.isArray(b?.data) ? b.data : []
+  },
+  async allocate(input: { studentId: string; roomId: string; bedId: string; academicSession?: string | null }): Promise<Allotment> {
+    const b = await request('/allotments', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async release(id: string, reason?: string): Promise<Allotment> {
+    const b = await request(`/allotments/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
+    }, API_BASE)
+    return b.data
+  },
+  async transfer(id: string, input: { roomId: string; bedId: string; academicSession?: string | null }): Promise<Allotment> {
+    const b = await request(`/allotments/${encodeURIComponent(id)}/transfer`, { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    return b.data
+  },
+  async resolveLegacy(id: string, bedId: string): Promise<Allotment> {
+    const b = await request(`/allotments/${encodeURIComponent(id)}/resolve-legacy`, { method: 'POST', body: JSON.stringify({ bedId }) }, API_BASE)
+    return b.data
   },
 }
 
@@ -295,10 +430,10 @@ export const checkInApi = {
     const b = await request('/checkin', undefined, API_BASE)
     return Array.isArray(b?.data) ? b.data : []
   },
-  async checkIn(input: { studentId: string; date: string; idDocument: string; roomNumber: string; bed: string; notes: string }): Promise<{ message: string }> {
+  async checkIn(input: { studentId: string; date: string; idDocument: string; roomNumber: string; bedId: string; notes: string }): Promise<{ message: string; data: CheckInRecord }> {
     return request('/checkin/in', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
   },
-  async checkOut(input: { studentId: string; date: string; keysReturned: boolean; condition: string; notes: string }): Promise<{ message: string }> {
+  async checkOut(input: { studentId: string; date: string; keysReturned: boolean; condition: string; notes: string }): Promise<{ message: string; data: CheckInRecord }> {
     return request('/checkin/out', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
   },
 }
