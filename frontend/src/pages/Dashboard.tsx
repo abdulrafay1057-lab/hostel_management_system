@@ -121,7 +121,7 @@ export default function Dashboard() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard label="Total students" value={live(students.length)} hint="Live from /api/students" icon="users" />
         <StatCard label="Assigned students" value={live(assigned)} hint="Students with a room number" icon="door" tone="blue" />
-        <StatCard label="Available beds" value={dataValue('rooms', Math.max(0, cap - occ - unavail))} hint={loadState.rooms === 'loaded' ? `${cap} total beds across ${rooms.length} rooms` : undefined} icon="bed" />
+        <StatCard label="Free Room capacity" value={dataValue('rooms', Math.max(0, cap - occ - unavail))} hint={loadState.rooms === 'loaded' ? `${cap} total units less occupied and unavailable capacity; unresolved legacy assignments can still block allocation of named Beds.` : undefined} icon="bed" />
         <StatCard label="Revenue collected" value={dataValue('payments', money(revenue))} hint="Paid transactions" icon="card" />
         <StatCard label="Overdue balance" value={dataValue('payments', money(pending))} hint="Payments past due" icon="alert" tone="red" />
         <StatCard label="Maintenance requests" value={dataValue('maintenance', open)} hint="Open or in progress" icon="wrench" tone="amber" />
