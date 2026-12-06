@@ -1,0 +1,195 @@
+# Canonical Hostel, Bed, and Allotment Migration
+
+`backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
+it does not connect to MongoDB or execute the CLI. Normal server startup does
+not run it. Startup remains fail-closed until the required canonical housing
+records and all 13 unique indexes are ready.
+
+## Approved targets
+
+The utility accepts only these complete URI identities. It reads only the
+dedicated `HMS_HOUSING_MIGRATION_URI` variable and never loads `.env` or falls
+back to `MONGO_URI`.
+
+| Target | `NODE_ENV` | URI | Expected topology |
+| --- | --- | --- | --- |
+| Development | `development` | `mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs` | Single writable member in `hmsDevRs` |
+| Rehearsal | `test` | `mongodb://127.0.0.1:27018/hms_test_housing_migration?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
+
+Credentials, alternate hosts/ports/databases, URI options, and standalone
+MongoDB are rejected. The utility independently verifies the connected
+database identity, replica-set name, sole healthy primary member, and a
+read-only transaction probe. It closes no unrelated connection and never
+attempts topology reconfiguration. The migration transaction uses snapshot
+reads, majority writes, primary preference, and a bounded commit time.
+
+## Preflight and migration behavior
+
+Before the first migration write, the utility:
+
+1. Requires an explicit target, mode, environment, and exact target URI.
+2. Verifies transaction-capable replica-set topology and the actual connected
+   database identity.
+3. Reads existing Hostel, Room, Bed, Allotment, Student, payment, maintenance,
+   counter, and protected-record inventory. No credentials or personal records
+   are printed.
+4. Requires both pre-existing identifier counters to be nonnegative safe
+   integers and not behind the highest valid numeric payment (`TX-`) and
+   maintenance (`MR-`) suffixes. It never initializes or changes counters.
+5. Verifies all eight original unique indexes, including global unique
+   `Room.number`. It plans only the five additive housing indexes:
+   `Hostel.code`, `Room(hostelId, number)`, `Bed(roomId, label)`, and the two
+   active-Allotment partial unique indexes. Existing compatible indexes are
+   preserved. Missing housing collections/indexes may be added; no index is
+   dropped, replaced, or synchronized.
+6. Validates all legacy Student-to-Room and Room occupant/count/status
+   projections. Duplicate Room numbers, archived assigned Students/Rooms,
+   inconsistent snapshots, unavailable Beds whose physical identities are
+   unknown, and partial canonical state fail closed before migration writes.
+
+The migration transaction creates active Hostel `H01` named `Harbor Hostel`,
+adds `hostelId` to existing Room documents without changing their `_id` or
+other fields, generates one alphabetical canonical Bed per capacity unit, and
+creates active `legacy-unresolved` Allotments for existing assigned Students.
+Unresolved Allotments do not have `bedId`, `assignedAt`, or an invented
+academic session. No physical Bed identity or historical date is inferred.
+Other Student, User, payment, maintenance, check-in, registration-code,
+activity, and counter records are preserved; migration creates no synthetic
+Activity records and does not alter counters.
+
+Index and collection preparation is additive and occurs before the business
+transaction. Those metadata changes can persist if the later transaction
+aborts. Business records are re-read in the transaction, compared with the
+preflight fingerprint, migrated, and validated before commit. If a commit
+result is uncertain, do not rerun automatically: keep HMS stopped and perform
+read-only state verification first. If a confirmed transaction aborts, the
+business writes roll back; already-created housing indexes/empty collections
+remain safe and a later dry run reports current state.
+
+An already complete, consistent database is a no-op. A partial or contradictory
+canonical state is never automatically repaired. The utility is bounded to
+10,000 document writes per transaction; larger databases require separately
+reviewed batching rather than raising the limit casually.
+
+## Approved development inventory reference
+
+The approved read-only inventory recorded before this utility was implemented
+contained 9 Students, 9 Rooms, 5 Users, 10 Payments, 8 Maintenance tickets, 2
+check-in records, 3 registration codes, 44 Activities, and 2 identifier
+counters (92 existing records total). The 9 Rooms had 27 capacity, 9 occupied,
+and 0 unavailable units; all 9 Student-to-Room projections agreed. The
+preflight therefore plans 1 H01 Hostel, 27 Beds, and 9
+legacy-unresolved Allotments. Payment and maintenance counter sequences are 2
+and 3. These are a reference snapshot, not hardcoded migration assumptions:
+the utility computes its plan from the currently approved target and blocks
+if its live preflight no longer satisfies the preservation rules.
+
+## Transitional role availability
+
+Existing `staff` accounts remain valid and provide Office Staff operational
+permissions, including viewing and allocating available Beds. Admin/Warden-only
+Hostel and inventory management and Bed maintenance transitions are enforced by
+the backend. There is no application workflow to create Warden, Security Staff,
+or University Management accounts, and no role migration is performed. Those
+role-specific account provisioning and frontend workflows require a separately
+approved deployment plan. Public registration remains Student-only; the Admin
+CLI creates Admin accounts only.
+
+## Housing API surface
+
+| Capability | API | Authorized roles |
+| --- | --- | --- |
+| List/create Hostels | `GET/POST /api/hostels` | Admin/Warden manage; operational roles view; Student receives own Hostel only |
+| Edit/archive Hostel | `GET/PATCH /api/hostels/:hostelId`, `POST .../:hostelId/archive` | Admin/Warden manage; Student detail is restricted to own Hostel |
+| List Hostel Rooms | `GET /api/rooms/hostel/:hostelId` | Admin, Warden, Staff, Office Staff |
+| Create/update/archive Room | `POST /api/rooms`, `PATCH /api/rooms/:roomId`, `POST .../:roomId/archive` | Admin/Warden |
+| List Beds | `GET /api/beds/rooms/:roomId` | Admin, Warden, Staff, Office Staff |
+| Block/restore/archive Bed | `PATCH /api/beds/:bedId/maintenance`, `POST .../:bedId/archive` | Admin/Warden |
+| Create/release/transfer allotment | `POST /api/allotments`, `POST .../:allotmentId/release`, `POST .../:allotmentId/transfer` | Admin, Warden, Staff, Office Staff |
+| Resolve unresolved legacy assignment | `POST /api/allotments/:allotmentId/resolve-legacy` | Admin/Warden |
+| List Student allotments | `GET /api/allotments/students/:studentId` | Admin, Warden, Staff, Office Staff |
+| Own allotment history | `GET /api/allotments/me` | Authenticated Student; derives identity from the authenticated account |
+
+The existing room-number assignment and check-in routes remain compatibility
+interfaces. They reject ambiguous room numbers and resolve canonical
+Student/Room/Bed records server-side. A Student cannot select or change an
+assignment.
+
+## Commands
+
+Run from a dedicated PowerShell terminal during an approved maintenance window.
+Stop/quiesce application writes first and complete a fresh verified backup as
+described in the repository's [backup and recovery guide](../BACKUP_RESTORE.md).
+Do not run these commands from the Codex sandbox or point them at any other URI.
+
+```powershell
+$env:NODE_ENV = 'development'
+$env:HMS_HOUSING_MIGRATION_URI = 'mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs'
+npm run migrate:housing -- --target=development --mode=dry-run
+```
+
+Review the sanitized counts and the five-index plan. Apply only after an
+independently verified backup, stopped writes, and explicit target confirmation:
+
+```powershell
+npm run migrate:housing -- --target=development --mode=apply --confirm-target=DEVELOPMENT:hostel_management_system --maintenance-window-confirmed --verified-backup-confirmed
+```
+
+The rehearsal target is separate from development and production. Use the
+following only after preparing the disposable database with the approved
+legacy snapshot, its original eight indexes, and both counters:
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:HMS_HOUSING_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_test_housing_migration?replicaSet=hmsTestRs'
+npm run migrate:housing -- --target=rehearsal --mode=dry-run
+npm run migrate:housing -- --target=rehearsal --mode=apply --confirm-target=REHEARSAL:hms_test_housing_migration
+```
+
+The self-contained rehearsal suite is deliberately separate from `npm test`
+and the general `test:integration` suite. It requires an empty dedicated
+rehearsal business inventory before writing anything. It independently checks
+the exact database and topology, prepares the eight original compatible
+indexes additively, then creates a synthetic legacy snapshot (9 Students, 9
+Rooms, capacity 27, 9 occupied, 0 unavailable, 5 Users, 10 Payments, 8
+Maintenance tickets, 2 Check-in records, 3 Registration codes, 44 Activities,
+and counters 2/3). It does not copy development rows or personal information.
+
+In one test lifecycle it verifies dry-run immutability, injects a transaction
+failure and checks rollback, runs the migration, checks persisted projections
+and protected-record hashes, then confirms a repeated apply is a no-op. The
+suite preassigns and tracks every synthetic ObjectId before its first insert;
+it also tracks the exact Hostel, Bed, and Allotment IDs created by migration.
+Its `finally` cleanup deletes only those `_id` values in dependency order and
+verifies they are gone. It never uses broad deletion. Fixture counter documents
+are removed because they were created by this run in an initially empty
+database; no counter allocation or reset occurs. Collections and compatible
+indexes intentionally persist, including the five new housing indexes after
+successful migration. The next run may reuse those indexes but requires the
+business inventory to be empty again. If a process is interrupted before
+`finally` executes, the next run fails its empty-inventory guard; inspect and
+clean only the documented fixture IDs under a separately approved procedure.
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:HMS_HOUSING_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_test_housing_migration?replicaSet=hmsTestRs'
+npm run test:integration:housing-migration
+```
+
+The integration test's injected failure verifies actual MongoDB transaction
+rollback; this is not covered by mocked tests. It hashes protected record
+snapshots in memory to compare before/after state without displaying personal
+data. Do not run it against development or `hms_test_integration`: exact
+environment, host, port, database, and replica-set guards reject those targets.
+
+## Post-migration verification
+
+After an `applied` result, keep application traffic stopped until the utility's
+post-commit verification succeeds. Then review the sanitized output and run the
+normal read-only startup checks for all 13 indexes, counters, and housing
+projections. Resolve each `legacy-unresolved` assignment only after an
+authorized operator physically verifies the student's actual Bed. Do not
+fabricate a Bed, assignment date, academic session, payment link, or historical
+Activity entry. If the utility reports an uncertain commit, partial state, or
+post-commit readiness failure, preserve the backup and investigate read-only;
+do not retry, repair, or restart HMS until the state is understood.
