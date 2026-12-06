@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { hashPassword } = require('../utils/auth');
+const { isNewPasswordValid } = require('../utils/passwordPolicy');
 const logActivity = require('../utils/logActivity');
 
 const accountView = (user) => ({
@@ -21,14 +22,17 @@ const createStaffAccount = async (req, res) => {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const password = body.password;
-    if (!name || !email || typeof password !== 'string') {
-        return res.status(400).json({ success: false, message: 'Name, valid email, and password are required.' });
+    if (!name || !email) {
+        return res.status(400).json({ success: false, message: 'Name and valid email are required.' });
+    }
+    if (typeof password !== 'string') {
+        return res.status(400).json({ success: false, message: 'Password must be a string containing 15 to 128 characters.' });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ success: false, message: 'A valid email address is required.' });
     }
-    if (password.length < 6) {
-        return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+    if (!isNewPasswordValid(password)) {
+        return res.status(400).json({ success: false, message: 'Password must contain 15 to 128 characters.' });
     }
 
     try {
@@ -38,7 +42,7 @@ const createStaffAccount = async (req, res) => {
         const user = await User.create({
             name,
             email,
-            passwordHash: hashPassword(password),
+            passwordHash: await hashPassword(password),
             role: 'staff',
             isActive: true
         });
