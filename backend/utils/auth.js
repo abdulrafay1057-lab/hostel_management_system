@@ -1,20 +1,29 @@
 const crypto = require('crypto');
+const { promisify } = require('node:util');
 const { config } = require('../config/env');
+const scrypt = promisify(crypto.scrypt);
 const SECRET = config.jwtSecret;
 
-const hashPassword = (password) => {
+const hashPassword = async (password) => {
+    if (typeof password !== 'string') throw new TypeError('Password must be a string.');
     const salt = crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-    return `${salt}:${derived}`;
+    const derived = await scrypt(password, salt, 64);
+    return `${salt}:${derived.toString('hex')}`;
 };
 
-const verifyPassword = (password, stored) => {
-    const [salt, key] = String(stored || '').split(':');
-    if (!salt || !key) return false;
-    const derived = crypto.scryptSync(password, salt, 64);
-    const keyBuf = Buffer.from(key, 'hex');
-    if (derived.length !== keyBuf.length) return false;
-    return crypto.timingSafeEqual(derived, keyBuf);
+const verifyPassword = async (password, stored) => {
+    if (typeof password !== 'string' || typeof stored !== 'string') return false;
+    const parts = stored.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, key] = parts;
+    if (!/^[a-f\d]{32}$/i.test(salt) || !/^[a-f\d]{128}$/i.test(key)) return false;
+    try {
+        const derived = await scrypt(password, salt, 64);
+        const keyBuf = Buffer.from(key, 'hex');
+        return derived.length === keyBuf.length && crypto.timingSafeEqual(derived, keyBuf);
+    } catch {
+        return false;
+    }
 };
 
 const b64url = (input) => Buffer.from(input).toString('base64url');
