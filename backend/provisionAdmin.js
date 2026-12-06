@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const User = require('./models/User');
 const { hashPassword } = require('./utils/auth');
+const { isNewPasswordValid } = require('./utils/passwordPolicy');
 
 const provisionAdmin = async ({ UserModel, passwordHasher, env = process.env }) => {
     const email = typeof env.INITIAL_ADMIN_EMAIL === 'string'
@@ -15,8 +16,8 @@ const provisionAdmin = async ({ UserModel, passwordHasher, env = process.env }) 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         throw new Error('INITIAL_ADMIN_EMAIL must contain a valid email address.');
     }
-    if (password.length < 12) {
-        throw new Error('INITIAL_ADMIN_PASSWORD must be at least 12 characters.');
+    if (!isNewPasswordValid(password)) {
+        throw new Error('INITIAL_ADMIN_PASSWORD must contain 15 to 128 characters.');
     }
 
     const existing = await UserModel.findOne({ email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
@@ -26,7 +27,7 @@ const provisionAdmin = async ({ UserModel, passwordHasher, env = process.env }) 
         const user = await UserModel.create({
             name: 'Hostel Administrator',
             email,
-            passwordHash: passwordHasher(password),
+            passwordHash: await passwordHasher(password),
             role: 'admin'
         });
         return { created: true, accountId: String(user._id) };
