@@ -21,7 +21,7 @@ const activitySchema = new mongoose.Schema({
     },
     actorRole: {
         type: String,
-        enum: ['admin', 'staff', 'student']
+        enum: ['admin', 'staff', 'student', 'warden', 'office_staff', 'security_staff', 'university_management']
     },
     action: {
         type: String,
