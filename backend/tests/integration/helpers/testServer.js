@@ -3,6 +3,7 @@
 const http = require('node:http');
 const { once } = require('node:events');
 const database = require('./testDatabase');
+const { verifyHousingReadiness } = require('../../../config/databaseReadiness');
 
 const HTTP_TIMEOUT_MS = 10_000;
 const SERVER_CLOSE_TIMEOUT_MS = 10_000;
@@ -55,6 +56,8 @@ const withTestServer = async (work) => {
         server = app.listen(0, '127.0.0.1');
         await once(server, 'listening');
         fixtures = database.createFixtureManager(context.db);
+        await fixtures.create('Hostel', { code: 'H01', name: 'Integration Hostel', status: 'Active' });
+        await verifyHousingReadiness();
 
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('The test HTTP server did not bind an ephemeral TCP port.');
