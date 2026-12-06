@@ -4,6 +4,7 @@ import { authApi, studentsApi, type Student } from '../lib/api'
 import { useStudents } from '../lib/students-context'
 import { go } from '../lib/router'
 import { useAuth } from '../lib/auth-context'
+import StudentAllotmentManager from '../components/StudentAllotmentManager'
 
 export default function Students({ query }: { query: URLSearchParams }) {
   const { user } = useAuth()
@@ -19,6 +20,7 @@ export default function Students({ query }: { query: URLSearchParams }) {
   const [issuingId, setIssuingId] = useState<string | null>(null)
   const [issueError, setIssueError] = useState('')
   const [copyError, setCopyError] = useState('')
+  const [allotmentStudent, setAllotmentStudent] = useState<Student | null>(null)
   const issueLock = useRef(false)
 
   const depts = useMemo(() => [...new Set(students.map((s) => s.department).filter(Boolean))].sort(), [students])
@@ -37,8 +39,8 @@ export default function Students({ query }: { query: URLSearchParams }) {
     setBusy(true)
     setDelErr('')
     try {
-      await studentsApi.remove(del._id)
-      setFlash(`${del.name} was deleted.`)
+      await studentsApi.archive(del._id)
+      setFlash(`${del.name} was archived.`)
       setDel(null)
       reload()
     } catch (e) {
@@ -114,11 +116,12 @@ export default function Students({ query }: { query: URLSearchParams }) {
                       <div className="flex justify-end gap-1">
                         <Button size="sm" variant="ghost" icon="eye" aria-label={`View ${s.name}`} onClick={() => go('/students/' + s._id)} />
                         <Button size="sm" variant="ghost" icon="edit" aria-label={`Edit ${s.name}`} onClick={() => go(`/students/${s._id}/edit`)} />
+                        <Button size="sm" variant="secondary" disabled={!!issuingId} onClick={() => setAllotmentStudent(s)}>Allotment</Button>
                         {user?.role === 'admin' && <>
                           <Button size="sm" variant="secondary" disabled={issuingId !== null} aria-label={`Issue registration code for ${s.name}`} onClick={() => void issueCode(s)}>
                             {issuingId === s._id ? 'Issuing…' : 'Issue code'}
                           </Button>
-                          <Button size="sm" variant="ghost" icon="trash" aria-label={`Delete ${s.name}`} className="hover:!bg-red-50 hover:!text-red-700" onClick={() => { setDelErr(''); setDel(s) }} />
+                          <Button size="sm" variant="ghost" icon="trash" aria-label={`Archive ${s.name}`} className="hover:!bg-red-50 hover:!text-red-700" onClick={() => { setDelErr(''); setDel(s) }}>Archive</Button>
                         </>}
                       </div>
                     </Td>
@@ -130,9 +133,9 @@ export default function Students({ query }: { query: URLSearchParams }) {
           </>
         )}
       </Card>
-      <Dialog open={!!del} onClose={() => setDel(null)} title="Delete student?"
-        footer={<><Button variant="secondary" onClick={() => setDel(null)}>Cancel</Button><Button variant="danger" disabled={busy} onClick={confirm}>{busy ? 'Deleting…' : 'Delete student'}</Button></>}>
-        <p className="text-sm">This permanently removes <b>{del?.name}</b> ({del?.registrationNumber}) from the database. This cannot be undone.</p>
+      <Dialog open={!!del} onClose={() => { if (!busy) setDel(null) }} title="Archive student?"
+        footer={<><Button variant="secondary" disabled={busy} onClick={() => setDel(null)}>Cancel</Button><Button variant="danger" disabled={busy} onClick={confirm}>{busy ? 'Archiving…' : 'Confirm archive'}</Button></>}>
+        <p className="text-sm">Archive <b>{del?.name}</b> ({del?.registrationNumber})? Their active Bed assignment will be released and their linked account disabled. Historical records are preserved.</p>
         {delErr && <div className="mt-4"><Alert tone="error">{delErr}</Alert></div>}
       </Dialog>
       <Dialog open={!!codeStudent} onClose={closeCodeDialog} title="Student registration code">
@@ -151,6 +154,7 @@ export default function Students({ query }: { query: URLSearchParams }) {
           </div>
         ) : null}
       </Dialog>
+      {allotmentStudent && <StudentAllotmentManager student={allotmentStudent} onClose={() => setAllotmentStudent(null)} onChanged={() => { reload(); setFlash(`${allotmentStudent.name} housing assignment updated.`) }} />}
     </>
   )
 }
