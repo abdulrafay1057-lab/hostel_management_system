@@ -263,4 +263,21 @@ Mongoose automatic index creation is disabled (`autoIndex: false`). The registra
 
 Before applying unique indexes to an existing database, inspect duplicates under the model's normalization rules (including case-normalized Student email), and resolve conflicts through an approved, backed-up data migration. Never drop or replace production indexes just to make deployment pass. Non-unique history indexes can be added separately after checking the production query plan and operational impact.
 
-Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine inserts into a collection only when that collection is empty; it does not create, modify, or promote User accounts. Sample payments are linked to matching Student records and skipped if their referenced sample registration number is absent. The command is not run during normal server startup.
+Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine checks all five sample collections inside one transaction. It creates sample data only when all five are empty, makes no changes when all five are already populated, and rejects mixed or partially populated state before writes. Its seed writes and identifier allocations are transactional. Existing records are preserved, User accounts are not created or promoted, and identifier counters are never reset. The command is not run during normal server startup.
+
+## Current application operation
+
+Install the backend and frontend dependencies from their respective directories with the committed npm lockfiles:
+
+```powershell
+npm ci
+Push-Location frontend
+npm ci
+Pop-Location
+```
+
+Run the backend with `npm start` or `npm run dev`; run the frontend with `Push-Location frontend; npm run dev; Pop-Location`. Build the production frontend from `frontend` with `npm run build`. See [DEPLOYMENT.md](DEPLOYMENT.md) for the production proxy, CSP, MongoDB, environment, and startup readiness requirements.
+
+New Student, Staff, and initial Administrator passwords must be primitive strings containing 15–128 Unicode code points. Login continues to accept existing shorter passwords and limits input to 1,024 code points. An unusually long legacy password exceeding that login bound will not authenticate; such credentials require a separately controlled recovery process. Password hashes retain the existing `salt:hash` encoding; password hashing and verification use asynchronous scrypt. The application does not reset or migrate existing passwords.
+
+Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all eight required unique indexes, and valid non-lagging Payment and Maintenance identifier counters. It does not create or repair indexes or counters. See the deployment and counter guides for safe provisioning and remediation.
