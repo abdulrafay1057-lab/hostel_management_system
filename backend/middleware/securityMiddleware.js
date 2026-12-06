@@ -12,7 +12,7 @@ const createRateLimiter = ({
         return res.status(429).json({ success: false, message: 'Too many authentication attempts. Please try again later.' });
     };
 
-    return (req, res, next) => {
+    const limiter = (req, res, next) => {
         const now = Date.now();
         const key = req.ip || req.socket.remoteAddress || 'unknown';
         let entry = requests.get(key);
@@ -42,7 +42,11 @@ const createRateLimiter = ({
 
         return next();
     };
+    limiter.entryCount = () => requests.size;
+    return limiter;
 };
+
+const API_CONTENT_SECURITY_POLICY = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const authRateLimit = createRateLimiter();
 
@@ -51,7 +55,8 @@ const securityHeaders = (req, res, next) => {
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'no-referrer',
-        'Cross-Origin-Resource-Policy': 'same-site'
+        'Cross-Origin-Resource-Policy': 'same-site',
+        'Content-Security-Policy': API_CONTENT_SECURITY_POLICY
     });
     next();
 };
@@ -91,4 +96,4 @@ const errorHandler = (error, req, res, next) => {
     return res.status(status).json({ success: false, message });
 };
 
-module.exports = { authRateLimit, cors, createRateLimiter, errorHandler, securityHeaders };
+module.exports = { API_CONTENT_SECURITY_POLICY, authRateLimit, cors, createRateLimiter, errorHandler, securityHeaders };
