@@ -39,6 +39,9 @@ The project repository is organized into separate areas for development, design,
 * **Database Documentation:** Database structure and relationships, where applicable.
 * **Frontend and Backend:** Application components organized according to the project's development structure.
 
+For physical MongoDB backup handling, isolated recovery, verification, and
+recovery limitations, see [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
+
 ## 5. UML Diagrams
 
 The UML documentation represents the system's design and behavior. Depending on the approved requirements, it may include:
@@ -276,7 +279,7 @@ npm ci
 Pop-Location
 ```
 
-Run the backend with `npm start` or `npm run dev`; run the frontend with `Push-Location frontend; npm run dev; Pop-Location`. Build the production frontend from `frontend` with `npm run build`. See [DEPLOYMENT.md](DEPLOYMENT.md) for the production proxy, CSP, MongoDB, environment, and startup readiness requirements.
+Run the backend with `npm start` or `npm run dev`; run the frontend with `Push-Location frontend; npm run dev; Pop-Location`. Build the production frontend from `frontend` with `npm run build`. See [DEPLOYMENT.md](DEPLOYMENT.md) for production proxy, CSP, MongoDB, environment, and startup readiness requirements, and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for database backup and recovery procedures.
 
 New Student, Staff, and initial Administrator passwords must be primitive strings containing 15–128 Unicode code points. Login continues to accept existing shorter passwords and limits input to 1,024 code points. An unusually long legacy password exceeding that login bound will not authenticate; such credentials require a separately controlled recovery process. Password hashes retain the existing `salt:hash` encoding; password hashing and verification use asynchronous scrypt. The application does not reset or migrate existing passwords.
 
