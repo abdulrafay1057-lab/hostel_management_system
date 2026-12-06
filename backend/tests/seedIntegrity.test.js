@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const seedDatabase = require('../seed');
 
-const collectionNames = ['Student', 'Room', 'Payment', 'MaintenanceTicket', 'Activity'];
+const collectionNames = ['Hostel', 'Student', 'Room', 'Bed', 'Allotment', 'Payment', 'MaintenanceTicket', 'Activity'];
 
 const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
     const state = Object.fromEntries(collectionNames.map((name) => [name, [...(initial[name] || [])]]));
@@ -45,6 +45,7 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
             return staged[name];
         }
     }]));
+    models.Hostel.create = async (rows, options) => models.Hostel.insertMany(rows, options);
 
     const runTransaction = async (work) => {
         session = { id: 'test-session' };
@@ -92,16 +93,13 @@ test('development seeding on an empty database keeps student assignments and roo
 
     assert.equal(result.seeded, true);
     assert.equal(harness.maxConcurrentCountQueries, 1, 'collection preflight reads are sequential on the transaction session');
-    assert.deepEqual(harness.events.slice(0, 10), [
-        'count-start:Student', 'count-end:Student',
-        'count-start:Room', 'count-end:Room',
-        'count-start:Payment', 'count-end:Payment',
-        'count-start:MaintenanceTicket', 'count-end:MaintenanceTicket',
-        'count-start:Activity', 'count-end:Activity'
-    ]);
+    assert.deepEqual(harness.events.slice(0, collectionNames.length * 2), collectionNames.flatMap((name) => [`count-start:${name}`, `count-end:${name}`]));
     for (const name of collectionNames) assert.equal(result.createdIds[name].length, harness.state[name].length);
     const students = harness.state.Student;
+    const hostel = harness.state.Hostel[0];
     const rooms = new Map(harness.state.Room.map((room) => [room.number, room]));
+    assert.equal(hostel.code, 'H01');
+    assert.equal(harness.state.Bed.length, harness.state.Room.reduce((sum, room) => sum + room.capacity, 0));
     for (const student of students) {
         if (student.roomNumber) assert.ok(rooms.get(student.roomNumber)?.occupants.includes(student.name));
     }
@@ -109,6 +107,14 @@ test('development seeding on an empty database keeps student assignments and roo
         for (const occupant of room.occupants) {
             assert.ok(students.some((student) => student.roomNumber === room.number && student.name === occupant));
         }
+    }
+    for (const allotment of harness.state.Allotment) {
+        const student = students.find((item) => item._id === allotment.studentId);
+        const room = harness.state.Room.find((item) => item._id === allotment.roomId);
+        const bed = harness.state.Bed.find((item) => item._id === allotment.bedId);
+        assert.ok(student && room && bed);
+        assert.equal(student.roomNumber, room.number);
+        assert.equal(bed.roomId, room._id);
     }
     assert.ok(harness.state.Payment.every((payment) => payment.studentId && students.some((student) => student._id === payment.studentId)));
     assert.deepEqual(harness.state.Payment.map((payment) => payment.transactionId), [
@@ -124,7 +130,7 @@ test('partially populated databases are rejected before any seed writes', async 
     await assert.rejects(seed(harness), { code: 'HMS_SEED_UNSAFE_STATE' });
     assert.deepEqual(harness.calls, []);
     assert.deepEqual(harness.state.Student, [existingStudent]);
-    for (const name of collectionNames.slice(1)) assert.equal(harness.state[name].length, 0);
+    for (const name of collectionNames.filter((collection) => collection !== 'Student')) assert.equal(harness.state[name].length, 0);
 });
 
 test('repeated seeding on an already populated database is an idempotent no-op', async () => {
@@ -150,6 +156,8 @@ test('a failure midway through seed writes aborts all staged records and allocat
     });
     assert.ok(failure.seedRecoveryIds);
     assert.equal(failure.seedRecoveryIds.Student.length, 8);
+    assert.equal(failure.seedRecoveryIds.Bed.length, 25);
+    assert.equal(failure.seedRecoveryIds.Allotment.length, 7);
     assert.equal(failure.seedRecoveryIds.Payment.length, 8);
     assert.equal(failure.seedRecoveryIds.MaintenanceTicket.length, 5);
     for (const name of collectionNames) assert.equal(harness.state[name].length, 0);
