@@ -5,6 +5,7 @@ const { denyUnlessRole } = require('../utils/accessControl');
 const { isTransactionUnavailable, sendTransactionError, withTransaction } = require('../utils/transactions');
 const { allocateIdentifier } = require('../utils/identifiers');
 const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
+const { todayInCampusTimeZone } = require('../utils/campusDate');
 
 const PRIORITIES = ['High', 'Medium', 'Low'];
 const STATUSES = ['Open', 'In progress', 'Resolved', 'Cancelled'];
@@ -46,7 +47,7 @@ const createTicket = async (req, res) => {
     const { room, issue } = body;
     const priority = hasOwn(body, 'priority') ? body.priority : 'Medium';
     const hasDate = hasOwn(body, 'date');
-    const date = hasDate ? body.date : new Date().toISOString().slice(0, 10);
+    const date = hasDate ? body.date : todayInCampusTimeZone();
     const notes = hasOwn(body, 'notes') ? body.notes : '';
 
     if (!isNonBlankString(room) || !isNonBlankString(issue)
