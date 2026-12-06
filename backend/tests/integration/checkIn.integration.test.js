@@ -78,26 +78,38 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             }
         };
 
-        const createRoom = (label, capacity, unavailable = 0) => fixtures.create('Room', {
-            number: database.uniqueTestIdentifier(`checkin-room-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
-            type: 'Double',
-            floor: 1,
-            capacity,
-            occupied: 0,
-            unavailable,
-            status: unavailable >= capacity ? 'Full' : unavailable > 0 ? 'Maintenance' : 'Available',
-            occupants: []
-        });
+        const createRoom = async (label, capacity, unavailable = 0) => {
+            const room = await fixtures.create('Room', {
+                number: database.uniqueTestIdentifier(`checkin-room-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
+                type: 'Double',
+                floor: 1,
+                capacity,
+                occupied: 0,
+                unavailable,
+                status: unavailable >= capacity ? 'Full' : unavailable > 0 ? 'Maintenance' : 'Available',
+                occupants: []
+            });
+            const beds = await models.Bed.find({ roomId: room._id, archivedAt: null }).sort({ label: 1 }).select('_id label operationalState').lean();
+            return {
+                ...room.toObject(),
+                fixtureBedLabels: beds.map((bed) => bed.label),
+                fixtureAvailableBedLabels: beds.filter((bed) => bed.operationalState === 'Available').map((bed) => bed.label)
+            };
+        };
 
-        const checkInPayload = (student, room, overrides = {}) => ({
-            studentId: String(student._id),
-            date: CHECK_IN_DATE,
-            idDocument: 'University ID',
-            roomNumber: room.number,
-            bed: 'Bed A',
-            notes: 'Routine arrival',
-            ...overrides
-        });
+        const checkInPayload = (student, room, overrides = {}) => {
+            const availableLabels = Array.isArray(room?.fixtureAvailableBedLabels) ? room.fixtureAvailableBedLabels : [];
+            const fixtureLabels = Array.isArray(room?.fixtureBedLabels) ? room.fixtureBedLabels : [];
+            return {
+                studentId: String(student._id),
+                date: CHECK_IN_DATE,
+                idDocument: 'University ID',
+                ...(room?.number === undefined ? {} : { roomNumber: room.number }),
+                bed: `Bed ${availableLabels[0] || fixtureLabels[0] || 'A'}`,
+                notes: 'Routine arrival',
+                ...overrides
+            };
+        };
         const checkOutPayload = (student, overrides = {}) => ({
             studentId: String(student._id),
             date: CHECK_OUT_DATE,
@@ -181,7 +193,7 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             assert.equal(first.body.data.type, 'checkin');
             assert.equal(first.body.data.roomNumber, source.number);
             assert.equal(first.body.data.date, '2000-02-29');
-            assert.equal(first.body.data.bed, 'Bed A');
+            assert.equal(first.body.data.bed, 'Bed B');
             assert.equal(first.body.data.idDocument, 'University ID');
             assert.equal((await models.Student.findById(student._id)).roomNumber, source.number);
             let state = await roomState(source);
@@ -190,6 +202,8 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             assert.deepEqual(state.occupants, [student.name]);
             assert.equal(state.status, 'Available');
             assert.equal(await studentHistoryCount(student._id), 1);
+            const originalAllotment = await models.Allotment.findOne({ studentId: student._id, status: 'active' }).lean();
+            assert.ok(originalAllotment, 'Initial check-in creates one canonical active allotment.');
             const checkinActivity = await assertActivity('checkin.create', first.body.data._id, admin);
             assert.equal(checkinActivity.resourceType, 'checkin');
             await assertActivity('room.student_assign', source._id, admin);
@@ -202,6 +216,9 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             assert.deepEqual(state.occupants, [student.name]);
             assert.equal(state.status, 'Available');
             assert.equal(await studentHistoryCount(student._id), 2);
+            const repeatedAllotments = await models.Allotment.find({ studentId: student._id, status: 'active' }).lean();
+            assert.equal(repeatedAllotments.length, 1, 'Checking into the same verified Bed does not create a duplicate active allotment.');
+            assert.equal(String(repeated.body.data.allotmentId), String(originalAllotment._id));
 
             const moved = await postCheckIn(checkInPayload(student, destination), admin.token);
             assertStatus(moved, 201, 'Check-in move to a different Room');
@@ -228,7 +245,7 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             const releaseActivityBefore = await activityCount({ action: 'room.student_release', resourceId: String(destination._id) });
             const assignActivityBefore = await activityCount({ action: 'room.student_assign', resourceId: String(full._id) });
             const failedMove = await postCheckIn(checkInPayload(student, full), staff.token);
-            assertStatus(failedMove, 400, 'Check-in move to a full Room');
+            assertStatus(failedMove, 409, 'Check-in move to a Bed occupied by another Student');
             const afterFailure = await roomState(destination);
             const fullAfterFailure = await roomState(full);
             assert.equal(afterFailure.occupied, beforeFailure.occupied);
@@ -279,12 +296,12 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             assertStatus(await postCheckIn(checkInPayload(fullOccupant, fullRoom), staff.token), 201, 'Fill Room for rejection');
             const fullCandidate = await makeStudent('Check-in full candidate');
             const fullRejected = await postCheckIn(checkInPayload(fullCandidate, fullRoom), admin.token);
-            assertStatus(fullRejected, 400, 'Full Room rejection');
+            assertStatus(fullRejected, 409, 'Full Room Bed is already occupied');
 
             const unavailableRoom = await createRoom('checkin-unavailable', 2, 2);
             const unavailableCandidate = await makeStudent('Check-in unavailable candidate');
             const unavailableRejected = await postCheckIn(checkInPayload(unavailableCandidate, unavailableRoom), staff.token);
-            assertStatus(unavailableRejected, 400, 'Room with no usable capacity');
+            assertStatus(unavailableRejected, 409, 'Selected Maintenance Bed is unavailable');
 
             const invalidDateStudent = await makeStudent('Check-in invalid date');
             const invalidDateRoom = await createRoom('checkin-invalid-date', 2);
@@ -388,8 +405,8 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             const first = await makeStudent('Checkout order first');
             const middle = await makeStudent('Checkout order middle');
             const last = await makeStudent('Checkout order last');
-            for (const student of [first, middle, last]) {
-                assertStatus(await postCheckIn(checkInPayload(student, room), admin.token), 201, 'Check-in before ordered checkout');
+            for (const [student, label] of [[first, 'Bed B'], [middle, 'Bed C'], [last, 'Bed D']]) {
+                assertStatus(await postCheckIn(checkInPayload(student, room, { bed: label }), admin.token), 201, 'Check-in before ordered checkout');
             }
             const before = await roomState(room);
             assert.equal(before.occupied, 3);
@@ -492,7 +509,7 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             ]);
             assert.equal(responses.filter((response) => response.status === 201).length, 1,
                 `Expected one committed check-in; statuses=${responses.map((response) => response.status).join(',')}`);
-            assert.equal(responses.filter((response) => response.status === 400).length, 1,
+            assert.equal(responses.filter((response) => response.status === 409).length, 1,
                 `Expected one capacity rejection; statuses=${responses.map((response) => response.status).join(',')}`);
 
             const roomAfter = await roomState(room);
