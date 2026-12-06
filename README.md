@@ -255,18 +255,20 @@ The repository's automated registration/index tests use mocked collections and s
 
 ### Database model indexes and seed data
 
-Mongoose automatic index creation is disabled (`autoIndex: false`). The registration indexes above are checked by the server's startup readiness gate. Other schema-declared indexes are not automatically created or startup-gated; deploy them through a reviewed database migration after inspecting current index definitions and duplicate data. Current model indexes include:
+Mongoose automatic index creation is disabled (`autoIndex: false`). Startup verifies thirteen required unique indexes: User email and sparse Student link; RegistrationCode hash; Student email and registration number; Hostel code; the retained global Room number and compound Hostel/Room number; Room/Bed label; the two exact active-Allotment uniqueness constraints; Payment transaction ID; and Maintenance ticket ID. Startup does not create or repair these indexes. Other schema-declared query-supporting indexes may require a separately reviewed deployment migration. Current model query indexes include:
 
 - `students`: unique `registrationNumber` and `email` (existing model constraints).
 - `rooms`: unique `number` (existing model constraint).
+- `hostels`: `{ status: 1, name: 1 }`; `rooms`: `{ hostelId: 1, status: 1, archivedAt: 1 }`.
+- `beds`: `{ roomId: 1, operationalState: 1, archivedAt: 1 }`; `allotments`: `{ studentId: 1, status: 1, assignedAt: -1 }` and `{ roomId: 1, status: 1 }`.
 - `checkinrecords`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for student history and recent-record queries.
 - `payments`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for linked payment history and recent-record queries.
 - `maintenancetickets`: `{ studentId: 1, createdAt: -1 }` and `{ createdAt: -1 }` for linked requests and recent-record queries.
 - `activities`: `{ createdAt: -1 }` for recent activity queries.
 
-Before applying unique indexes to an existing database, inspect duplicates under the model's normalization rules (including case-normalized Student email), and resolve conflicts through an approved, backed-up data migration. Never drop or replace production indexes just to make deployment pass. Non-unique history indexes can be added separately after checking the production query plan and operational impact.
+Before applying the new compound or partial unique indexes to an existing database, inspect duplicates and incompatible housing records, then use an approved, backed-up migration. Preserve the original global unique `Room.number` index. Never drop or replace production indexes just to make deployment pass. See [backend/HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) for canonical housing migration prerequisites. Non-unique history indexes can be added separately after checking the production query plan and operational impact.
 
-Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine checks all five sample collections inside one transaction. It creates sample data only when all five are empty, makes no changes when all five are already populated, and rejects mixed or partially populated state before writes. Its seed writes and identifier allocations are transactional. Existing records are preserved, User accounts are not created or promoted, and identifier counters are never reset. The command is not run during normal server startup.
+Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine checks all eight housing and sample collections inside one transaction. It creates sample data only when all eight are empty, makes no changes when all eight are already populated, and rejects mixed or partially populated state before writes. Seeded Hostel, Room, Bed, Student, and Allotment records are consistent; writes and identifier allocations are transactional. Existing records are preserved, User accounts are not created or promoted, and identifier counters are never reset. The command is not run during normal server startup.
 
 ## Current application operation
 
@@ -283,4 +285,4 @@ Run the backend with `npm start` or `npm run dev`; run the frontend with `Push-L
 
 New Student, Staff, and initial Administrator passwords must be primitive strings containing 15–128 Unicode code points. Login continues to accept existing shorter passwords and limits input to 1,024 code points. An unusually long legacy password exceeding that login bound will not authenticate; such credentials require a separately controlled recovery process. Password hashes retain the existing `salt:hash` encoding; password hashing and verification use asynchronous scrypt. The application does not reset or migrate existing passwords.
 
-Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all eight required unique indexes, and valid non-lagging Payment and Maintenance identifier counters. It does not create or repair indexes or counters. See the deployment and counter guides for safe provisioning and remediation.
+Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all thirteen required unique indexes, valid non-lagging Payment and Maintenance identifier counters, and canonical H01/Room/Bed/Allotment consistency. It does not create or repair indexes, counters, or housing data. Existing databases require the reviewed data/index transition described in [HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) before startup; no migration is run automatically. See [DEPLOYMENT.md](DEPLOYMENT.md) and the counter guide for other deployment prerequisites.
