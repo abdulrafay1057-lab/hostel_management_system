@@ -5,6 +5,7 @@ const test = require('node:test');
 const mongoose = require('mongoose');
 const database = require('./helpers/testDatabase');
 const { withTestServer } = require('./helpers/testServer');
+const { todayInCampusTimeZone } = require('../../utils/campusDate');
 
 const CASE_TIMEOUT_MS = 120_000;
 
@@ -126,7 +127,7 @@ test('real HTTP Maintenance creation, authorization, lifecycle, ownership, activ
             const paymentBefore = (await getCounter('payment')).sequence;
             const activityBefore = await models.Activity.countDocuments({ actorId: { $in: actorIds } });
             const ticketCountBefore = await models.MaintenanceTicket.countDocuments({ room: room.number });
-            const expectedToday = new Date().toISOString().slice(0, 10);
+            const expectedToday = todayInCampusTimeZone();
 
             const adminResponse = await createTicket(payload('admin', {
                 priority: 'High', status: 'Resolved', date: '2024-02-29', notes: '  Admin note  ',
@@ -150,7 +151,7 @@ test('real HTTP Maintenance creation, authorization, lifecycle, ownership, activ
             assert.match(staffTicket.ticketId, /^MR-\d+$/);
             assert.equal(staffTicket.priority, 'Low');
             assert.equal(staffTicket.status, 'Open');
-            assert.equal(staffTicket.date, expectedToday, 'An omitted date defaults to the current UTC calendar date.');
+            assert.equal(staffTicket.date, expectedToday, 'An omitted date defaults to the current Asia/Karachi calendar date.');
             assert.equal(staffTicket.studentId, undefined);
             await findActivity(staff, 'maintenance.create', staffTicket);
 
