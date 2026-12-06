@@ -1,15 +1,15 @@
 
 const Student = require('../models/Student');
 const User = require('../models/User');
-const Room = require('../models/Room');
+const Allotment = require('../models/Allotment');
 const { denyUnlessRole, ownsStudentRecord } = require('../utils/accessControl');
-const { claimRoomBed, releaseStudentFromCurrentRoom, updateStudentNameInCurrentRoom } = require('../utils/roomHelpers');
+const { allocateByRoomNumber, releaseStudentAllotment, syncStudentNameProjection } = require('../utils/allotments');
 const { isTransactionUnavailable, sendTransactionError, withTransaction } = require('../utils/transactions');
 const logActivity = require('../utils/logActivity');
 
 // Register a new student
 const createStudent = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'staff', 'office_staff')) return;
     try {
         const {
             name,
@@ -31,17 +31,12 @@ const createStudent = async (req, res) => {
             savedStudent = await withTransaction(async (session) => {
                 const student = new Student({ name, registrationNumber, email: normalizedEmail, phone, department, roomNumber: null });
                 await student.save({ session });
-                const target = await Room.findOne({ number: requestedRoom }).session(session);
-                if (!target) throw Object.assign(new Error('Room not found.'), { status: 404 });
-                const room = await claimRoomBed(requestedRoom, student, { session, actor: req.user });
-                if (!room) throw Object.assign(new Error(`Room ${requestedRoom} has no available beds.`), { status: 400 });
-                student.roomNumber = room.number;
-                await student.save({ session });
+                const assignment = await allocateByRoomNumber({ studentId: student._id, roomNumber: requestedRoom, actor: req.user, session });
                 await logActivity('Student record created with room assignment', 'brand', {
                     session, required: true, actor: req.user, action: 'student.create',
                     resourceType: 'student', resourceId: student._id
                 });
-                return student;
+                return assignment.student;
             });
         } else {
             const student = new Student({ name, registrationNumber, email: normalizedEmail, phone, department, roomNumber: null });
@@ -69,9 +64,12 @@ const createStudent = async (req, res) => {
 
 // Get all students
 const getStudents = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'staff', 'office_staff')) return;
     try {
-        const students = await Student.find();
+        const filter = req.user?.role === 'admin' && req.query.includeArchived === 'true'
+            ? {}
+            : { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] };
+        const students = await Student.find(filter);
 
         res.status(200).json({
             success: true,
@@ -90,7 +88,7 @@ const getStudents = async (req, res) => {
 // Get single student by ID
 const getStudentById = async (req, res) => {
     try {
-        if (!['admin', 'staff'].includes(req.user?.role)
+        if (!['admin', 'warden', 'staff', 'office_staff'].includes(req.user?.role)
             && !ownsStudentRecord(req.user, req.params.id)) {
             return res.status(req.user ? 404 : 401).json({ success: false, message: 'Student not found' });
         }
@@ -164,9 +162,16 @@ const updateStudent = async (req, res) => {
             });
             return res.status(200).json({ success: true, message: 'Student updated successfully', data: student });
         }
-        if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+        if (denyUnlessRole(req, res, 'admin', 'warden', 'staff', 'office_staff')) return;
         const updates = { ...(req.body || {}) };
+        const editableFields = ['name', 'registrationNumber', 'email', 'phone', 'department', 'roomNumber'];
+        if (!Object.keys(updates).length || Object.keys(updates).some((field) => !editableFields.includes(field))) {
+            return res.status(400).json({ success: false, message: 'Student update contains unsupported fields.' });
+        }
         const hasRoomNumber = Object.hasOwn(updates, 'roomNumber');
+        if (hasRoomNumber && updates.roomNumber !== null && typeof updates.roomNumber !== 'string') {
+            return res.status(400).json({ success: false, message: 'Room number must be a string or null.' });
+        }
         if (Object.hasOwn(updates, 'email')) {
             updates.email = String(updates.email || '').trim().toLowerCase();
             if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(updates.email)) {
@@ -183,23 +188,24 @@ const updateStudent = async (req, res) => {
             delete updates.roomNumber;
             const student = await withTransaction(async (session) => {
                 const current = await Student.findById(req.params.id).session(session);
-                if (!current) throw Object.assign(new Error('Student not found'), { status: 404 });
+                if (!current || current.isArchived) throw Object.assign(new Error('Student not found'), { status: 404 });
                 const previousName = current.name;
                 const roomChanged = hasRoomNumber && current.roomNumber !== roomNumber;
                 if (roomChanged) {
-                    await releaseStudentFromCurrentRoom(current, { session, actor: req.user });
+                    const active = await Allotment.findOne({ studentId: current._id, status: 'active' }).session(session);
+                    if (active) await releaseStudentAllotment({ studentId: current._id, session, actor: req.user, reason: 'Room assignment changed.' });
+                    else if (current.roomNumber) throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
                 }
                 current.set(updates);
                 if (roomChanged && roomNumber) {
-                    const target = await Room.findOne({ number: roomNumber }).session(session);
-                    if (!target) throw Object.assign(new Error('Room not found.'), { status: 404 });
-                    const claimed = await claimRoomBed(roomNumber, current, { session, actor: req.user });
-                    if (!claimed) throw Object.assign(new Error(`Room ${roomNumber} has no available beds.`), { status: 400 });
-                    current.roomNumber = claimed.number;
+                    current.roomNumber = null;
+                    await current.save({ session });
+                    const assignment = await allocateByRoomNumber({ studentId: current._id, roomNumber, actor: req.user, session });
+                    current.roomNumber = assignment.student.roomNumber;
                 } else if (roomChanged) {
                     current.roomNumber = null;
                 } else if (current.roomNumber && current.name !== previousName) {
-                    await updateStudentNameInCurrentRoom(current, previousName, { session });
+                    await syncStudentNameProjection({ studentId: current._id, previousName, newName: current.name, session });
                 }
                 await current.save({ session });
                 if (Object.hasOwn(updates, 'email')) {
@@ -262,19 +268,24 @@ const deleteStudent = async (req, res) => {
         const student = await withTransaction(async (session) => {
             const student = await Student.findById(req.params.id).session(session);
             if (!student) return null;
-            await releaseStudentFromCurrentRoom(student, { session, actor: req.user });
+            if (student.isArchived) throw Object.assign(new Error('Student is already archived.'), { status: 409 });
+            const activeAllotment = await Allotment.findOne({ studentId: student._id, status: 'active' }).session(session);
+            if (activeAllotment) await releaseStudentAllotment({ studentId: student._id, actor: req.user, session, reason: 'Student archived.' });
+            else if (student.roomNumber) throw Object.assign(new Error('Student room assignment is inconsistent.'), { status: 409 });
             await User.updateMany(
                 { studentId: student._id },
                 { $set: { isActive: false }, $unset: { studentId: '' } },
                 { session }
             );
-            const deleted = await Student.findOneAndDelete({ _id: student._id }).session(session);
-            if (!deleted) throw Object.assign(new Error('Student not found.'), { status: 404 });
-            await logActivity('Student record deleted', 'red', {
-                session, required: true, actor: req.user, action: 'student.delete',
+            student.isArchived = true;
+            student.archivedAt = new Date();
+            student.roomNumber = null;
+            await student.save({ session, runValidators: true });
+            await logActivity('Student record archived', 'red', {
+                session, required: true, actor: req.user, action: 'student.archive',
                 resourceType: 'student', resourceId: student._id
             });
-            return deleted;
+            return student;
         });
 
         if (!student) {
@@ -286,7 +297,7 @@ const deleteStudent = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: 'Student deleted successfully',
+            message: 'Student archived successfully',
             data: student
         });
 
