@@ -41,9 +41,13 @@ const studentSchema = new mongoose.Schema({
         type: String,
         trim: true,
         default: null
-    }
+    },
+    isArchived: { type: Boolean, default: false, required: true },
+    archivedAt: { type: Date, default: null }
 
 }, { timestamps: true });
+
+studentSchema.index({ isArchived: 1, name: 1 });
 
 // Create Student Model
 const Student = mongoose.model('Student', studentSchema);
