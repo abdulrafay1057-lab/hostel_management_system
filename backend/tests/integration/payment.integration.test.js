@@ -34,7 +34,7 @@ test('real HTTP payment authorization, persistence, validation, privacy, allocat
             const user = await fixtures.create('User', {
                 name: `Payment ${role} actor`,
                 email,
-                passwordHash: hashPassword('Payment-only-test-password-2026'),
+                passwordHash: await hashPassword('Payment-only-test-password-2026'),
                 role,
                 isActive: true,
                 ...(studentId ? { studentId } : {})
