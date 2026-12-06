@@ -4,16 +4,24 @@ const Student = require('../models/Student');
 const Room = require('../models/Room');
 const Payment = require('../models/Payment');
 const MaintenanceTicket = require('../models/MaintenanceTicket');
+const Hostel = require('../models/Hostel');
+const Bed = require('../models/Bed');
+const Allotment = require('../models/Allotment');
 
 const REQUIRED_INDEXES = Object.freeze([
-    { model: 'User', field: 'email', unique: true, sparse: false },
-    { model: 'User', field: 'studentId', unique: true, sparse: true },
-    { model: 'RegistrationCode', field: 'codeHash', unique: true, sparse: false },
-    { model: 'Student', field: 'email', unique: true, sparse: false },
-    { model: 'Student', field: 'registrationNumber', unique: true, sparse: false },
-    { model: 'Room', field: 'number', unique: true, sparse: false },
-    { model: 'Payment', field: 'transactionId', unique: true, sparse: false },
-    { model: 'MaintenanceTicket', field: 'ticketId', unique: true, sparse: false }
+    { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
+    { model: 'User', keys: { studentId: 1 }, unique: true, sparse: true },
+    { model: 'RegistrationCode', keys: { codeHash: 1 }, unique: true, sparse: false },
+    { model: 'Student', keys: { email: 1 }, unique: true, sparse: false },
+    { model: 'Student', keys: { registrationNumber: 1 }, unique: true, sparse: false },
+    { model: 'Hostel', keys: { code: 1 }, unique: true, sparse: false },
+    { model: 'Room', keys: { number: 1 }, unique: true, sparse: false },
+    { model: 'Room', keys: { hostelId: 1, number: 1 }, unique: true, sparse: false },
+    { model: 'Bed', keys: { roomId: 1, label: 1 }, unique: true, sparse: false },
+    { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
+    { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
+    { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
+    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -22,19 +30,29 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     Student: Student.collection,
     Room: Room.collection,
     Payment: Payment.collection,
-    MaintenanceTicket: MaintenanceTicket.collection
+    MaintenanceTicket: MaintenanceTicket.collection,
+    Hostel: Hostel.collection,
+    Bed: Bed.collection,
+    Allotment: Allotment.collection
 });
 
-const hasRequiredIndex = (indexes, requirement) => indexes.some((index) => {
-    const keys = Object.entries(index.key || {});
-    const singleExpectedKey = keys.length === 1 && keys[0][0] === requirement.field && keys[0][1] === 1;
-    const matchingUniqueness = index.unique === requirement.unique;
-    const matchingSparsity = (index.sparse === true) === requirement.sparse;
-    const noPartialFilter = index.partialFilterExpression === undefined;
-    const noExpiry = index.expireAfterSeconds === undefined;
-    const supportedCollation = !index.collation || index.collation.locale === 'simple';
+const sameOrderedObject = (left, right) => {
+    const a = Object.entries(left || {});
+    const b = Object.entries(right || {});
+    return a.length === b.length && a.every(([key, value], index) => key === b[index][0]
+        && JSON.stringify(value) === JSON.stringify(b[index][1]));
+};
 
-    return singleExpectedKey && matchingUniqueness && matchingSparsity && noPartialFilter && noExpiry && supportedCollation;
+const hasRequiredIndex = (indexes, requirement) => indexes.some((index) => {
+    const partialMatches = requirement.partialFilterExpression
+        ? sameOrderedObject(index.partialFilterExpression, requirement.partialFilterExpression)
+        : index.partialFilterExpression === undefined;
+    return sameOrderedObject(index.key, requirement.keys)
+        && index.unique === requirement.unique
+        && (index.sparse === true) === requirement.sparse
+        && partialMatches
+        && index.expireAfterSeconds === undefined
+        && (!index.collation || index.collation.locale === 'simple');
 });
 
 const readinessError = (message) => {
@@ -68,8 +86,8 @@ const verifyIndexReadiness = async (collections = DEFAULT_COLLECTIONS) => {
     );
 
     if (missing.length) {
-        const descriptions = missing.map(({ model, field, unique, sparse }) =>
-            `${model}.${field} (unique${sparse ? ', sparse' : ''})`
+        const descriptions = missing.map(({ model, keys, unique, sparse, partialFilterExpression }) =>
+            `${model}.${Object.keys(keys).join('+')} (unique${sparse ? ', sparse' : ''}${partialFilterExpression ? ', partial' : ''})`
         );
         throw readinessError(
             `Database index readiness failed: ${descriptions.join('; ')}. Resolve duplicate data and apply the required indexes through the deployment procedure; HMS will not create, replace, or drop indexes.`
