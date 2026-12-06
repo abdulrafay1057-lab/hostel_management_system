@@ -6,6 +6,8 @@ const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { verifyIndexReadiness } = require('./config/indexReadiness');
 const { verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+const { config } = require('./config/env');
+const { createGracefulShutdown } = require('./utils/shutdown');
 
 const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
@@ -19,14 +21,10 @@ const { cors, errorHandler, securityHeaders } = require('./middleware/securityMi
 
 const app = express();
 
-const configuredOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:8443')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
-
 app.disable('x-powered-by');
+app.set('trust proxy', config.trustedProxies);
 app.use(securityHeaders);
-app.use(cors(new Set(configuredOrigins)));
+app.use(cors(new Set(config.corsOrigins)));
 
 // Middleware
 app.use(express.json({ limit: '32kb' }));
@@ -69,7 +67,7 @@ const startServer = async ({
     verifyCounters = verifyIdentifierCounterReadiness,
     disconnect = () => mongoose.disconnect(),
     listen = (port, callback) => app.listen(port, callback),
-    port = process.env.PORT || 5000
+    port = config.port
 } = {}) => {
     let connected = false;
     try {
@@ -95,7 +93,15 @@ const startServer = async ({
 };
 
 if (require.main === module) {
-    startServer().catch((error) => {
+    startServer().then((server) => {
+        const shutdown = createGracefulShutdown({
+            server,
+            disconnect: () => mongoose.disconnect(),
+            forceExit: () => process.exit(1)
+        });
+        process.on('SIGINT', shutdown);
+        process.on('SIGTERM', shutdown);
+    }).catch((error) => {
         console.error('HMS server failed to start:', error.message);
         process.exitCode = 1;
     });
