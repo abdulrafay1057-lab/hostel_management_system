@@ -1,5 +1,9 @@
 {
-  "description": "A responsive hostel management dashboard for staff to manage student records and track rooms, payments, maintenance, and check-ins in one place.",
+  "title": "Harbor HMS",
+  "description": "Harbor HMS helps hostel teams manage student records, rooms, payments, maintenance, and check-ins.",
+  "icons": {
+    "icon": "/favicon.svg"
+  },
   "robots": {
     "index": false
   },
