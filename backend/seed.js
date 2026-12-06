@@ -4,6 +4,10 @@ const Room = require('./models/Room');
 const Payment = require('./models/Payment');
 const MaintenanceTicket = require('./models/MaintenanceTicket');
 const Activity = require('./models/Activity');
+const Hostel = require('./models/Hostel');
+const Bed = require('./models/Bed');
+const Allotment = require('./models/Allotment');
+const { generateBedLabels } = require('./utils/bedLabels');
 const { withTransaction } = require('./utils/transactions');
 const { allocateIdentifier } = require('./utils/identifiers');
 
@@ -55,7 +59,7 @@ const sampleActivity = [
     { text: 'Reminder sent for 2 overdue payments', tone: 'red' }
 ];
 
-const defaultModels = { Student, Room, Payment, MaintenanceTicket, Activity };
+const defaultModels = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity };
 const stateError = () => Object.assign(
     new Error('Development seeding requires empty sample collections or an already populated database; mixed partial data was left unchanged.'),
     { code: 'HMS_SEED_UNSAFE_STATE' }
@@ -71,8 +75,11 @@ const seedDatabase = async ({
     }
 
     const seedRecoveryIds = {
+        Hostel: new mongoose.Types.ObjectId(),
         Student: sampleStudents.map(() => new mongoose.Types.ObjectId()),
         Room: sampleRooms.map(() => new mongoose.Types.ObjectId()),
+        Bed: sampleRooms.flatMap((room) => generateBedLabels(room.capacity).map(() => new mongoose.Types.ObjectId())),
+        Allotment: sampleStudents.filter((student) => student.roomNumber).map(() => new mongoose.Types.ObjectId()),
         Payment: samplePayments.map(() => new mongoose.Types.ObjectId()),
         MaintenanceTicket: sampleTickets.map(() => new mongoose.Types.ObjectId()),
         Activity: sampleActivity.map(() => new mongoose.Types.ObjectId())
@@ -81,7 +88,7 @@ const seedDatabase = async ({
 
     try {
         return await runTransaction(async (session) => {
-            const collections = [models.Student, models.Room, models.Payment, models.MaintenanceTicket, models.Activity];
+            const collections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket, models.Activity];
             const counts = [];
             for (const model of collections) {
                 counts.push(await model.countDocuments({}, { session }));
@@ -93,15 +100,80 @@ const seedDatabase = async ({
             if (counts.some((count) => count > 0)) throw stateError();
 
             writesStarted = true;
+            const [hostel] = await models.Hostel.create([{
+                _id: seedRecoveryIds.Hostel,
+                code: 'H01',
+                name: 'Harbor Hostel',
+                status: 'Active'
+            }], { session });
             const students = await models.Student.insertMany(
                 sampleStudents.map((student, index) => ({ ...student, _id: seedRecoveryIds.Student[index] })),
                 { session }
             );
+            const roomIdsByNumber = new Map();
             const rooms = await models.Room.insertMany(
-                sampleRooms.map((room, index) => ({ ...room, _id: seedRecoveryIds.Room[index] })),
+                sampleRooms.map((room, index) => ({ ...room, _id: seedRecoveryIds.Room[index], hostelId: hostel._id, allocationVersion: 0, archivedAt: null })),
                 { session }
             );
+            rooms.forEach((room) => roomIdsByNumber.set(room.number, room));
+            const beds = [];
+            let bedIdOffset = 0;
+            const bedByRoomLabel = new Map();
+            for (const roomData of sampleRooms) {
+                const room = roomIdsByNumber.get(roomData.number);
+                const assignedNames = students.filter((student) => student.roomNumber === room.number).map((student) => student.name).sort();
+                const occupantNames = [...(roomData.occupants || [])].sort();
+                if (JSON.stringify(assignedNames) !== JSON.stringify(occupantNames)) {
+                    throw new Error('Seed Student assignments do not agree with Room occupant snapshots.');
+                }
+                const labels = generateBedLabels(roomData.capacity);
+                for (let index = 0; index < labels.length; index += 1) {
+                    const bed = {
+                        _id: seedRecoveryIds.Bed[bedIdOffset++],
+                        roomId: room._id,
+                        label: labels[index],
+                        operationalState: index < roomData.unavailable ? 'Maintenance' : 'Available'
+                    };
+                    beds.push(bed);
+                    bedByRoomLabel.set(`${roomData.number}:${labels[index]}`, bed);
+                }
+            }
+            const insertedBeds = await models.Bed.insertMany(beds, { session });
             const studentsByRegistration = new Map(students.map((student) => [student.registrationNumber, student]));
+
+            const assignedByRoom = new Map();
+            for (const student of students) {
+                if (!student.roomNumber) continue;
+                const room = roomIdsByNumber.get(student.roomNumber);
+                if (!room) throw new Error('Seed Student references a missing Room.');
+                assignedByRoom.set(student.roomNumber, (assignedByRoom.get(student.roomNumber) || 0) + 1);
+            }
+            for (const [number, count] of assignedByRoom) {
+                const room = roomIdsByNumber.get(number);
+                if (count !== room.occupied || count > room.capacity - room.unavailable) {
+                    throw new Error('Seed Student assignments do not agree with Room occupancy or Bed inventory.');
+                }
+            }
+            const allotments = [];
+            const allocationCursor = new Map();
+            for (const student of students) {
+                if (!student.roomNumber) continue;
+                const room = roomIdsByNumber.get(student.roomNumber);
+                const next = allocationCursor.get(student.roomNumber) || 0;
+                const bed = bedByRoomLabel.get(`${student.roomNumber}:${generateBedLabels(room.capacity)[next]}`);
+                allocationCursor.set(student.roomNumber, next + 1);
+                if (!bed) throw new Error('Seed Student has no matching Bed.');
+                allotments.push({
+                    _id: seedRecoveryIds.Allotment[allotments.length],
+                    studentId: student._id,
+                    roomId: room._id,
+                    bedId: bed._id,
+                    assignmentResolution: 'verified',
+                    status: 'active',
+                    assignedAt: new Date()
+                });
+            }
+            const insertedAllotments = await models.Allotment.insertMany(allotments, { session });
 
             const payments = [];
             for (const payment of samplePayments) {
@@ -134,7 +206,10 @@ const seedDatabase = async ({
                 seeded: true,
                 createdIds: {
                     Student: students.map(({ _id }) => _id),
+                    Hostel: [hostel._id],
                     Room: rooms.map(({ _id }) => _id),
+                    Bed: insertedBeds.map(({ _id }) => _id),
+                    Allotment: insertedAllotments.map(({ _id }) => _id),
                     Payment: insertedPayments.map(({ _id }) => _id),
                     MaintenanceTicket: insertedTickets.map(({ _id }) => _id),
                     Activity: activities.map(({ _id }) => _id)
