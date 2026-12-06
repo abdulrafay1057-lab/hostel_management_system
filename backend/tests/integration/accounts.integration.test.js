@@ -381,13 +381,16 @@ test('real HTTP account administration and role permission boundaries', { timeou
 
             const adminDelete = await api(`/api/students/${deletionStudent._id}`, { method: 'DELETE', token: admin.token });
             assert.equal(adminDelete.status, 200, JSON.stringify(adminDelete.body));
-            assert.equal(await models.Student.findById(deletionStudent._id), null);
+            const archivedStudent = await models.Student.findById(deletionStudent._id).lean();
+            assert.ok(archivedStudent);
+            assert.equal(archivedStudent.isArchived, true);
+            assert.ok(archivedStudent.archivedAt instanceof Date);
             const unlinkedDeletedAccount = await models.User.findById(deletionStudentUser.user._id).lean();
             assert.equal(unlinkedDeletedAccount.isActive, false);
             assert.equal(unlinkedDeletedAccount.studentId, undefined);
             const deletionActivity = await models.Activity.findOne({
                 actorId: admin.user._id,
-                action: 'student.delete',
+                action: 'student.archive',
                 resourceId: String(deletionStudent._id)
             });
             assert.ok(deletionActivity);
