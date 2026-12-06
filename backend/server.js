@@ -5,7 +5,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { verifyIndexReadiness } = require('./config/indexReadiness');
-const { verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+const { verifyHousingReadiness, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
 const { config } = require('./config/env');
 const { createGracefulShutdown } = require('./utils/shutdown');
 
@@ -17,6 +17,9 @@ const paymentRoutes = require('./routes/paymentRoutes');
 const maintenanceRoutes = require('./routes/maintenanceRoutes');
 const activityRoutes = require('./routes/activityRoutes');
 const accountRoutes = require('./routes/accountRoutes');
+const hostelRoutes = require('./routes/hostelRoutes');
+const bedRoutes = require('./routes/bedRoutes');
+const allotmentRoutes = require('./routes/allotmentRoutes');
 const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
@@ -38,6 +41,9 @@ app.use('/api/payments', paymentRoutes);
 app.use('/api/maintenance', maintenanceRoutes);
 app.use('/api/activity', activityRoutes);
 app.use('/api/accounts', accountRoutes);
+app.use('/api/hostels', hostelRoutes);
+app.use('/api/beds', bedRoutes);
+app.use('/api/allotments', allotmentRoutes);
 
 // Test route
 app.get('/', (req, res) => {
@@ -65,6 +71,7 @@ const startServer = async ({
     verifyTransactions = verifyTransactionReadiness,
     verifyIndexes = verifyIndexReadiness,
     verifyCounters = verifyIdentifierCounterReadiness,
+    verifyHousing = verifyHousingReadiness,
     disconnect = () => mongoose.disconnect(),
     listen = (port, callback) => app.listen(port, callback),
     port = config.port
@@ -76,6 +83,7 @@ const startServer = async ({
         await verifyTransactions();
         await verifyIndexes();
         await verifyCounters();
+        await verifyHousing();
     } catch (error) {
         if (connected) {
             try {
