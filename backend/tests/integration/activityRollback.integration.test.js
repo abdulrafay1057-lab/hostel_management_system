@@ -95,7 +95,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             const user = await fixtures.create('User', {
                 name: `Activity ${label}`,
                 email,
-                passwordHash: hashPassword(PASSWORD),
+                passwordHash: await hashPassword(PASSWORD),
                 role,
                 isActive: true,
                 ...(student ? { studentId: student._id } : {})
@@ -905,28 +905,28 @@ test('real HTTP Activity history, transactional rollback, and database integrity
 
             const emailOwner = await makeUser('staff', 'unique-email-owner');
             const emailBefore = await models.User.findById(emailOwner.user._id).lean();
-            await expectDuplicateKey(() => models.User.create({
+            await expectDuplicateKey(async () => models.User.create({
                 name: 'Duplicate email account', email: emailOwner.user.email,
-                passwordHash: hashPassword(PASSWORD), role: 'staff', isActive: true
+                passwordHash: await hashPassword(PASSWORD), role: 'staff', isActive: true
             }), 'User.email');
             assert.deepEqual(await models.User.findById(emailOwner.user._id).lean(), emailBefore);
 
             const linkedStudent = await makeStudent('unique-student-link');
             const linkedUser = await makeUser('student', 'unique-student-link', linkedStudent);
             const linkedBefore = await models.User.findById(linkedUser.user._id).lean();
-            await expectDuplicateKey(() => models.User.create({
+            await expectDuplicateKey(async () => models.User.create({
                 name: 'Duplicate Student link', email: `${database.uniqueTestIdentifier('duplicate-student-link')}@integration.invalid`,
-                passwordHash: hashPassword(PASSWORD), role: 'student', studentId: linkedStudent._id, isActive: true
+                passwordHash: await hashPassword(PASSWORD), role: 'student', studentId: linkedStudent._id, isActive: true
             }), 'User.studentId');
             assert.deepEqual(await models.User.findById(linkedUser.user._id).lean(), linkedBefore);
 
             const unlinkedA = await fixtures.create('User', {
                 name: 'Sparse user A', email: `${database.uniqueTestIdentifier('sparse-user-a')}@integration.invalid`,
-                passwordHash: hashPassword(PASSWORD), role: 'staff', isActive: true
+                passwordHash: await hashPassword(PASSWORD), role: 'staff', isActive: true
             });
             const unlinkedB = await fixtures.create('User', {
                 name: 'Sparse user B', email: `${database.uniqueTestIdentifier('sparse-user-b')}@integration.invalid`,
-                passwordHash: hashPassword(PASSWORD), role: 'staff', isActive: true
+                passwordHash: await hashPassword(PASSWORD), role: 'staff', isActive: true
             });
             ownedEmails.add(unlinkedA.email);
             ownedEmails.add(unlinkedB.email);
