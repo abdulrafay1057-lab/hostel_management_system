@@ -45,4 +45,10 @@ export const sampleActivity = [
 
 export const departments = ['Computer Science', 'Engineering', 'Business', 'Medicine', 'Law', 'Arts & Humanities', 'Natural Sciences', 'Other']
 export const money = (n: number) => '$' + n.toLocaleString()
-export const fmtDate = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+export const fmtDate = (d: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return 'Date unavailable'
+  const date = new Date(`${d}T00:00:00.000Z`)
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== d ? 'Date unavailable' : date.toLocaleDateString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  })
+}
