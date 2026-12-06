@@ -40,7 +40,7 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
             const user = await fixtures.create('User', {
                 name: `Check-in ${role} actor`,
                 email: `${database.uniqueTestIdentifier(`checkin-user-${role}`)}@integration.invalid`,
-                passwordHash: hashPassword('Check-in-only-test-password-2026'),
+                passwordHash: await hashPassword('Check-in-only-test-password-2026'),
                 role,
                 isActive: true,
                 ...(studentId ? { studentId } : {})
