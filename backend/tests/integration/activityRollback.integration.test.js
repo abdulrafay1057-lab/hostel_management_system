@@ -325,7 +325,8 @@ test('real HTTP Activity history, transactional rollback, and database integrity
                 body: {
                     studentId: String(operationsStudent._id), date: '2026-12-05',
                     idDocument: 'University ID', roomNumber: destinationRoom.number,
-                    bed: 'Bed A', notes: 'Activity rollback fixture'
+                    // The fixture reserves Bed A as Maintenance when unavailable=1.
+                    bed: 'Bed B', notes: 'Activity rollback fixture'
                 }
             });
             assert.equal(checkin.status, 201, JSON.stringify(checkin.body));
@@ -627,7 +628,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             assert.deepEqual(await counters(), counterBefore);
         });
 
-        await t.test('Student deletion rolls back Room release, User disable/unlink, delete, and Activity together', { timeout: CASE_TIMEOUT_MS }, async () => {
+        await t.test('Student archival rolls back Room release, User disable/unlink, archival, and Activity together', { timeout: CASE_TIMEOUT_MS }, async () => {
             deletedStudent = await makeStudent('delete-rollback', { roomNumber: null });
             deletedStudentRoom = await makeRoom('delete-rollback-room', { capacity: 1, student: deletedStudent });
             deletedStudent.roomNumber = deletedStudentRoom.number;
@@ -654,7 +655,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
                     diagnostic.wrapperInvoked += 1;
                     const entries = Array.isArray(args[0]) ? args[0] : [args[0]];
                     const entry = entries[0];
-                    const matches = entry?.action === 'student.delete'
+                    const matches = entry?.action === 'student.archive'
                         && String(entry.actorId) === String(admin.user._id)
                         && entry.resourceType === 'student'
                         && String(entry.resourceId) === String(deletedStudent._id);
@@ -710,9 +711,11 @@ test('real HTTP Activity history, transactional rollback, and database integrity
                         assert.equal(userInTransaction.studentId, undefined, 'The $unset Student link should be absent, not null or populated.');
                         diagnostic.userUnlinkObserved = true;
 
-                        diagnostic.phase = 'student-deletion-read';
+                        diagnostic.phase = 'student-archive-read';
                         const studentInTransaction = await models.Student.findById(deletedStudent._id).session(session).lean();
-                        assert.equal(studentInTransaction, null, 'The Student delete must execute before the controlled Activity failure.');
+                        assert.ok(studentInTransaction, 'The Student archive must preserve the Student document.');
+                        assert.equal(studentInTransaction.isArchived, true);
+                        assert.ok(studentInTransaction.archivedAt instanceof Date);
                         diagnostic.studentDeletionObserved = true;
 
                         diagnostic.phase = 'room-release-activity-read';
@@ -732,7 +735,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
 
                     diagnostic.controlledFailureInjected = true;
                     diagnostic.phase = 'controlled-failure-injected';
-                    throw new Error('controlled Student deletion Activity failure');
+                    throw new Error('controlled Student archival Activity failure');
                 }, () => api(`/api/students/${deletedStudent._id}`, { method: 'DELETE', token: admin.token }));
             } finally {
                 diagnostic.wrapperRestored = models.Activity.create === activityCreateBefore;
@@ -742,8 +745,8 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             const persistedStudent = await models.Student.findById(deletedStudent._id).lean();
             const persistedRoom = await models.Room.findById(deletedStudentRoom._id).lean();
             const persistedUser = await models.User.findById(deletedStudentUser.user._id).lean();
-            const persistedDeleteActivityCount = await models.Activity.countDocuments({
-                action: 'student.delete', resourceId: String(deletedStudent._id)
+            const persistedArchiveActivityCount = await models.Activity.countDocuments({
+                action: 'student.archive', resourceId: String(deletedStudent._id)
             });
             const persistedReleaseActivityCount = await models.Activity.countDocuments({
                 action: 'room.student_release', resourceId: String(deletedStudentRoom._id)
@@ -753,15 +756,15 @@ test('real HTTP Activity history, transactional rollback, and database integrity
                 studentRestored: JSON.stringify(persistedStudent) === JSON.stringify(studentBefore),
                 roomRestored: JSON.stringify(persistedRoom) === JSON.stringify(roomBefore),
                 linkedUserRestored: JSON.stringify(persistedUser) === JSON.stringify(userBefore),
-                deletionActivityAbsent: persistedDeleteActivityCount === 0,
+                archivalActivityAbsent: persistedArchiveActivityCount === 0,
                 releaseActivityAbsent: persistedReleaseActivityCount === 0,
                 countersRestored: JSON.stringify(persistedCounters) === JSON.stringify(counterBefore)
             };
-            const details = diagnosticText('Student deletion rollback', diagnostic, response, rollback);
+            const details = diagnosticText('Student archival rollback', diagnostic, response, rollback);
             assert.deepEqual(persistedStudent, studentBefore, details);
             assert.deepEqual(persistedRoom, roomBefore, details);
             assert.deepEqual(persistedUser, userBefore, details);
-            assert.equal(persistedDeleteActivityCount, 0, details);
+            assert.equal(persistedArchiveActivityCount, 0, details);
             assert.equal(persistedReleaseActivityCount, 0, details);
             assert.deepEqual(persistedCounters, counterBefore, details);
             const releaseForwarding = diagnostic.activityInvocations.find((item) => item.action === 'room.student_release');
@@ -775,7 +778,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             assert.equal(diagnostic.controlledFailureInjected, true, details);
             assert.equal(diagnostic.wrapperRestored, true, details);
             assert.equal(response.status, 500, details);
-            assert.equal(JSON.stringify(response.body).includes('controlled Student deletion'), false, details);
+            assert.equal(JSON.stringify(response.body).includes('controlled Student archival'), false, details);
         });
 
         await t.test('nontransactional Payment, Maintenance, code issuance, and Staff creation survive best-effort Activity failures', { timeout: CASE_TIMEOUT_MS }, async () => {
