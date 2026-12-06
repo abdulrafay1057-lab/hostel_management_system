@@ -28,7 +28,7 @@ test('real HTTP authentication and current account authorization', { timeout: 18
         const createUser = async (role, { isActive = true, studentId } = {}) => fixtures.create('User', {
             name: `HTTP Integration ${role}`,
             email: uniqueEmail(role),
-            passwordHash: hashPassword(PASSWORD),
+            passwordHash: await hashPassword(PASSWORD),
             role,
             isActive,
             ...(studentId ? { studentId } : {})
