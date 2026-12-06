@@ -168,3 +168,83 @@ test('identifier counters preserve allocations made after initial preparation', 
         }
     });
 });
+
+test('development seed writes consistent sample records atomically and can be cleaned by exact IDs', { timeout: 120_000 }, async () => {
+    await database.withTestDatabase(async ({ db, topology, models, fixtures }) => {
+        assert.equal(db.databaseName, database.APPROVED.databaseName);
+        assert.equal(topology.databaseName, database.APPROVED.databaseName);
+        assert.equal(topology.replicaSetName, database.APPROVED.replicaSet);
+        assert.equal(topology.isWritablePrimary, true);
+        const sampleCollections = [models.Student, models.Room, models.Payment, models.MaintenanceTicket, models.Activity];
+        const existingCounts = await Promise.all(sampleCollections.map((model) => model.countDocuments({})));
+        assert.deepEqual(existingCounts, [0, 0, 0, 0, 0], 'seed integration requires empty sample-data collections');
+
+        const { IDENTIFIERS } = require('../../utils/identifiers');
+        const beforeCounters = {
+            payment: await models.IdentifierCounter.collection.findOne({ _id: IDENTIFIERS.payment.counterId }),
+            maintenance: await models.IdentifierCounter.collection.findOne({ _id: IDENTIFIERS.maintenance.counterId })
+        };
+        assert.ok(beforeCounters.payment && beforeCounters.maintenance, 'pre-provisioned counters must exist');
+        const priorNodeEnv = process.env.NODE_ENV;
+        process.env.NODE_ENV = 'development';
+        let seedResult;
+        try {
+            const seedDatabase = require('../../seed');
+            try {
+                seedResult = await seedDatabase();
+            } catch (error) {
+                for (const [modelName, ids] of Object.entries(error.seedRecoveryIds || {})) {
+                    for (const id of ids) fixtures.track(modelName, id);
+                }
+                throw error;
+            }
+        } finally {
+            if (priorNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = priorNodeEnv;
+        }
+        assert.equal(seedResult.seeded, true);
+        for (const [modelName, ids] of Object.entries(seedResult.createdIds)) {
+            for (const id of ids) fixtures.track(modelName, id);
+        }
+
+        const [students, rooms, payments, tickets, activities] = await Promise.all([
+            models.Student.find({ _id: { $in: seedResult.createdIds.Student } }).lean(),
+            models.Room.find({ _id: { $in: seedResult.createdIds.Room } }).lean(),
+            models.Payment.find({ _id: { $in: seedResult.createdIds.Payment } }).lean(),
+            models.MaintenanceTicket.find({ _id: { $in: seedResult.createdIds.MaintenanceTicket } }).lean(),
+            models.Activity.find({ _id: { $in: seedResult.createdIds.Activity } }).lean()
+        ]);
+
+        assert.equal(students.length, 8);
+        assert.equal(rooms.length, 8);
+        assert.equal(payments.length, 8);
+        assert.equal(tickets.length, 5);
+        assert.equal(activities.length, 4);
+        for (const student of students.filter((record) => record.roomNumber)) {
+            assert.ok(rooms.find((room) => room.number === student.roomNumber)?.occupants.includes(student.name));
+        }
+        for (const room of rooms) {
+            for (const name of room.occupants) {
+                assert.ok(students.some((student) => student.roomNumber === room.number && student.name === name));
+            }
+        }
+        assert.ok(payments.every((payment) => students.some((student) => String(student._id) === String(payment.studentId))));
+        assert.equal(new Set(payments.map((payment) => payment.transactionId)).size, payments.length);
+        assert.equal(new Set(tickets.map((ticket) => ticket.ticketId)).size, tickets.length);
+        assert.equal(Number.isSafeInteger(beforeCounters.payment.sequence), true);
+        assert.equal(Number.isSafeInteger(beforeCounters.maintenance.sequence), true);
+        assert.deepEqual(payments.map((payment) => payment.transactionId), payments.map((_, index) =>
+            `${IDENTIFIERS.payment.prefix}${IDENTIFIERS.payment.offset + beforeCounters.payment.sequence + index + 1}`
+        ));
+        assert.deepEqual(tickets.map((ticket) => ticket.ticketId), tickets.map((_, index) =>
+            `${IDENTIFIERS.maintenance.prefix}${IDENTIFIERS.maintenance.offset + beforeCounters.maintenance.sequence + index + 1}`
+        ));
+
+        const afterCounters = {
+            payment: await models.IdentifierCounter.collection.findOne({ _id: IDENTIFIERS.payment.counterId }),
+            maintenance: await models.IdentifierCounter.collection.findOne({ _id: IDENTIFIERS.maintenance.counterId })
+        };
+        assert.equal(afterCounters.payment.sequence, beforeCounters.payment.sequence + payments.length);
+        assert.equal(afterCounters.maintenance.sequence, beforeCounters.maintenance.sequence + tickets.length);
+    });
+});
