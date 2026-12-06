@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { API_BASE, API_URL, authApi, getToken, normalizeApiBaseUrl, registerUnauthorizedHandler, setToken } from '../src/lib/api.ts'
+import { isLoginPasswordValid, isNewPasswordValid, passwordCharacterCount } from '../src/lib/password.ts'
 
 const storage = new Map()
 globalThis.localStorage = {
@@ -23,6 +24,17 @@ test('API base URL defaults for development and normalizes configured API paths'
   assert.equal(normalizeApiBaseUrl('https://api.example.test/api/api'), 'https://api.example.test/api')
   assert.equal(normalizeApiBaseUrl('https://api.example.test/hms/'), 'https://api.example.test/hms/api')
   assert.equal(API_URL, `${API_BASE}/students`)
+})
+
+test('frontend password validation mirrors server code-point limits and legacy login bound', () => {
+  assert.equal(passwordCharacterCount('🔐'.repeat(15)), 15)
+  assert.equal(isNewPasswordValid('a'.repeat(14)), false)
+  assert.equal(isNewPasswordValid('a'.repeat(15)), true)
+  assert.equal(isNewPasswordValid('a'.repeat(128)), true)
+  assert.equal(isNewPasswordValid('a'.repeat(129)), false)
+  assert.equal(isNewPasswordValid(new String('a'.repeat(20))), false)
+  assert.equal(isLoginPasswordValid('legacy-short'), true)
+  assert.equal(isLoginPasswordValid('a'.repeat(1025)), false)
 })
 
 test('authenticated 401 clears the token and notifies the auth state handler once', async () => {
