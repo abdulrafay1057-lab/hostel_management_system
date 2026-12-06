@@ -21,3 +21,56 @@ Values exposed through `VITE_*` are public to anyone who downloads the
 frontend. Use this variable only for a non-secret API URL. Never put secrets,
 passwords, tokens, private credentials, database connection strings, or other
 sensitive values in frontend environment variables.
+
+## Production Content Security Policy
+
+The current application uses same-origin bundled JavaScript and local images,
+plus the Google Fonts stylesheet (`fonts.googleapis.com`) and font files
+(`fonts.gstatic.com`). The Dashboard has one inline style attribute for a
+calculated progress-bar width. The app currently has no inline JavaScript,
+external script host, or other external image requirement. Review these
+requirements again if adding external resources or custom site scripts.
+
+Apply CSP to the production frontend HTML at its static host or HTTPS reverse
+proxy. The backend serves the API and does not serve the frontend document.
+Replace `<backend-origin>` with the exact origin used by
+`VITE_API_BASE_URL`, without its `/api` path. Start in report-only mode, review
+browser violations and normal application behavior, then enforce the reviewed
+policy:
+
+```text
+Content-Security-Policy-Report-Only: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://<backend-origin>; upgrade-insecure-requests
+```
+
+After review, change the header name to `Content-Security-Policy`. The policy
+allows no inline scripts, `unsafe-eval`, wildcard sources, or unlisted API
+origins. The narrowly scoped inline style-attribute allowance is required by
+the current progress bar; remove it if that style moves to a stylesheet. The
+backend API also sends a restrictive CSP (`default-src 'none'`, no script,
+style, image, or frame sources) on API responses.
+
+### Static hosting / Nginx example
+
+This example is a template only. Replace hostnames and API origin with actual
+deployment values, configure TLS certificates, and validate the selected
+hosting platform's behavior before rollout:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name hms.example.edu;
+    root /srv/harbor-hms;
+    index index.html;
+
+    add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.example.edu; upgrade-insecure-requests" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+HSTS and CSP behavior must be verified at the actual hosting edge after
+deployment. This repository does not claim either has been deployed or
+enforced.
