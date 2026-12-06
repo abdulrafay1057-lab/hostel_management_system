@@ -8,8 +8,8 @@ const {
 } = require('../controllers/checkInController');
 
 router.use(requireAuth);
-router.get('/', requireRole('admin', 'staff', 'student'), getCheckInRecords);
-router.post('/in', requireRole('admin', 'staff'), processCheckIn);
-router.post('/out', requireRole('admin', 'staff'), processCheckOut);
+router.get('/', requireRole('admin', 'warden', 'staff', 'office_staff', 'student'), getCheckInRecords);
+router.post('/in', requireRole('admin', 'warden', 'staff', 'office_staff'), processCheckIn);
+router.post('/out', requireRole('admin', 'warden', 'staff', 'office_staff'), processCheckOut);
 
 module.exports = router;
