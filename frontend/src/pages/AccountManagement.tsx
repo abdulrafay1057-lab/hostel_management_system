@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { accountsApi, type StaffAccount } from '../lib/api'
 import { Alert, Badge, Button, Card, Dialog, EmptyState, Field, Input, PageHeader, Spinner, Table, Td, Th } from '../components/ui'
 import { useAuth } from '../lib/auth-context'
+import { isNewPasswordValid } from '../lib/password'
 
 const blank = { name: '', email: '', password: '' }
 
@@ -38,8 +39,8 @@ export default function AccountManagement() {
     if (submitGuard.current) return
     const name = form.name.trim()
     const email = form.email.trim()
-    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || form.password.length < 6) {
-      setValidationError('Enter a name, valid email address, and password with at least 6 characters.')
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isNewPasswordValid(form.password)) {
+      setValidationError('Enter a name, valid email address, and password with 15 to 128 characters.')
       return
     }
 
@@ -97,7 +98,7 @@ export default function AccountManagement() {
             <Field label="Email" required>
               {(props) => <Input {...props} type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="email" />}
             </Field>
-            <Field label="Temporary password" required hint="At least 6 characters.">
+            <Field label="Temporary password" required hint="15 to 128 characters.">
               {(props) => <Input {...props} type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="new-password" />}
             </Field>
             {validationError && <Alert tone="error">{validationError}</Alert>}
