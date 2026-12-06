@@ -36,7 +36,7 @@ test('real HTTP Maintenance creation, authorization, lifecycle, ownership, activ
             const user = await fixtures.create('User', {
                 name: `Maintenance ${role} actor`,
                 email,
-                passwordHash: hashPassword('Maintenance-only-test-password-2026'),
+                passwordHash: await hashPassword('Maintenance-only-test-password-2026'),
                 role,
                 isActive: true,
                 ...(studentId ? { studentId } : {})
