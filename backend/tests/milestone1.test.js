@@ -40,6 +40,7 @@ const maintenanceController = require('../controllers/maintenanceController');
 const accountController = require('../controllers/accountController');
 const connectDB = require('../config/db');
 const { allocateIdentifier } = require('../utils/identifiers');
+const { todayInCampusTimeZone } = require('../utils/campusDate');
 const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
 
 const responseHarness = () => ({
@@ -1408,33 +1409,33 @@ test('database schemas declare unique integrity and query-supporting indexes', (
     assert.equal(Room.schema.path('occupants').instance, 'Array');
 });
 
-test('development seed links sample payments and skips samples without matching Students', async () => {
+test('development seed rejects partially populated collections before making writes', async () => {
     const originals = {
         nodeEnv: process.env.NODE_ENV,
-        studentCount: Student.countDocuments, studentInsert: Student.insertMany, studentFind: Student.find,
+        studentCount: Student.countDocuments, studentInsert: Student.insertMany,
         roomCount: Room.countDocuments, roomInsert: Room.insertMany,
         paymentCount: Payment.countDocuments, paymentInsert: Payment.insertMany,
         ticketCount: MaintenanceTicket.countDocuments, ticketInsert: MaintenanceTicket.insertMany,
         activityCount: Activity.countDocuments, activityInsert: Activity.insertMany
     };
-    const inserted = {};
+    const writes = [];
+    const mockSession = { mocked: true };
     process.env.NODE_ENV = 'development';
     Student.countDocuments = async () => 1;
-    Student.insertMany = async () => { throw new Error('Existing Student data must not be overwritten.'); };
-    Student.find = async () => [{ _id: new mongoose.Types.ObjectId(), name: 'Canonical Seed Student', registrationNumber: 'REG-2201' }];
+    Student.insertMany = async (...args) => writes.push(['students', args]);
     Room.countDocuments = async () => 1;
-    Room.insertMany = async () => { throw new Error('Existing Room data must not be overwritten.'); };
+    Room.insertMany = async (...args) => writes.push(['rooms', args]);
     Payment.countDocuments = async () => 0;
-    Payment.insertMany = async (rows) => { inserted.payments = rows; };
+    Payment.insertMany = async (...args) => writes.push(['payments', args]);
     MaintenanceTicket.countDocuments = async () => 1;
-    MaintenanceTicket.insertMany = async () => { throw new Error('Existing maintenance data must not be overwritten.'); };
+    MaintenanceTicket.insertMany = async (...args) => writes.push(['tickets', args]);
     Activity.countDocuments = async () => 1;
-    Activity.insertMany = async () => { throw new Error('Existing activity data must not be overwritten.'); };
+    Activity.insertMany = async (...args) => writes.push(['activity', args]);
     try {
-        await seedDatabase();
-        assert.ok(inserted.payments.length > 0);
-        assert.ok(inserted.payments.every((payment) => payment.studentId && payment.student === 'Canonical Seed Student'));
-        assert.ok(inserted.payments.every((payment) => payment.reg === 'REG-2201'));
+        await assert.rejects(seedDatabase({
+            runTransaction: async (work) => work(mockSession)
+        }), (error) => error.code === 'HMS_SEED_UNSAFE_STATE');
+        assert.equal(writes.length, 0);
     } finally {
         if (originals.nodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originals.nodeEnv;
@@ -1943,7 +1944,7 @@ test('maintenance creation preserves default values, trimming, leap dates, ignor
         assert.equal(inserted[0].ticketId, 'MR-32');
         assert.equal(inserted[0].studentId, undefined);
 
-        const expectedToday = new Date().toISOString().slice(0, 10);
+        const expectedToday = todayInCampusTimeZone();
         const staff = responseHarness();
         await maintenanceController.createTicket({
             user: { role: 'staff', _id: new mongoose.Types.ObjectId() },
