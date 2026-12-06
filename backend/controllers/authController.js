@@ -4,6 +4,7 @@ const RegistrationCode = require('../models/RegistrationCode');
 const mongoose = require('mongoose');
 const { config } = require('../config/env');
 const { hashPassword, verifyPassword, signToken } = require('../utils/auth');
+const { isNewPasswordValid, isLoginPasswordValid } = require('../utils/passwordPolicy');
 const { generateRegistrationCode, hashRegistrationCode } = require('../utils/registrationCode');
 const logActivity = require('../utils/logActivity');
 
@@ -30,15 +31,15 @@ const publicUser = (u) => {
 const register = async (req, res) => {
     let session;
     try {
-        const { registrationCode, email, password, role, studentId } = req.body || {};
+        const { registrationCode, email, password, role } = req.body || {};
         if (role !== undefined && role !== 'student') {
             return res.status(400).json({ success: false, message: 'Public registration is limited to student accounts.' });
         }
         if (Object.hasOwn(req.body || {}, 'studentId') || !registrationCode || !email || !password) {
             return res.status(400).json({ success: false, message: 'Registration code, email, and password are required.' });
         }
-        if (String(password).length < 6) {
-            return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+        if (!isNewPasswordValid(password)) {
+            return res.status(400).json({ success: false, message: 'Password must be a string containing 15 to 128 characters.' });
         }
 
         const normalizedEmail = String(email).toLowerCase().trim();
@@ -47,7 +48,7 @@ const register = async (req, res) => {
         }
 
         const codeHash = hashRegistrationCode(String(registrationCode));
-        const passwordHash = hashPassword(password);
+        const passwordHash = await hashPassword(password);
         let user;
 
         session = await mongoose.startSession();
@@ -172,12 +173,12 @@ const createRegistrationCode = async (req, res) => {
 
 const login = async (req, res) => {
     try {
-        const { email, password } = req.body;
-        if (!email || !password) {
-            return res.status(400).json({ success: false, message: 'Email and password are required.' });
+        const { email, password } = req.body || {};
+        if (typeof email !== 'string' || !email.trim() || !isLoginPasswordValid(password)) {
+            return res.status(400).json({ success: false, message: 'Email and a password of up to 1024 characters are required.' });
         }
-        const user = await User.findOne({ email: String(email).toLowerCase().trim() });
-        if (!user || user.isActive === false || !verifyPassword(password, user.passwordHash)) {
+        const user = await User.findOne({ email: email.toLowerCase().trim() });
+        if (!user || user.isActive === false || !(await verifyPassword(password, user.passwordHash))) {
             return res.status(401).json({ success: false, message: 'Invalid email or password.' });
         }
         const token = signToken({ id: String(user._id), name: user.name, email: user.email, role: user.role });
