@@ -109,18 +109,25 @@ after deployment.
 Use an authenticated, TLS-protected MongoDB replica set or sharded cluster on
 a private network. Standalone MongoDB is unsupported because application
 workflows require transactions. Grant the application only the database
-permissions it needs. Before starting the API, provision the eight required
+permissions it needs. Before starting the API, provision the thirteen required
 unique indexes and both identifier counter documents through a reviewed,
 backed-up deployment procedure. The application has `autoIndex` disabled and
 does not create, replace, or repair indexes or counters.
 
 Startup connects to MongoDB, verifies a writable transaction-capable topology
-with a read-only transaction probe, verifies all eight index definitions,
+with a read-only transaction probe, verifies all thirteen index definitions,
 and verifies the Payment and Maintenance counters are valid and not behind
 existing identifiers. It starts listening only after these checks pass. A
 failure disconnects from MongoDB and reports a sanitized actionable message.
 Use `backend/COUNTER_INITIALIZATION.md` for one-time counter preparation; do
 not reset counters after identifier allocation starts.
+
+The Hostel/Bed/Allotment rollout requires canonical housing records and a
+separate reviewed data/index transition before an existing database can pass
+startup. Startup checks H01, Room/Bed inventory, active allotment references,
+and compatibility projections without repairing them. Follow
+[`backend/HOUSING_MIGRATION.md`](backend/HOUSING_MIGRATION.md); no migration
+script is executed automatically.
 
 For physical backups, isolated historical restores, verification evidence,
 and recovery limitations, follow [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
