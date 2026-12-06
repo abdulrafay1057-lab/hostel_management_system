@@ -101,7 +101,7 @@ export default function Reports() {
             <Button variant="secondary" onClick={() => downloadCsv('students-report.csv', ['Name', 'Registration No', 'Email', 'Phone', 'Department', 'Room'], students.map((s) => [s.name, s.registrationNumber, s.email, s.phone, s.department, s.roomNumber || 'Unassigned']))}>
               Export students ({students.length})
             </Button>
-            <Button variant="secondary" onClick={() => downloadCsv('rooms-report.csv', ['Room', 'Type', 'Floor', 'Capacity', 'Occupied', 'Unavailable', 'Status', 'Occupants'], rooms.map((r) => [r.number, r.type, r.floor, r.capacity, r.occupied, r.unavailable, r.status, r.occupants.join('; ')]))}>
+            <Button variant="secondary" onClick={() => downloadCsv('rooms-report.csv', ['Room', 'Type', 'Floor', 'Capacity', 'Occupied', 'Unavailable', 'Status', 'Occupants'], rooms.map((r) => [r.number, r.type, r.floor, r.capacity, r.occupied, r.unavailable, r.status, r.occupants?.join('; ') ?? '']))}>
               Export rooms ({rooms.length})
             </Button>
             <Button variant="secondary" onClick={() => downloadCsv('payments-report.csv', ['Transaction ID', 'Student', 'Reg No', 'Description', 'Amount', 'Date', 'Status'], payments.map((p) => [p.id, p.student, p.reg, p.description, p.amount, p.date, p.status]))}>
