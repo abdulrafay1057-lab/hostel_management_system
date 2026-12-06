@@ -7,6 +7,8 @@ const checkInRecordSchema = new mongoose.Schema({
         ref: 'Student',
         required: true
     },
+    allotmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Allotment', default: null },
+    bedId: { type: mongoose.Schema.Types.ObjectId, ref: 'Bed', default: null },
     studentName: {
         type: String,
         required: true,
