@@ -224,4 +224,3 @@ test('recognized transaction write conflicts return a safe retry response withou
     const uncertainCommit = { hasErrorLabel: (label) => label === 'UnknownTransactionCommitResult' };
     assert.equal(isRetryableTransactionConflict(uncertainCommit), false);
 });
-
