@@ -25,7 +25,7 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all eight required unique indexes, and
+read-only transaction probe, verifies all thirteen required unique indexes, and
 checks both identifier counters against existing Payment and MaintenanceTicket
 IDs before listening. Startup readiness creates, changes, or drops neither
 indexes nor counter documents. Standalone MongoDB, missing/incompatible
@@ -248,7 +248,12 @@ in the verified test database only:
 - `RegistrationCode.codeHash` (unique)
 - `Student.email` (unique)
 - `Student.registrationNumber` (unique)
+- `Hostel.code` (unique)
 - `Room.number` (unique)
+- `{ hostelId: 1, number: 1 }` (Room compound unique; the global Room.number index remains required)
+- `{ roomId: 1, label: 1 }` (Bed compound unique)
+- `Allotment.studentId` (unique for active records only)
+- `Allotment.bedId` (unique for active records with an ObjectId bed reference)
 - `Payment.transactionId` (unique)
 - `MaintenanceTicket.ticketId` (unique)
 
@@ -278,7 +283,7 @@ separate from syntax and pure configuration-guard checks.
 
 The database suite also invokes the production read-only readiness checks
 against this isolated replica set. It verifies the transaction probe, all
-eight compatible indexes, and current counter state without modifying
+thirteen compatible indexes, and current counter state without modifying
 existing counter sequences. Real readiness verification remains database-
 dependent and is run only as part of the manually authorized integration suite.
 This adds one case to the previously reported 67-case serial suite; the next
@@ -838,7 +843,7 @@ projections only; concurrent external allocation or a partial run changes the
 result. Never reset or decrement either sequence. Checkout damage tickets
 continue to share the Maintenance counter.
 
-The new integration suite is appended after Accounts in `test:integration`;
+The latest integration suite is appended after Activity rollback in `test:integration`;
 `--test-concurrency=1` is retained so the test files execute serially. `npm
 test` continues to run only the mocked backend suite and does not execute this
 database-dependent file. Before running `npm run test:integration`, use the
@@ -1011,9 +1016,10 @@ The offline seed tests verify all-empty seeding, pre-write rejection of mixed
 partial data, idempotent no-op behavior when the sample collections are already
 populated, and transaction rollback after an injected mid-seed failure. The
 serial database integration suite also includes a real transaction test for
-seed consistency. It requires the Student, Room, Payment, MaintenanceTicket,
-and Activity collections to be empty in the approved isolated test database;
-it fails explicitly if this precondition is not met.
+seed consistency. It requires the Hostel, Student, Room, Bed, Allotment,
+Payment, MaintenanceTicket, and Activity collections to be empty in the
+approved isolated test database; it fails explicitly if this precondition is
+not met.
 
 The real test tracks every inserted document by its returned MongoDB `_id` and
 removes only those exact fixtures in `finally` cleanup. Identifier counter
@@ -1025,7 +1031,7 @@ has been added but was not executed during Task 5.4.24.8; run it only during the
 separately authorized VS Code integration-test step against the isolated
 replica set after confirming its empty-collection precondition.
 
-The seed preflight reads the five collection counts sequentially in the same
+The seed preflight reads the eight collection counts sequentially in the same
 transaction session; MongoDB does not support overlapping operations on one
 transaction session. Startup readiness steps in the seed CLI are invoked as
 zero-argument callbacks so values returned by earlier promises are not passed
@@ -1034,3 +1040,23 @@ CLI reports that commit outcome may be uncertain and instructs the operator to
 inspect before retrying. The test seeds with preassigned, unique `_id` values;
 on a failed or uncertain outcome it registers only those exact IDs for cleanup.
 It never performs a broad cleanup or resets identifier counters.
+
+## Task 5.7.1B: canonical Hostel, Bed, and Allotment coverage
+
+`hostelBedAllotment.integration.test.js` is registered last in the serial
+`test:integration` command. It uses the guarded local replica set and exact-ID
+fixture cleanup. The real HTTP coverage creates canonical Room/Bed inventory,
+verifies Office Staff bed visibility and allocation, checks Student-owned
+allotment history, rejects duplicate Bed allocation and occupied-Bed
+maintenance, enforces Admin/Warden maintenance permissions, and verifies
+release synchronization across Allotment, Student, and Room records. This adds
+one parent test case; the expected cumulative registration is 70 tests based
+on the reported 69-case prior run. This new integration test was prepared but
+not executed during Task 5.7.1B.
+
+Production startup is stricter than the fixture helper: an existing database
+must have an active H01 Hostel, a Bed for every active Room capacity unit,
+consistent active Allotments, and matching Student/Room compatibility
+projections before listening. No housing migration is performed by this test
+harness or ordinary startup. See `HOUSING_MIGRATION.md` before upgrading an
+existing database.
