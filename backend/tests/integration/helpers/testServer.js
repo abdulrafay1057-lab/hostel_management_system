@@ -1,5 +1,6 @@
 'use strict';
 
+const http = require('node:http');
 const { once } = require('node:events');
 const database = require('./testDatabase');
 
@@ -59,20 +60,48 @@ const withTestServer = async (work) => {
         if (!address || typeof address === 'string') throw new Error('The test HTTP server did not bind an ephemeral TCP port.');
         const baseUrl = `http://127.0.0.1:${address.port}`;
 
-        const request = async (path, { method = 'GET', body, token, headers = {}, timeoutMs = HTTP_TIMEOUT_MS } = {}) => {
+        const request = async (path, { method = 'GET', body, token, headers = {}, timeoutMs = HTTP_TIMEOUT_MS, sourceAddress } = {}) => {
             const requestHeaders = { accept: 'application/json', ...headers };
             if (body !== undefined && !Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'content-type')) {
                 requestHeaders['content-type'] = 'application/json';
             }
             if (token) requestHeaders.authorization = `Bearer ${token}`;
 
-            const response = await fetch(new URL(path, baseUrl), {
-                method,
-                headers: requestHeaders,
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-                signal: AbortSignal.timeout(timeoutMs)
-            });
-            const text = await response.text();
+            let response;
+            let text;
+            if (sourceAddress !== undefined) {
+                // Bind to a distinct loopback source address for test isolation.
+                // This is a real socket address, not a forwarded-IP header or
+                // a production rate-limit bypass.
+                if (sourceAddress !== '127.0.0.2') throw new Error('Only the dedicated test loopback alias is supported.');
+                const requestBody = body === undefined ? undefined : JSON.stringify(body);
+                const result = await new Promise((resolve, reject) => {
+                    const outgoing = http.request(new URL(path, baseUrl), {
+                        method,
+                        headers: requestHeaders,
+                        localAddress: sourceAddress
+                    }, (incoming) => {
+                        const chunks = [];
+                        incoming.on('data', (chunk) => chunks.push(chunk));
+                        incoming.on('end', () => resolve({ status: incoming.statusCode, headers: incoming.headers, text: Buffer.concat(chunks).toString('utf8') }));
+                    });
+                    outgoing.setTimeout(timeoutMs, () => outgoing.destroy(new Error('Integration HTTP request timed out.')));
+                    outgoing.on('error', reject);
+                    if (requestBody !== undefined) outgoing.write(requestBody);
+                    outgoing.end();
+                });
+                response = result;
+                text = result.text;
+            } else {
+                const fetched = await fetch(new URL(path, baseUrl), {
+                    method,
+                    headers: requestHeaders,
+                    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                    signal: AbortSignal.timeout(timeoutMs)
+                });
+                response = fetched;
+                text = await fetched.text();
+            }
             let responseBody = null;
             if (text) {
                 try {
