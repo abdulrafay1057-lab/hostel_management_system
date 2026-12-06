@@ -64,7 +64,7 @@ const register = async (req, res) => {
             }
 
             const student = await Student.findById(codeRecord.studentId).session(session);
-            if (!student) {
+            if (!student || student.isArchived) {
                 throw registrationError(400, 'Registration code is invalid, expired, or already used.');
             }
             if (normalizedEmail !== String(student.email).toLowerCase().trim()) {
@@ -136,7 +136,7 @@ const createRegistrationCode = async (req, res) => {
         }
 
         const student = await Student.findById(studentId);
-        if (!student) {
+        if (!student || student.isArchived) {
             return res.status(404).json({ success: false, message: 'Student not found.' });
         }
         const linkedUser = await User.findOne({ studentId: student._id });
