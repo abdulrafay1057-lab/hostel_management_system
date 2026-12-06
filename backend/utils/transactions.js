@@ -6,6 +6,12 @@ const isTransactionUnavailable = (error) => Boolean(error && (
     || /transaction numbers are only allowed on a replica set member or mongos|transactions are not supported/i.test(error.message || '')
 ));
 
+const isRetryableTransactionConflict = (error) => Boolean(error && (
+    error.code === 112
+    || error.codeName === 'WriteConflict'
+    || (typeof error.hasErrorLabel === 'function' && error.hasErrorLabel('TransientTransactionError'))
+));
+
 const withTransaction = async (work) => {
     const session = await mongoose.startSession();
     try {
@@ -30,9 +36,15 @@ const sendTransactionError = (res, error, fallbackMessage) => {
             message: 'This operation requires MongoDB transaction support on a replica set or sharded deployment.'
         });
     }
+    if (isRetryableTransactionConflict(error)) {
+        return res.status(409).json({
+            success: false,
+            message: 'A concurrent database change prevented this operation. Refresh the affected records and retry.'
+        });
+    }
     const status = Number.isInteger(error.status) ? error.status : 500;
     const message = status < 500 ? error.message : fallbackMessage;
     return res.status(status).json({ success: false, message });
 };
 
-module.exports = { isTransactionUnavailable, sendTransactionError, withTransaction };
+module.exports = { isRetryableTransactionConflict, isTransactionUnavailable, sendTransactionError, withTransaction };
