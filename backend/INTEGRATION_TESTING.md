@@ -691,8 +691,8 @@ The actual account API contract is:
 - `POST /api/accounts/staff` requires authentication and the current database
   role `admin`. It accepts `name`, `email`, and `password`; name and email must
   be strings, name is trimmed, email is trimmed and lowercased, and email must
-  match the controller's format check. Password must be a string of at least
-  six characters. Supplied `role` or `studentId` properties return 400. Other
+  match the controller's format check. Password must be a primitive string
+  containing 15 to 128 Unicode code points. Supplied `role` or `studentId` properties return 400. Other
   fields such as `_id`, `isActive`, `passwordHash`, and timestamps are not
   copied into the new document. The server assigns role `staff` and active
   status. Duplicate email returns 409, including a MongoDB duplicate-key race.
