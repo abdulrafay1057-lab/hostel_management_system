@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,9 +11,11 @@ const mongoose = require('mongoose');
 const TEST_SECRET = 'test-only-secret-with-at-least-32-characters';
 const TEST_MONGO_URI = 'mongodb://127.0.0.1:27017/hms_test_only';
 
+process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = TEST_SECRET;
 process.env.MONGO_URI = TEST_MONGO_URI;
 process.env.CORS_ORIGINS = 'http://localhost:5173';
+process.env.TRUSTED_PROXY_CIDRS = '';
 process.env.REGISTRATION_CODE_TTL_HOURS = '24';
 
 const { validateEnvironment } = require('../config/env');
@@ -42,6 +45,8 @@ const connectDB = require('../config/db');
 const { allocateIdentifier } = require('../utils/identifiers');
 const { todayInCampusTimeZone } = require('../utils/campusDate');
 const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
+const { createGracefulShutdown } = require('../utils/shutdown');
+const { isNewPasswordValid, isLoginPasswordValid, passwordCharacterCount } = require('../utils/passwordPolicy');
 
 const responseHarness = () => ({
     statusCode: 200,
@@ -128,6 +133,61 @@ test('valid dedicated test authentication configuration is accepted', () => {
     assert.throws(() => validateEnvironment({ JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI, REGISTRATION_CODE_TTL_HOURS: '0' }), /REGISTRATION_CODE_TTL_HOURS/);
 });
 
+test('environment configuration validates runtime, production origins, and explicit proxy trust', () => {
+    const base = { JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI };
+    assert.equal(validateEnvironment(base).nodeEnv, 'development');
+    assert.equal(validateEnvironment(base).port, 5000);
+    assert.deepEqual(validateEnvironment(base).corsOrigins, ['http://localhost:5173', 'http://localhost:8443']);
+    assert.deepEqual(validateEnvironment({ ...base, CORS_ORIGINS: '' }).corsOrigins, ['http://localhost:5173', 'http://localhost:8443']);
+    const production = validateEnvironment({
+        ...base, NODE_ENV: 'production', PORT: '8443',
+        CORS_ORIGINS: 'https://hms.example.test,https://admin.example.test',
+        TRUSTED_PROXY_CIDRS: '127.0.0.1,10.20.0.0/16'
+    });
+    assert.equal(production.port, 8443);
+    assert.deepEqual(production.corsOrigins, ['https://hms.example.test', 'https://admin.example.test']);
+    assert.deepEqual(production.trustedProxies, ['127.0.0.1', '10.20.0.0/16']);
+    for (const CORS_ORIGINS of [
+        undefined, '', '*', 'https://*.example.test', 'https://hms?.example.test',
+        'https://hms.example.test/path', 'https://user:pass@example.test', 'http://hms.example.test', 'https://hms.example.test?x=1'
+    ]) {
+        assert.throws(() => validateEnvironment({ ...base, NODE_ENV: 'production', CORS_ORIGINS }), /CORS_ORIGINS/);
+    }
+    for (const [key, value, pattern] of [
+        ['NODE_ENV', 'staging', /NODE_ENV/], ['PORT', '0', /PORT/], ['PORT', '70000', /PORT/],
+        ['TRUSTED_PROXY_CIDRS', 'all', /TRUSTED_PROXY_CIDRS/], ['TRUSTED_PROXY_CIDRS', '10.0.0.0/99', /TRUSTED_PROXY_CIDRS/],
+        ['TRUSTED_PROXY_CIDRS', '0.0.0.0/0', /TRUSTED_PROXY_CIDRS/], ['TRUSTED_PROXY_CIDRS', '::/0', /TRUSTED_PROXY_CIDRS/]
+    ]) assert.throws(() => validateEnvironment({ ...base, [key]: value }), pattern);
+});
+
+test('new password policy uses Unicode code points and bounds both registration and login input', () => {
+    assert.equal(passwordCharacterCount('🔐'.repeat(15)), 15);
+    assert.equal(isNewPasswordValid('a'.repeat(14)), false);
+    assert.equal(isNewPasswordValid('a'.repeat(15)), true);
+    assert.equal(isNewPasswordValid('a'.repeat(128)), true);
+    assert.equal(isNewPasswordValid('a'.repeat(129)), false);
+    assert.equal(isNewPasswordValid(new String('a'.repeat(20))), false);
+    assert.equal(isLoginPasswordValid('legacy-short'), true);
+    assert.equal(isLoginPasswordValid('a'.repeat(1024)), true);
+    assert.equal(isLoginPasswordValid('a'.repeat(1025)), false);
+    assert.equal(isLoginPasswordValid(123456789012345), false);
+});
+
+test('async scrypt preserves compatible stored hashes and rejects malformed hash encodings', async () => {
+    const hash = await hashPassword('legacy-short');
+    assert.match(hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/);
+    assert.equal(await verifyPassword('legacy-short', hash), true);
+    const legacySalt = '0123456789abcdef0123456789abcdef';
+    const legacyHash = `${legacySalt}:${crypto.scryptSync('legacy-short', legacySalt, 64).toString('hex')}`;
+    assert.equal(await verifyPassword('legacy-short', legacyHash), true);
+    assert.equal(await verifyPassword('incorrect', hash), false);
+    for (const malformed of ['', 'salt:key', `${'a'.repeat(32)}:${'z'.repeat(128)}`, `${'a'.repeat(31)}:${'a'.repeat(128)}`, `${'a'.repeat(32)}:${'a'.repeat(126)}`]) {
+        assert.equal(await verifyPassword('legacy-short', malformed), false);
+    }
+    await assert.rejects(hashPassword(123), /Password must be a string/);
+    assert.equal(await verifyPassword(123, hash), false);
+});
+
 test('provisioning creates an administrator even when unrelated student accounts exist', async () => {
     let created;
     const existingStudents = [{ email: 'student@example.test', role: 'student' }];
@@ -170,13 +230,17 @@ test('provisioning refuses an email that already belongs to a student without ch
 });
 
 test('administrator provisioning requires explicit email and a long password', async () => {
-    const UserModel = { findOne() { throw new Error('Database must not be queried.'); } };
+    let lookups = 0;
+    const UserModel = { findOne() { lookups += 1; throw new Error('Database must not be queried.'); } };
     await assert.rejects(provisionAdmin({ UserModel, passwordHasher: () => '', env: {} }), /INITIAL_ADMIN_EMAIL/);
-    await assert.rejects(provisionAdmin({
-        UserModel,
-        passwordHasher: () => '',
-        env: { INITIAL_ADMIN_EMAIL: 'admin@example.test', INITIAL_ADMIN_PASSWORD: 'short' }
-    }), /INITIAL_ADMIN_PASSWORD/);
+    for (const INITIAL_ADMIN_PASSWORD of ['short', 'a'.repeat(14), 'a'.repeat(129), 123456789012345]) {
+        await assert.rejects(provisionAdmin({
+            UserModel,
+            passwordHasher: () => '',
+            env: { INITIAL_ADMIN_EMAIL: 'admin@example.test', INITIAL_ADMIN_PASSWORD }
+        }), /INITIAL_ADMIN_PASSWORD/);
+    }
+    assert.equal(lookups, 0);
 });
 
 test('sample seeding refuses non-development environments before database access', async () => {
@@ -197,13 +261,13 @@ test('legacy users without isActive can still log in', async () => {
         name: 'Test Student',
         email: 'student@example.test',
         role: 'student',
-        passwordHash: hashPassword('correct-password')
+        passwordHash: await hashPassword('legacy-pass')
     };
     User.findOne = async () => user;
 
     try {
         const res = responseHarness();
-        await authController.login({ body: { email: user.email, password: 'correct-password' } }, res);
+        await authController.login({ body: { email: user.email, password: 'legacy-pass' } }, res);
         assert.equal(res.statusCode, 200);
         assert.equal(res.body.success, true);
         assert.equal(res.body.user.role, 'student');
@@ -222,7 +286,7 @@ test('active users can still log in', async () => {
         email: 'active@example.test',
         role: 'student',
         isActive: true,
-        passwordHash: hashPassword('correct-password')
+        passwordHash: await hashPassword('correct-password')
     };
     User.findOne = async () => user;
 
@@ -244,7 +308,7 @@ test('disabled users cannot log in and receive no token', async () => {
         email: 'disabled@example.test',
         role: 'student',
         isActive: false,
-        passwordHash: hashPassword('correct-password')
+        passwordHash: await hashPassword('correct-password')
     });
 
     try {
@@ -262,7 +326,7 @@ test('login rejects an incorrect password for an existing account', async () => 
     const originalFindOne = User.findOne;
     User.findOne = async () => ({
         email: 'student@example.test',
-        passwordHash: hashPassword('correct-password')
+        passwordHash: await hashPassword('correct-password')
     });
 
     try {
@@ -476,7 +540,7 @@ test('public registration rejects staff and admin roles before database access',
     try {
         for (const role of ['staff', 'admin', 'owner']) {
             const res = responseHarness();
-            await authController.register({ body: { name: 'Test User', email: 'test@example.test', password: 'long-password', role } }, res);
+            await authController.register({ body: { name: 'Test User', email: 'test@example.test', password: 'valid-long-password', role } }, res);
             assert.equal(res.statusCode, 400);
             assert.equal(res.body.success, false);
         }
@@ -500,6 +564,23 @@ test('public registration requires a registration code', async () => {
         assert.equal(databaseQueried, false);
     } finally {
         User.findOne = originalFindOne;
+    }
+});
+
+test('student registration rejects invalid new-password types and lengths before database access', async () => {
+    const originalStartSession = mongoose.startSession;
+    let sessionCalls = 0;
+    mongoose.startSession = async () => { sessionCalls += 1; throw new Error('Invalid passwords must be rejected before database work.'); };
+    try {
+        for (const password of ['a'.repeat(14), 'a'.repeat(129), 123456789012345, { value: 'a'.repeat(20) }]) {
+            const res = responseHarness();
+            await authController.register({ body: { registrationCode: 'code', email: 'student@example.test', password } }, res);
+            assert.equal(res.statusCode, 400);
+            assert.match(res.body.message, /15 to 128/);
+        }
+        assert.equal(sessionCalls, 0);
+    } finally {
+        mongoose.startSession = originalStartSession;
     }
 });
 
@@ -966,7 +1047,7 @@ test('invalid, expired, and reused registration codes are rejected', async () =>
     try {
         for (const registrationCode of ['invalid-code', 'expired-code', 'used-code']) {
             const res = responseHarness();
-            await authController.register({ body: { registrationCode, email: 'student@example.test', password: 'long-password' } }, res);
+        await authController.register({ body: { registrationCode, email: 'student@example.test', password: 'valid-long-password' } }, res);
             assert.equal(res.statusCode, 400);
             assert.match(res.body.message, /invalid, expired, or already used/);
         }
@@ -997,13 +1078,13 @@ test('registration rejects duplicate email, missing fields, submitted student ID
 
     try {
         const missing = responseHarness();
-        await authController.register({ body: { email: 'student@example.test', password: 'long-password' } }, missing);
+        await authController.register({ body: { email: 'student@example.test', password: 'valid-long-password' } }, missing);
         assert.equal(missing.statusCode, 400);
 
         for (const body of [
-            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', studentId: '507f1f77bcf86cd799439099' },
-            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', role: 'staff' },
-            { registrationCode: 'valid', email: 'student@example.test', password: 'long-password', role: 'admin' }
+            { registrationCode: 'valid', email: 'student@example.test', password: 'valid-long-password', studentId: '507f1f77bcf86cd799439099' },
+            { registrationCode: 'valid', email: 'student@example.test', password: 'valid-long-password', role: 'staff' },
+            { registrationCode: 'valid', email: 'student@example.test', password: 'valid-long-password', role: 'admin' }
         ]) {
             const res = responseHarness();
             await authController.register({ body }, res);
@@ -1011,7 +1092,7 @@ test('registration rejects duplicate email, missing fields, submitted student ID
         }
 
         const duplicate = responseHarness();
-        await authController.register({ body: { registrationCode: 'valid', email: 'student@example.test', password: 'long-password' } }, duplicate);
+        await authController.register({ body: { registrationCode: 'valid', email: 'student@example.test', password: 'valid-long-password' } }, duplicate);
         assert.equal(duplicate.statusCode, 409);
         assert.equal(consumeCalls, 0);
     } finally {
@@ -1057,7 +1138,7 @@ test('concurrent registration attempts cannot consume the same code successfully
     try {
         const requests = [1, 2].map(() => {
             const res = responseHarness();
-            return authController.register({ body: { registrationCode: 'same-code', email: student.email, password: 'long-password' } }, res)
+            return authController.register({ body: { registrationCode: 'same-code', email: student.email, password: 'valid-long-password' } }, res)
                 .then(() => res);
         });
         const responses = await Promise.all(requests);
@@ -1097,7 +1178,7 @@ test('User creation failure rolls back registration-code consumption', async () 
 
     try {
         const res = responseHarness();
-        await authController.register({ body: { registrationCode: 'rollback-code', email: student.email, password: 'long-password' } }, res);
+        await authController.register({ body: { registrationCode: 'rollback-code', email: student.email, password: 'valid-long-password' } }, res);
         assert.equal(res.statusCode, 500);
         assert.equal(rolledBack, true);
         assert.equal(consumed, false);
@@ -1140,7 +1221,7 @@ test('duplicate email and studentId insert errors return 409 and roll back code 
             };
 
             const res = responseHarness();
-            await authController.register({ body: { registrationCode: `code-${duplicateField}`, email: student.email, password: 'long-password' } }, res);
+            await authController.register({ body: { registrationCode: `code-${duplicateField}`, email: student.email, password: 'valid-long-password' } }, res);
             assert.equal(res.statusCode, 409);
             assert.deepEqual(res.body, { success: false, message: 'An account already exists for this email or student.' });
             assert.equal(rolledBack, true);
@@ -1218,7 +1299,7 @@ test('different codes for the same student redeem concurrently with at most one 
     try {
         const results = await Promise.all(['code-one', 'code-two'].map((registrationCode) => {
             const res = responseHarness();
-            return authController.register({ body: { registrationCode, email: student.email, password: 'long-password' } }, res)
+            return authController.register({ body: { registrationCode, email: student.email, password: 'valid-long-password' } }, res)
                 .then(() => res);
         }));
 
@@ -1254,7 +1335,7 @@ test('transaction-unavailable errors return 503 without a non-transactional fall
 
     try {
         const res = responseHarness();
-        await authController.register({ body: { registrationCode: 'valid-code', email: 'student@example.test', password: 'long-password' } }, res);
+        await authController.register({ body: { registrationCode: 'valid-code', email: 'student@example.test', password: 'valid-long-password' } }, res);
         assert.equal(res.statusCode, 503);
         assert.match(res.body.message, /replica set or sharded deployment/);
         assert.equal(codeLookupCalls, 0);
@@ -1300,15 +1381,127 @@ test('authentication rate limiter cleans expired entries and caps unique address
     };
 
     assert.equal(invoke(cleanupLimiter, 'first-client'), 200);
+    assert.equal(cleanupLimiter.entryCount(), 1);
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(invoke(cleanupLimiter, 'second-client'), 200);
+    assert.equal(cleanupLimiter.entryCount(), 1);
 
     const boundedLimiter = createRateLimiter({ windowMs: 60_000, max: 1, maxEntries: 1 });
     assert.equal(invoke(boundedLimiter, 'known-client'), 200);
     assert.equal(invoke(boundedLimiter, 'new-client'), 429);
+    assert.equal(boundedLimiter.entryCount(), 1);
+});
+
+test('forwarded client addresses affect rate limiting only when an explicit proxy is trusted', async (t) => {
+    const makeProxyApp = (trustedProxy) => {
+        const application = express();
+        application.set('trust proxy', trustedProxy);
+        const limiter = createRateLimiter({ windowMs: 60_000, max: 1 });
+        application.get('/', limiter, (_req, res) => res.sendStatus(200));
+        return application.listen(0);
+    };
+    const untrusted = makeProxyApp(false);
+    const trusted = makeProxyApp(['127.0.0.1']);
+    t.after(async () => {
+        await Promise.all([untrusted, trusted].map((server) => new Promise((resolve) => server.close(resolve))));
+    });
+    const call = (server, address) => fetch(`http://127.0.0.1:${server.address().port}/`, { headers: { 'X-Forwarded-For': address } });
+    assert.equal((await call(untrusted, '198.51.100.10')).status, 200);
+    assert.equal((await call(untrusted, '198.51.100.11')).status, 429);
+    assert.equal((await call(trusted, '198.51.100.20')).status, 200);
+    assert.equal((await call(trusted, '198.51.100.21')).status, 200);
+});
+
+test('graceful shutdown drains once, bounds the wait, and reports failures without details', async () => {
+    const originalExitCode = process.exitCode;
+    try {
+        let closeCalls = 0;
+        let disconnectCalls = 0;
+        const successMessages = [];
+        const shutdown = createGracefulShutdown({
+            server: { listening: true, close(callback) { closeCalls += 1; setImmediate(() => callback()); } },
+            disconnect: async () => { disconnectCalls += 1; },
+            log: (message) => successMessages.push(message)
+        });
+        const first = shutdown('SIGTERM');
+        const second = shutdown('SIGINT');
+        assert.equal(first, second);
+        await first;
+        assert.equal(closeCalls, 1);
+        assert.equal(disconnectCalls, 1);
+        assert.ok(successMessages.some((message) => message.includes('SIGTERM')));
+
+        let forcedClose = 0;
+        let timedOutDisconnect = 0;
+        await createGracefulShutdown({
+            server: { listening: true, close() {}, closeAllConnections() { forcedClose += 1; } },
+            disconnect: async () => { timedOutDisconnect += 1; },
+            httpTimeoutMs: 5,
+            log: () => {}
+        })('SIGTERM');
+        assert.equal(forcedClose, 1);
+        assert.equal(timedOutDisconnect, 1);
+
+        process.exitCode = 0;
+        const messages = [];
+        await createGracefulShutdown({
+            server: { listening: false },
+            disconnect: async () => { throw new Error('credential-bearing internal detail'); },
+            log: (message) => messages.push(message)
+        })('SIGINT');
+        assert.equal(process.exitCode, 1);
+        assert.ok(messages.some((message) => message.includes('could not close the MongoDB connection cleanly')));
+        assert.doesNotMatch(messages.join(' '), /credential-bearing/);
+
+        process.exitCode = 0;
+        let closedConnection = false;
+        const closeMessages = [];
+        await createGracefulShutdown({
+            server: { listening: true, close(callback) { setImmediate(() => callback(new Error('private HTTP detail'))); } },
+            disconnect: async () => { closedConnection = true; },
+            log: (message) => closeMessages.push(message)
+        })('SIGTERM');
+        assert.equal(closedConnection, true);
+        assert.equal(process.exitCode, 1);
+        assert.doesNotMatch(closeMessages.join(' '), /private HTTP detail/);
+        assert.ok(closeMessages.some((message) => message.includes('HTTP server close error')));
+    } finally {
+        process.exitCode = originalExitCode;
+    }
+});
+
+test('shutdown bounds a stalled MongoDB disconnect and keeps CLI deadline idempotent', async () => {
+    const originalExitCode = process.exitCode;
+    const messages = [];
+    let disconnectCalls = 0;
+    let forcedExits = 0;
+    const shutdown = createGracefulShutdown({
+        server: { listening: false },
+        disconnect: () => { disconnectCalls += 1; return new Promise(() => {}); },
+        disconnectTimeoutMs: 5,
+        overallTimeoutMs: 30,
+        forceExit: () => { forcedExits += 1; },
+        log: (message) => messages.push(message)
+    });
+    try {
+        const first = shutdown('SIGTERM');
+        const repeated = shutdown('SIGINT');
+        assert.equal(first, repeated);
+        await first;
+        assert.equal(disconnectCalls, 1);
+        assert.equal(forcedExits, 0, 'The overall CLI deadline remains active after the MongoDB timeout.');
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        assert.equal(forcedExits, 1);
+        assert.ok(messages.some((message) => message.includes('could not close the MongoDB connection cleanly')));
+        assert.ok(messages.some((message) => message.includes('overall deadline')));
+        assert.doesNotMatch(messages.join(' '), /credential|password|mongodb:|secret/i);
+    } finally {
+        process.exitCode = originalExitCode;
+    }
 });
 
 test('API app protects routes and applies the configured CORS policy without connecting to MongoDB', async (t) => {
+    assert.equal(app.get('trust proxy'), false);
     const server = app.listen(0);
     t.after(() => new Promise((resolve) => server.close(resolve)));
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -1316,6 +1509,7 @@ test('API app protects routes and applies the configured CORS policy without con
     const unauthorized = await fetch(`${baseUrl}/api/students`);
     assert.equal(unauthorized.status, 401);
     assert.equal(unauthorized.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(unauthorized.headers.get('content-security-policy'), "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 
     const allowed = await fetch(`${baseUrl}/api/test`, { headers: { Origin: 'http://localhost:5173' } });
     assert.equal(allowed.status, 200);
@@ -2635,28 +2829,48 @@ test('admin can create Staff with a hashed password and receives no credential f
     try {
         const response = await api.request('/api/accounts/staff', {
             method: 'POST',
-            body: JSON.stringify({ name: 'New Staff', email: ' New.Staff@Example.com ', password: 'secure-pass-1' })
+            body: JSON.stringify({ name: 'New Staff', email: ' New.Staff@Example.com ', password: 'secure-passphrase-2026' })
         });
         const body = await response.json();
         assert.equal(response.status, 201);
         assert.equal(inserted.role, 'staff');
         assert.equal(inserted.isActive, true);
-        assert.notEqual(inserted.passwordHash, 'secure-pass-1');
-        assert.equal(verifyPassword('secure-pass-1', inserted.passwordHash), true);
+        assert.notEqual(inserted.passwordHash, 'secure-passphrase-2026');
+        assert.equal(await verifyPassword('secure-passphrase-2026', inserted.passwordHash), true);
         assert.deepEqual(body.data, {
             _id: String(id), name: 'New Staff', email: 'new.staff@example.com', role: 'staff',
             isActive: true, createdAt: '2025-01-01T00:00:00.000Z'
         });
         assert.equal(JSON.stringify(body).includes('passwordHash'), false);
-        assert.equal(JSON.stringify(body).includes('secure-pass-1'), false);
+        assert.equal(JSON.stringify(body).includes('secure-passphrase-2026'), false);
         assert.equal(activity.action, 'staff_account.create');
         assert.equal(activity.actorRole, 'admin');
         assert.equal(String(activity.resourceId), String(id));
-        assert.equal(JSON.stringify(activity).includes('secure-pass-1'), false);
+        assert.equal(JSON.stringify(activity).includes('secure-passphrase-2026'), false);
     } finally {
         User.findOne = originals.findOne;
         User.create = originals.create;
         Activity.create = originals.activity;
+    }
+});
+
+test('staff creation rejects non-string and out-of-range new passwords before account lookup', async (t) => {
+    const api = createRoleApi(t, 'admin');
+    const originalFindOne = User.findOne;
+    let lookupCalls = 0;
+    User.findOne = async () => { lookupCalls += 1; return null; };
+    try {
+        for (const password of ['a'.repeat(14), 'a'.repeat(129), 123456789012345, { value: 'a'.repeat(20) }]) {
+            const response = await api.request('/api/accounts/staff', {
+                method: 'POST',
+                body: JSON.stringify({ name: 'New Staff', email: 'new@example.com', password })
+            });
+            assert.equal(response.status, 400);
+            assert.match((await response.json()).message, /15 to 128/);
+        }
+        assert.equal(lookupCalls, 0);
+    } finally {
+        User.findOne = originalFindOne;
     }
 });
 
@@ -2689,7 +2903,7 @@ test('staff creation rejects client-supplied roles and duplicate email addresses
         });
         assert.equal(escalation.status, 400);
         const duplicate = await api.request('/api/accounts/staff', {
-            method: 'POST', body: JSON.stringify({ name: 'Taken', email: 'taken@example.com', password: 'abcdef' })
+            method: 'POST', body: JSON.stringify({ name: 'Taken', email: 'taken@example.com', password: 'secure-passphrase-2026' })
         });
         assert.equal(duplicate.status, 409);
         assert.equal(createCalls, 0);
@@ -2727,7 +2941,7 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
     try {
         const response = await api.request('/api/accounts/staff', {
             method: 'POST',
-            body: JSON.stringify({ name: 'Race Staff', email: 'Race@Example.com', password: 'secure-pass-1' })
+            body: JSON.stringify({ name: 'Race Staff', email: 'Race@Example.com', password: 'secure-passphrase-2026' })
         });
         const body = await response.json();
         assert.equal(response.status, 409);
@@ -2738,7 +2952,7 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
         assert.equal(Object.hasOwn(body, 'data'), false);
         assert.equal(Object.hasOwn(body, 'token'), false);
         assert.equal(serialized.includes('passwordHash'), false);
-        assert.equal(serialized.includes('secure-pass-1'), false);
+        assert.equal(serialized.includes('secure-passphrase-2026'), false);
     } finally {
         User.findOne = originals.findOne;
         User.create = originals.create;
