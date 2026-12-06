@@ -4,8 +4,9 @@ import { paymentsApi, type Payment } from '../lib/api'
 import { fmtDate, money } from '../lib/sample'
 import { useStudents } from '../lib/students-context'
 import { useAuth } from '../lib/auth-context'
+import { todayInCampusTimeZone } from '../lib/dates'
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = todayInCampusTimeZone
 
 export default function Payments() {
   const { user } = useAuth()
