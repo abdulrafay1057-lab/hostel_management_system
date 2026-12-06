@@ -25,6 +25,7 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             ...overrides,
             email: normalizeEmail(overrides.email ?? newEmail(label))
         });
+        const ownedStudentIds = new Set();
         const diagnosticBody = (body) => {
             if (!body || typeof body !== 'object') return typeof body === 'string' ? body.slice(0, 300) : body;
             const safe = {};
@@ -39,7 +40,11 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
                 body: diagnosticBody(response.body)
             })}`);
         };
-        const makeStudent = (label, overrides = {}) => fixtures.create('Student', newStudentData(label, overrides));
+        const makeStudent = async (label, overrides = {}) => {
+            const student = await fixtures.create('Student', newStudentData(label, overrides));
+            ownedStudentIds.add(String(student._id));
+            return student;
+        };
         const makeUser = async (name, email, role, studentId) => fixtures.create('User', {
             name,
             email,
@@ -62,16 +67,18 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
 
         const admin = await makeUser('Integration Admin', `${unique('admin')}@integration.invalid`, 'admin');
         const staff = await makeUser('Integration Staff', `${unique('staff')}@integration.invalid`, 'staff');
+        const warden = await makeUser('Integration Warden', `${unique('warden')}@integration.invalid`, 'warden');
         const selfUser = await makeUser('Integration Self Student', selfStudent.email, 'student', selfStudent._id);
         const otherUser = await makeUser('Integration Other Student', otherStudent.email, 'student', otherStudent._id);
         const unassignedUser = await makeUser('Integration Unassigned Student', unassignedStudent.email, 'student', unassignedStudent._id);
         const deletionUser = await makeUser('Integration Deletion Student', deletionStudent.email, 'student', deletionStudent._id);
-        const actors = [admin, staff, selfUser, otherUser, unassignedUser, deletionUser];
+        const actors = [admin, staff, warden, selfUser, otherUser, unassignedUser, deletionUser];
         const actorIds = actors.map((actor) => actor._id);
         const tokenFor = (user) => signToken({ id: String(user._id), role: user.role });
         const tokens = {
             admin: tokenFor(admin),
             staff: tokenFor(staff),
+            warden: tokenFor(warden),
             self: tokenFor(selfUser),
             other: tokenFor(otherUser),
             unassigned: tokenFor(unassignedUser),
@@ -82,6 +89,10 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
         const trackActorActivities = async () => {
             const activityIds = await models.Activity.find({ actorId: { $in: actorIds } }).select('_id').lean();
             for (const item of activityIds) fixtures.track('Activity', item._id);
+            if (ownedStudentIds.size) {
+                const allotments = await models.Allotment.find({ studentId: { $in: [...ownedStudentIds] } }).select('_id').lean();
+                for (const item of allotments) fixtures.track('Allotment', item._id);
+            }
         };
         const call = async (path, options = {}) => {
             try {
@@ -96,7 +107,11 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             } finally {
                 if (body?.registrationNumber) {
                     const student = await models.Student.findOne({ registrationNumber: body.registrationNumber }).select('_id');
-                    if (student) fixtures.track('Student', student._id);
+                    if (student) {
+                        fixtures.track('Student', student._id);
+                        ownedStudentIds.add(String(student._id));
+                        await trackActorActivities();
+                    }
                 }
             }
         };
@@ -106,7 +121,11 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             } finally {
                 if (body?.number) {
                     const room = await models.Room.findOne({ number: body.number }).select('_id');
-                    if (room) fixtures.track('Room', room._id);
+                    if (room) {
+                        fixtures.track('Room', room._id);
+                        const beds = await models.Bed.find({ roomId: room._id }).select('_id').lean();
+                        for (const bed of beds) fixtures.track('Bed', bed._id);
+                    }
                 }
             }
         };
@@ -285,17 +304,17 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             assert.equal(await activityExists('student.profile.update', otherStudent._id), true);
         });
 
-        await t.test('Admin and Staff create valid Rooms; validation and privileged occupancy fields are rejected', { timeout: CASE_TIMEOUT_MS }, async () => {
+        await t.test('Admin and Warden create valid Rooms; validation and privileged occupancy fields are rejected', { timeout: CASE_TIMEOUT_MS }, async () => {
             const specs = [
                 ['shared', tokens.admin, 2],
-                ['other', tokens.staff, 2],
+                ['other', tokens.warden, 2],
                 ['moveA', tokens.admin, 2],
-                ['moveB', tokens.staff, 2],
+                ['moveB', tokens.warden, 2],
                 ['full', tokens.admin, 1],
-                ['concurrent', tokens.staff, 1],
+                ['concurrent', tokens.warden, 1],
                 ['blocked', tokens.admin, 3],
                 ['createAssigned', tokens.admin, 2],
-                ['delete', tokens.staff, 1]
+                ['delete', tokens.warden, 1]
             ];
             for (const [key, token, capacity] of specs) {
                 const payload = newRoomData(key, capacity);
@@ -309,7 +328,11 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
                 assert.equal(await activityExists('room.create', rooms[key]._id), true);
             }
 
-            const duplicate = await createRoomHttp({ ...newRoomData('duplicate'), number: rooms.shared.number }, tokens.admin);
+            const duplicate = await createRoomHttp({
+                ...newRoomData('duplicate', 2),
+                number: rooms.shared.number,
+                hostelId: String(rooms.shared.hostelId)
+            }, tokens.admin);
             const invalidCapacityPayload = newRoomData('invalid-capacity', 0);
             const invalidCapacity = await createRoomHttp(invalidCapacityPayload, tokens.admin);
             const missingRequiredPayload = { number: unique('missing-room-field'), floor: 1, capacity: 2 };
@@ -318,16 +341,20 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             const protectedFields = await createRoomHttp(protectedPayload, tokens.admin);
             const studentRoomPayload = newRoomData('student-forbidden', 2);
             const studentRoom = await createRoomHttp(studentRoomPayload, tokens.self);
+            const staffRoomPayload = newRoomData('staff-forbidden', 2);
+            const staffRoom = await createRoomHttp(staffRoomPayload, tokens.staff);
 
-            assertStatus(duplicate, 400, 'Duplicate Room number');
+            assertStatus(duplicate, 409, 'Duplicate Room number');
             assertStatus(invalidCapacity, 400, 'Room capacity validation');
             assertStatus(missingRequired, 400, 'Room required-field validation');
             assertStatus(protectedFields, 400, 'Client Room occupancy fields');
             assertStatus(studentRoom, 403, 'Student Room creation denial');
+            assertStatus(staffRoom, 403, 'Office Staff Room creation denial');
             assert.equal(await models.Room.countDocuments({ number: invalidCapacityPayload.number }), 0);
             assert.equal(await models.Room.countDocuments({ number: missingRequiredPayload.number }), 0);
             assert.equal(await models.Room.countDocuments({ number: protectedPayload.number }), 0);
             assert.equal(await models.Room.countDocuments({ number: studentRoomPayload.number }), 0);
+            assert.equal(await models.Room.countDocuments({ number: staffRoomPayload.number }), 0);
 
             const adminRooms = await call('/api/rooms', { token: tokens.admin });
             const staffRooms = await call('/api/rooms', { token: tokens.staff });
@@ -531,6 +558,10 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
 
         await t.test('Dollar-prefixed Student names remain literal through assignment, rename, move, and deletion', { timeout: CASE_TIMEOUT_MS }, async () => {
             const dollarStudent = await makeStudent('Dollar Name', { name: '$Initial Occupant' });
+            const dollarUser = await makeUser('Integration Dollar Student', dollarStudent.email, 'student', dollarStudent._id);
+            actorIds.push(dollarUser._id);
+            const dollarLogin = await call('/api/auth/login', { method: 'POST', body: { email: dollarUser.email, password: PASSWORD } });
+            assertStatus(dollarLogin, 200, 'Dollar-prefixed Student login before archival');
             const sourcePayload = newRoomData('dollar-source', 2);
             const targetPayload = newRoomData('dollar-target', 2);
             assertStatus(await createRoomHttp(sourcePayload, tokens.admin), 201, 'Dollar source Room setup');
@@ -562,9 +593,28 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             assert.equal(targetState.status, 'Available');
             assert.equal((await models.Student.findById(dollarStudent._id)).roomNumber, targetRoom.number);
 
+            const activeAllotmentBeforeArchive = await models.Allotment.findOne({ studentId: dollarStudent._id, status: 'active' });
+            assert.ok(activeAllotmentBeforeArchive);
+            assert.equal(String(activeAllotmentBeforeArchive.roomId), String(targetRoom._id));
+            assert.ok(activeAllotmentBeforeArchive.bedId);
+
             const deleted = await call(`/api/students/${dollarStudent._id}`, { method: 'DELETE', token: tokens.admin });
             assertStatus(deleted, 200, 'Delete renamed dollar-prefixed Student');
-            assert.equal(await models.Student.findById(dollarStudent._id), null);
+            const archived = await models.Student.findById(dollarStudent._id);
+            assert.ok(archived, 'Archival preserves the Student record for historical references.');
+            assert.equal(archived.isArchived, true);
+            assert.ok(archived.archivedAt instanceof Date);
+            assert.equal(archived.name, '$Renamed Occupant');
+            assert.equal(archived.roomNumber, null);
+            const releasedAllotment = await models.Allotment.findById(activeAllotmentBeforeArchive._id);
+            assert.equal(releasedAllotment.status, 'released');
+            assert.ok(releasedAllotment.releasedAt instanceof Date);
+            assert.equal(String(releasedAllotment.roomId), String(targetRoom._id));
+            const disabledUser = await models.User.findById(dollarUser._id);
+            assert.equal(disabledUser.isActive, false);
+            assert.equal(disabledUser.studentId, undefined);
+            assertStatus(await call('/api/auth/me', { token: dollarLogin.body.token }), 401,
+                'Archived Student token rejection');
             const released = await roomByNumber(targetRoom.number);
             assert.equal(released.occupied, 0);
             assert.equal(released.unavailable, 0);
@@ -603,27 +653,55 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
         await t.test('bed blocking and release maintain capacity, status, and role restrictions', { timeout: CASE_TIMEOUT_MS }, async () => {
             const blocked = rooms.blocked;
             const blockOne = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.admin });
-            const blockTwo = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.staff });
+            const blockTwo = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.warden });
             const blockThree = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.admin });
+            const staffBlockDenied = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.staff });
             assertStatus(blockOne, 200, 'First bed block');
             assertStatus(blockTwo, 200, 'Second bed block');
             assertStatus(blockThree, 200, 'Third bed block');
+            assertStatus(staffBlockDenied, 403, 'Office Staff bed-block denial');
             let state = await roomByNumber(blocked.number);
             assert.equal(state.unavailable, 3);
             assert.equal(state.occupied, 0);
             assert.equal(state.status, 'Full');
             assert.equal(state.occupied + state.unavailable <= state.capacity, true);
+            const roomBeforeRejectedChanges = {
+                occupied: state.occupied,
+                unavailable: state.unavailable,
+                status: state.status,
+                occupants: [...state.occupants]
+            };
+            const bedsBeforeRejectedChanges = (await models.Bed.find({ roomId: state._id }).sort({ label: 1 }).select('_id operationalState').lean())
+                .map((bed) => [String(bed._id), bed.operationalState]);
+            const allotmentsBeforeRejectedChanges = await models.Allotment.countDocuments({ roomId: state._id, status: 'active' });
+            const blockActivityBeforeRejectedChanges = await models.Activity.countDocuments({ action: 'room.bed_block', resourceId: String(state._id) });
+            const assignmentActivityBeforeRejectedChanges = await models.Activity.countDocuments({ action: 'room.student_assign', resourceId: String(state._id) });
 
             const overBlock = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.admin });
             const allocationToBlockedRoom = await assign(blocked.number, blockedStudentA._id);
             const studentBlock = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/block`, { method: 'POST', token: tokens.self });
             const studentRelease = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.self });
-            assertStatus(overBlock, 400, 'Over-capacity bed block');
+            const staffRelease = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.staff });
+            assertStatus(overBlock, 409, 'Bed block when no available Bed remains');
             assertStatus(allocationToBlockedRoom, 400, 'Assignment to fully blocked room');
             assertStatus(studentBlock, 403, 'Student bed-block denial');
             assertStatus(studentRelease, 403, 'Student bed-release denial');
+            assertStatus(staffRelease, 403, 'Office Staff bed-release denial');
+            state = await roomByNumber(blocked.number);
+            assert.deepEqual({
+                occupied: state.occupied,
+                unavailable: state.unavailable,
+                status: state.status,
+                occupants: state.occupants
+            }, roomBeforeRejectedChanges, 'Rejected blocking, allocation, and unauthorized operations preserve Room projections.');
+            assert.deepEqual((await models.Bed.find({ roomId: state._id }).sort({ label: 1 }).select('_id operationalState').lean())
+                .map((bed) => [String(bed._id), bed.operationalState]), bedsBeforeRejectedChanges,
+            'Rejected operations preserve each Bed state.');
+            assert.equal(await models.Allotment.countDocuments({ roomId: state._id, status: 'active' }), allotmentsBeforeRejectedChanges);
+            assert.equal(await models.Activity.countDocuments({ action: 'room.bed_block', resourceId: String(state._id) }), blockActivityBeforeRejectedChanges);
+            assert.equal(await models.Activity.countDocuments({ action: 'room.student_assign', resourceId: String(state._id) }), assignmentActivityBeforeRejectedChanges);
 
-            const releaseOne = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.staff });
+            const releaseOne = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.warden });
             assertStatus(releaseOne, 200, 'First unavailable-bed release');
             state = await roomByNumber(blocked.number);
             assert.equal(state.unavailable, 2);
@@ -639,10 +717,8 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
 
             const releaseSecond = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.admin });
             const releaseThird = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.admin });
-            const releaseTooMany = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.admin });
             assertStatus(releaseSecond, 200, 'Second unavailable-bed release');
             assertStatus(releaseThird, 200, 'Third unavailable-bed release');
-            assertStatus(releaseTooMany, 400, 'Excess unavailable-bed release');
             state = await roomByNumber(blocked.number);
             assert.equal(state.occupied, 1);
             assert.equal(state.unavailable, 0);
@@ -652,6 +728,28 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             assert.equal((await models.Student.findById(blockedStudentB._id)).roomNumber, null);
             assert.equal(await activityExists('room.bed_block', state._id), true);
             assert.equal(await activityExists('room.bed_release', state._id), true);
+            const roomBeforeExcessRelease = {
+                occupied: state.occupied,
+                unavailable: state.unavailable,
+                status: state.status,
+                occupants: [...state.occupants]
+            };
+            const bedsBeforeExcessRelease = (await models.Bed.find({ roomId: state._id }).sort({ label: 1 }).select('_id operationalState').lean())
+                .map((bed) => [String(bed._id), bed.operationalState]);
+            const releaseActivityBeforeExcessRelease = await models.Activity.countDocuments({ action: 'room.bed_release', resourceId: String(state._id) });
+            const releaseTooMany = await call(`/api/rooms/${encodeURIComponent(blocked.number)}/release`, { method: 'POST', token: tokens.admin });
+            assertStatus(releaseTooMany, 400, 'Excess unavailable-bed release');
+            state = await roomByNumber(blocked.number);
+            assert.deepEqual({
+                occupied: state.occupied,
+                unavailable: state.unavailable,
+                status: state.status,
+                occupants: state.occupants
+            }, roomBeforeExcessRelease, 'Excess release preserves Room projections.');
+            assert.deepEqual((await models.Bed.find({ roomId: state._id }).sort({ label: 1 }).select('_id operationalState').lean())
+                .map((bed) => [String(bed._id), bed.operationalState]), bedsBeforeExcessRelease,
+            'Excess release preserves each Bed state.');
+            assert.equal(await models.Activity.countDocuments({ action: 'room.bed_release', resourceId: String(state._id) }), releaseActivityBeforeExcessRelease);
         });
 
         await t.test('Staff/Student deletion is denied; Admin deletion releases Room and disables/unlinks User', { timeout: CASE_TIMEOUT_MS }, async () => {
@@ -689,7 +787,10 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
                 ? `; internal diagnostics=${JSON.stringify(deletionAttempt.diagnostics)}`
                 : '';
             assert.equal(deleted.status, 200, `Admin Student deletion; HTTP response ${JSON.stringify({ status: deleted.status, body: diagnosticBody(deleted.body) })}${deletionDiagnosticDetails}`);
-            assert.equal(await models.Student.findById(deletionStudent._id), null);
+            const archivedStudent = await models.Student.findById(deletionStudent._id);
+            assert.ok(archivedStudent);
+            assert.equal(archivedStudent.isArchived, true);
+            assert.ok(archivedStudent.archivedAt instanceof Date);
             const released = await roomByNumber(room.number);
             assert.equal(released.occupied, 0);
             assert.deepEqual(released.occupants, []);
@@ -698,7 +799,7 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             assert.equal(disabledUser.isActive, false);
             assert.equal(disabledUser.studentId, undefined);
             assertStatus(await call('/api/auth/me', { token: login.body.token }), 401, 'Deleted Student token rejection');
-            assert.equal(await activityExists('student.delete', deletionStudent._id), true);
+            assert.equal(await activityExists('student.archive', deletionStudent._id), true);
             assert.equal(await activityExists('room.student_release', room._id), true);
         });
     });
