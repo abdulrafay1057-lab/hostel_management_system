@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Alert, Button, Card, Field, Icon, Input } from '../components/ui'
 import { useAuth } from '../lib/auth-context'
+import { isLoginPasswordValid, isNewPasswordValid } from '../lib/password'
 
 export default function Login() {
   const { login, register } = useAuth()
@@ -26,8 +27,12 @@ export default function Login() {
       setErr('Please enter a valid email address.')
       return
     }
-    if (mode === 'register' && password.length < 6) {
-      setErr('Password must be at least 6 characters.')
+    if (mode === 'register' && !isNewPasswordValid(password)) {
+      setErr('New passwords must contain 15 to 128 characters.')
+      return
+    }
+    if (mode === 'login' && !isLoginPasswordValid(password)) {
+      setErr('Enter a password of up to 1024 characters.')
       return
     }
     setBusy(true)
@@ -82,7 +87,7 @@ export default function Login() {
             <Field label="Email address" required>
               {(p) => <Input {...p} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@harborhms.edu" />}
             </Field>
-            <Field label="Password" required hint={mode === 'register' ? 'Minimum 6 characters' : undefined}>
+            <Field label="Password" required hint={mode === 'register' ? '15 to 128 characters' : 'Existing passwords are supported; maximum 1024 characters.'}>
               {(p) => <Input {...p} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />}
             </Field>
             <Button type="submit" disabled={busy} className="w-full">
