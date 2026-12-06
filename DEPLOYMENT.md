@@ -122,6 +122,9 @@ failure disconnects from MongoDB and reports a sanitized actionable message.
 Use `backend/COUNTER_INITIALIZATION.md` for one-time counter preparation; do
 not reset counters after identifier allocation starts.
 
+For physical backups, isolated historical restores, verification evidence,
+and recovery limitations, follow [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
+
 Provision the first administrator through the controlled CLI, not public
 registration. Place `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` in a
 short-lived protected environment for the command, then run:
