@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { activityApi, type ActivityItem } from '../lib/api'
 import { Alert, Button, Card, EmptyState, PageHeader, Spinner } from '../components/ui'
-
-const formatDate = (value?: string) => {
-  if (!value) return 'Time unavailable'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Time unavailable' : date.toLocaleString()
-}
+import { formatCampusTimestamp } from '../lib/dates'
 
 export default function Activity() {
   const [items, setItems] = useState<ActivityItem[]>([])
@@ -47,7 +42,7 @@ export default function Activity() {
                   </p>
                   {(item.resourceType || item.resourceId) && <p className="mt-1 text-xs text-muted">Resource: {[item.resourceType, item.resourceId].filter(Boolean).join(' · ')}</p>}
                 </div>
-                <time className="shrink-0 text-right text-xs text-muted">{formatDate(item.createdAt)}</time>
+                <time className="shrink-0 text-right text-xs text-muted">{item.createdAt ? formatCampusTimestamp(item.createdAt) : 'Time unavailable'}</time>
               </li>
             ))}
           </ol>
