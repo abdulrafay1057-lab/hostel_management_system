@@ -4,6 +4,8 @@ import { useStudents } from '../lib/students-context'
 import { activityApi, checkInApi, maintenanceApi, paymentsApi, roomsApi, type ActivityItem, type CheckInRecord, type Payment, type Room, type Ticket } from '../lib/api'
 import { money } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
+import { formatCampusTimestamp } from '../lib/dates'
+import { activeMaintenanceCount, assignedStudentCount, overdueBalance } from '../lib/dashboardMetrics'
 
 const dot: Record<string, string> = { brand: 'bg-brand-500', green: 'bg-emerald-500', amber: 'bg-amber-500', slate: 'bg-slate-400', red: 'bg-red-500' }
 
@@ -84,7 +86,7 @@ export default function Dashboard() {
           <StatCard label="My room" value={dataValue('rooms', rooms[0]?.number ? `Room ${rooms[0].number}` : 'Unassigned')} icon="bed" />
           <StatCard label="My payments" value={dataValue('payments', payments.length)} hint="Your payment records" icon="card" />
           <StatCard label="Check-in history" value={dataValue('checkIns', checkIns.length)} hint="Your recent records" icon="door" tone="blue" />
-          <StatCard label="My maintenance" value={dataValue('maintenance', tickets.filter((t) => t.status === 'Open' || t.status === 'In progress').length)} hint="Open or in progress" icon="wrench" tone="amber" />
+          <StatCard label="My maintenance" value={dataValue('maintenance', activeMaintenanceCount(tickets))} hint="Open or in progress" icon="wrench" tone="amber" />
         </div>
         {failedData.length > 0 && <Alert tone="error" title="Some dashboard data could not be loaded" action={<Button size="sm" variant="secondary" onClick={() => void loadData()}>Retry</Button>}>{failedData.map(([key, message]) => <p key={key}>{key === 'checkIns' ? 'Check-in history' : key}: {message}</p>)}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2">
@@ -102,13 +104,13 @@ export default function Dashboard() {
   }
 
   const live = (v: number) => (loading ? '…' : error ? 'Unavailable' : String(v))
-  const assigned = students.filter((s) => s.roomNumber).length
+  const assigned = assignedStudentCount(students)
   const cap = rooms.reduce((a, r) => a + r.capacity, 0)
   const occ = rooms.reduce((a, r) => a + r.occupied, 0)
   const unavail = rooms.reduce((a, r) => a + r.unavailable, 0)
-  const pending = payments.filter((p) => p.status === 'Overdue').reduce((a, p) => a + p.amount, 0)
+  const pending = overdueBalance(payments)
   const revenue = payments.filter((p) => p.status === 'Paid').reduce((a, p) => a + p.amount, 0)
-  const open = tickets.filter((t) => t.status !== 'Resolved').length
+  const open = activeMaintenanceCount(tickets)
   const pct = cap > 0 ? Math.round((occ / cap) * 100) : 0
   const floors = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => a - b)
 
@@ -118,10 +120,10 @@ export default function Dashboard() {
       {(error || failedData.length > 0) && <Alert tone="error" title="Some live dashboard data is unavailable" action={<Button size="sm" variant="secondary" onClick={() => { void loadData(); void reloadStudents() }}>Retry failed data</Button>}>{error && <p>Students: {error.message}</p>}{failedData.map(([key, message]) => <p key={key}>{key}: {message}</p>)}</Alert>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard label="Total students" value={live(students.length)} hint="Live from /api/students" icon="users" />
-        <StatCard label="Assigned rooms" value={live(assigned)} hint="Students with a room number" icon="door" tone="blue" />
+        <StatCard label="Assigned students" value={live(assigned)} hint="Students with a room number" icon="door" tone="blue" />
         <StatCard label="Available beds" value={dataValue('rooms', Math.max(0, cap - occ - unavail))} hint={loadState.rooms === 'loaded' ? `${cap} total beds across ${rooms.length} rooms` : undefined} icon="bed" />
         <StatCard label="Revenue collected" value={dataValue('payments', money(revenue))} hint="Paid transactions" icon="card" />
-        <StatCard label="Pending payments" value={dataValue('payments', money(pending))} hint="Overdue balance" icon="alert" tone="red" />
+        <StatCard label="Overdue balance" value={dataValue('payments', money(pending))} hint="Payments past due" icon="alert" tone="red" />
         <StatCard label="Maintenance requests" value={dataValue('maintenance', open)} hint="Open or in progress" icon="wrench" tone="amber" />
       </div>
 
@@ -166,7 +168,7 @@ export default function Dashboard() {
                     {a.action && <p className="text-xs font-semibold uppercase tracking-wide text-brand-700">{a.action.replace(/\./g, ' ')}</p>}
                     <p className="text-sm font-medium">{a.text}</p>
                     {(a.actorName || a.actorRole || a.resourceType) && <p className="text-xs text-muted">{[a.actorName, a.actorRole, a.resourceType && `${a.resourceType}${a.resourceId ? ` · ${a.resourceId}` : ''}`].filter(Boolean).join(' · ')}</p>}
-                    <p className="text-xs text-muted" title={a.createdAt ? new Date(a.createdAt).toLocaleString() : undefined}>{fmtTime(a.createdAt)}</p>
+                    <p className="text-xs text-muted" title={a.createdAt ? formatCampusTimestamp(a.createdAt) : undefined}>{fmtTime(a.createdAt)}</p>
                   </div>
                 </li>
               ))}
