@@ -1004,3 +1004,33 @@ the intended `student.delete` Activity. Existing assertions and transaction
 behavior are unchanged. The offline checks do not verify these database
 observations; rerun the complete serial suite against the approved replica set
 to validate rollback at the intended failure point.
+
+## Task 5.4.24.8: Development seed consistency integration coverage
+
+The offline seed tests verify all-empty seeding, pre-write rejection of mixed
+partial data, idempotent no-op behavior when the sample collections are already
+populated, and transaction rollback after an injected mid-seed failure. The
+serial database integration suite also includes a real transaction test for
+seed consistency. It requires the Student, Room, Payment, MaintenanceTicket,
+and Activity collections to be empty in the approved isolated test database;
+it fails explicitly if this precondition is not met.
+
+The real test tracks every inserted document by its returned MongoDB `_id` and
+removes only those exact fixtures in `finally` cleanup. Identifier counter
+documents are persistent and are not cleaned up or reset. A successful seed
+integration execution allocates eight payment IDs and five maintenance IDs;
+the counters therefore remain advanced by 8 and 5 even after fixture cleanup.
+Never reset those sequences to match a previous baseline. This integration case
+has been added but was not executed during Task 5.4.24.8; run it only during the
+separately authorized VS Code integration-test step against the isolated
+replica set after confirming its empty-collection precondition.
+
+The seed preflight reads the five collection counts sequentially in the same
+transaction session; MongoDB does not support overlapping operations on one
+transaction session. Startup readiness steps in the seed CLI are invoked as
+zero-argument callbacks so values returned by earlier promises are not passed
+as options to later checks. If a write-phase transaction reports an error, the
+CLI reports that commit outcome may be uncertain and instructs the operator to
+inspect before retrying. The test seeds with preassigned, unique `_id` values;
+on a failed or uncertain outcome it registers only those exact IDs for cleanup.
+It never performs a broad cleanup or resets identifier counters.
