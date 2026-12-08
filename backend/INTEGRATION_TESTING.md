@@ -25,7 +25,7 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all thirteen required unique indexes, and
+read-only transaction probe, verifies all fifteen required unique indexes, and
 checks both identifier counters against existing Payment and MaintenanceTicket
 IDs before listening. Startup readiness creates, changes, or drops neither
 indexes nor counter documents. Standalone MongoDB, missing/incompatible
@@ -256,10 +256,16 @@ in the verified test database only:
 - `Allotment.bedId` (unique for active records with an ObjectId bed reference)
 - `Payment.transactionId` (unique)
 - `MaintenanceTicket.ticketId` (unique)
+- `RenewalRequest.studentId` (unique while `status` is `Pending`)
+- `TransferRequest.studentId` (unique while `status` is `Pending`)
 
 It does not drop or replace indexes. An incompatible same-key index causes a
 safe failure. Unique-index creation fails if duplicate test data conflicts;
 the helper does not remove that data automatically.
+The two request indexes are persistent setup and use the same guarded,
+additive `prepareRequiredIndexes` path as the other test indexes. That helper
+checks the exact approved integration database and topology before creating a
+missing index; it does not weaken application startup readiness.
 
 The counter helper follows [COUNTER_INITIALIZATION.md](./COUNTER_INITIALIZATION.md).
 It calculates the required starting sequence from the highest existing valid
@@ -283,7 +289,7 @@ separate from syntax and pure configuration-guard checks.
 
 The database suite also invokes the production read-only readiness checks
 against this isolated replica set. It verifies the transaction probe, all
-thirteen compatible indexes, and current counter state without modifying
+fifteen compatible indexes, and current counter state without modifying
 existing counter sequences. Real readiness verification remains database-
 dependent and is run only as part of the manually authorized integration suite.
 This adds one case to the previously reported 67-case serial suite; the next
@@ -1216,12 +1222,10 @@ environment. The housing migration utility does not authorize
 approved supported environment, such as the guarded demo target, if a
 persistent application instance is needed.
 
-The tests use actual MongoDB transactions, index DDL, unique indexes, and real
-HTTP requests when manually executed. No test in this task has yet established
-replica-set transaction rollback, concurrent ownership, or physical index
-behavior; those remain pending until an explicitly authorized PowerShell
-execution. The ordinary migration apply and database-dependent suites must be
-run only in the order above and only against their separately named databases.
+The tests use actual MongoDB transactions, unique indexes and real HTTP
+requests when executed against the dedicated replica set. The ordinary
+migration apply and database-dependent suites must be run only in the order
+above and only against their separately named databases.
 
 ### Dedicated identity migration rehearsal command
 
@@ -1280,3 +1284,33 @@ integration command.
 The approved rehearsal runs subsequently completed with 8/8 cases on the fresh
 legacy fixture and 2/2 cases on the completed-state rerun. These are execution
 results, not instructions to repeat the rehearsal or reset its database.
+
+### Milestone D renewal and transfer verification
+
+The serial ordinary integration command includes
+`renewal.integration.test.js` and `transfer.integration.test.js`. The latest
+authorized run completed **94/94 integration tests**, including Pending-only
+physical index enforcement, transaction rollback, Student ownership, renewal
+and transfer lifecycle behavior, and concurrent competing operations. Exact-ID
+fixture cleanup completed, and the integration database retained its completed
+identity migration metadata, migration Activity, indexes and valid counters.
+The backend offline suite now passes **325/325**. The focused
+`housingMigrationFixture.test.js` run passed **6/6** after its offline model
+map and synthetic fixture definitions were aligned with the empty
+RenewalRequest and TransferRequest collections required by the current index
+and inventory checks. No production code changed for this correction.
+
+Frontend verification completed with 76/76 tests, TypeScript checking passed,
+and the production build passed. Mongoose emitted deprecation warnings for the
+legacy `new` option; this did not affect the run. Browser acceptance of the
+Student and administrative renewal and transfer workflows was reported by the
+user; it was not independently repeated during this verification.
+
+Renewal requests are Student-owned and may be submitted/cancelled by the
+Student; Admin and Warden decide them, while Office Staff has review-only
+access. Transfer requests follow the same decision roles and require an
+available destination Bed to be revalidated at approval; request-time
+availability is not reserved. Both workflows log state changes in their
+transactions. The Pending-only partial unique indexes must be added through
+the guarded additive housing index preparation procedure before startup; do
+not drop or replace existing indexes or enable automatic index creation.
