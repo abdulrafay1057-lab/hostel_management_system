@@ -1,8 +1,17 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const Student = require('../models/Student');
 const { hashPassword } = require('../utils/auth');
 const { isNewPasswordValid } = require('../utils/passwordPolicy');
 const logActivity = require('../utils/logActivity');
+const { denyUnlessRole } = require('../utils/accessControl');
+const { sendTransactionError, withTransaction } = require('../utils/transactions');
+const identityClaims = require('../utils/identityClaims');
+const { normalizeEmailKey } = require('../utils/canonicalIdentity');
+const { assertIdentityReady: defaultAssertIdentityReady } = require('../config/identityReadiness');
+
+const PROVISIONABLE_ROLES = Object.freeze(['warden', 'office_staff', 'security_staff', 'university_management']);
+const MANAGED_STAFF_ROLES = Object.freeze([...PROVISIONABLE_ROLES, 'staff']);
 
 const accountView = (user) => ({
     _id: String(user._id),
@@ -13,87 +22,136 @@ const accountView = (user) => ({
     createdAt: user.createdAt
 });
 
-const createStaffAccount = async (req, res) => {
-    const body = req.body || {};
-    if (Object.prototype.hasOwnProperty.call(body, 'role') || Object.prototype.hasOwnProperty.call(body, 'studentId')) {
-        return res.status(400).json({ success: false, message: 'Role and student link cannot be supplied when creating a staff account.' });
-    }
+const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value)
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null));
 
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
-    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = body.password;
-    if (!name || !email) {
-        return res.status(400).json({ success: false, message: 'Name and valid email are required.' });
-    }
-    if (typeof password !== 'string') {
-        return res.status(400).json({ success: false, message: 'Password must be a string containing 15 to 128 characters.' });
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return res.status(400).json({ success: false, message: 'A valid email address is required.' });
-    }
-    if (!isNewPasswordValid(password)) {
-        return res.status(400).json({ success: false, message: 'Password must contain 15 to 128 characters.' });
-    }
+const createAccountController = ({
+    UserModel = User,
+    StudentModel = Student,
+    passwordHasher = hashPassword,
+    activityLogger = logActivity,
+    transaction = withTransaction,
+    claims = identityClaims,
+    assertIdentityReady = defaultAssertIdentityReady
+} = {}) => {
+    const createStaffAccount = async (req, res) => {
+        if (denyUnlessRole(req, res, 'admin')) return;
+        try { assertIdentityReady(); } catch (error) { return sendTransactionError(res, error, 'Unable to create the institutional staff account.'); }
+        const body = req.body;
+        const allowed = ['name', 'email', 'password', 'role'];
+        if (!isPlainObject(body) || Object.keys(body).some((key) => !allowed.includes(key))) {
+            return res.status(400).json({ success: false, message: 'Account details contain unsupported fields.' });
+        }
 
-    try {
-        if (await User.findOne({ email })) {
-            return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        let email;
+        try { email = normalizeEmailKey(body.email); } catch {
+            return res.status(400).json({ success: false, message: 'Name and valid email are required.' });
         }
-        const user = await User.create({
-            name,
-            email,
-            passwordHash: await hashPassword(password),
-            role: 'staff',
-            isActive: true
-        });
-        await logActivity('Staff account created', 'brand', {
-            actor: req.user, action: 'staff_account.create', resourceType: 'user', resourceId: user._id
-        });
-        return res.status(201).json({ success: true, data: accountView(user) });
-    } catch (error) {
-        if (error.code === 11000) {
-            return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+        const password = body.password;
+        const role = body.role;
+        if (!name || name.length > 120 || /[\u0000-\u001f\u007f]/.test(name) || !email || email.length > 254
+            || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: 'Name and valid email are required.' });
         }
-        return res.status(500).json({ success: false, message: 'Unable to create the staff account.' });
-    }
+        if (typeof role !== 'string' || !PROVISIONABLE_ROLES.includes(role)) {
+            return res.status(400).json({ success: false, message: 'A supported institutional staff role is required.' });
+        }
+        if (typeof password !== 'string' || !isNewPasswordValid(password)) {
+            return res.status(400).json({ success: false, message: 'Password must contain 15 to 128 characters.' });
+        }
+
+        try {
+            const passwordHash = await passwordHasher(password);
+            const user = await transaction(async (session) => {
+                await claims.assertEmailAvailable({ email, session });
+                const [created] = await UserModel.create([{
+                    name,
+                    email,
+                    passwordHash,
+                    role,
+                    isActive: true
+                }], { session });
+                await claims.acquireIndependentUserEmailClaim({ userId: created._id, email, actorId: req.user._id, session });
+                await activityLogger('Institutional account email identity reserved', 'brand', {
+                    session, required: true, actor: req.user, action: 'identity.email.claim', resourceType: 'user', resourceId: created._id
+                });
+                await activityLogger('Institutional staff account created', 'brand', {
+                    session,
+                    required: true,
+                    actor: req.user,
+                    action: 'institutional_account.create',
+                    resourceType: 'user',
+                    resourceId: created._id
+                });
+                return created;
+            });
+            return res.status(201).json({ success: true, data: accountView(user) });
+        } catch (error) {
+            if (error.code === 11000 || error.status === 409) {
+                return res.status(409).json({ success: false, message: 'An account or Student record already uses this email.' });
+            }
+            return sendTransactionError(res, error, 'Unable to create the institutional staff account.');
+        }
+    };
+
+    const listStaffAccounts = async (req, res) => {
+        if (denyUnlessRole(req, res, 'admin')) return;
+        try {
+            const users = await UserModel.find({ role: { $in: MANAGED_STAFF_ROLES } })
+                .select('_id name email role isActive createdAt')
+                .sort({ name: 1, _id: 1 });
+            return res.status(200).json({ success: true, data: users.map(accountView) });
+        } catch {
+            return res.status(500).json({ success: false, message: 'Unable to retrieve institutional staff accounts.' });
+        }
+    };
+
+    const disableStaffAccount = async (req, res) => {
+        if (denyUnlessRole(req, res, 'admin')) return;
+        try { assertIdentityReady(); } catch (error) { return sendTransactionError(res, error, 'Unable to disable the institutional staff account.'); }
+        const { id } = req.params;
+        if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id) || !mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, message: 'A valid institutional staff account ID is required.' });
+        }
+        if (String(req.user?._id).toLowerCase() === id.toLowerCase()) {
+            return res.status(400).json({ success: false, message: 'You cannot disable your own account.' });
+        }
+
+        try {
+            const user = await transaction(async (session) => {
+                const current = await UserModel.findOne({ _id: id, role: { $in: MANAGED_STAFF_ROLES } }).session(session);
+                if (!current) throw Object.assign(new Error('Institutional staff account not found.'), { status: 404 });
+                await claims.validateEmailOwnership({ email: current.email, ownerType: 'user', ownerId: current._id, session });
+                const updated = await UserModel.findOneAndUpdate(
+                    { _id: id, role: { $in: MANAGED_STAFF_ROLES }, isActive: { $ne: false } },
+                    { $set: { isActive: false } },
+                    { new: true, runValidators: true, session }
+                ).select('_id name email role isActive createdAt');
+                if (!updated) throw Object.assign(new Error('Institutional staff account not found.'), { status: 404 });
+                await activityLogger('Institutional staff account disabled', 'slate', {
+                    session,
+                    required: true,
+                    actor: req.user,
+                    action: 'institutional_account.disable',
+                    resourceType: 'user',
+                    resourceId: updated._id
+                });
+                return updated;
+            });
+            return res.status(200).json({ success: true, data: accountView(user) });
+        } catch (error) {
+            return sendTransactionError(res, error, 'Unable to disable the institutional staff account.');
+        }
+    };
+
+    return { createStaffAccount, disableStaffAccount, listStaffAccounts };
 };
 
-const listStaffAccounts = async (req, res) => {
-    try {
-        const users = await User.find({ role: 'staff' })
-            .select('_id name email role isActive createdAt')
-            .sort({ name: 1, _id: 1 });
-        return res.status(200).json({ success: true, data: users.map(accountView) });
-    } catch {
-        return res.status(500).json({ success: false, message: 'Unable to retrieve staff accounts.' });
-    }
+module.exports = {
+    ...createAccountController(),
+    MANAGED_STAFF_ROLES,
+    PROVISIONABLE_ROLES,
+    accountView,
+    createAccountController
 };
-
-const disableStaffAccount = async (req, res) => {
-    const { id } = req.params;
-    if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id) || !mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'A valid staff account ID is required.' });
-    }
-    if (String(req.user?._id) === id) {
-        return res.status(400).json({ success: false, message: 'You cannot disable your own account.' });
-    }
-
-    try {
-        const user = await User.findOneAndUpdate(
-            { _id: id, role: 'staff' },
-            { $set: { isActive: false } },
-            { new: true, runValidators: true }
-        ).select('_id name email role isActive createdAt');
-        if (!user) {
-            return res.status(404).json({ success: false, message: 'Staff account not found.' });
-        }
-        await logActivity('Staff account disabled', 'slate', {
-            actor: req.user, action: 'staff_account.disable', resourceType: 'user', resourceId: user._id
-        });
-        return res.status(200).json({ success: true, data: accountView(user) });
-    } catch {
-        return res.status(500).json({ success: false, message: 'Unable to disable the staff account.' });
-    }
-};
-
-module.exports = { createStaffAccount, listStaffAccounts, disableStaffAccount };

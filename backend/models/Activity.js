@@ -15,6 +15,10 @@ const activitySchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User'
     },
+    actorType: {
+        type: String,
+        enum: ['user', 'applicant', 'system']
+    },
     actorName: {
         type: String,
         trim: true
@@ -34,6 +38,11 @@ const activitySchema = new mongoose.Schema({
     resourceId: {
         type: String,
         trim: true
+    },
+    verificationDescription: {
+        type: String,
+        trim: true,
+        maxlength: 300
     }
 }, { timestamps: true });
 
