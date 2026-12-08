@@ -127,6 +127,7 @@ const completeIndexCollections = () => ({
         { key: { bedId: 1 }, unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }
     ]),
     RenewalRequest: indexCollection([{ key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'Pending' } }]),
+    TransferRequest: indexCollection([{ key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'Pending' } }]),
     Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -703,14 +704,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all fourteen required index definitions without creating indexes', async () => {
+test('index readiness accepts all fifteen required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 14);
+    assert.equal(REQUIRED_INDEXES.length, 15);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -4521,6 +4522,12 @@ test('Student-owned allotment history returns Hostel metadata through linked rec
     const hostelId = new mongoose.Types.ObjectId();
     const bedId = new mongoose.Types.ObjectId();
     const allotmentId = new mongoose.Types.ObjectId();
+    const accommodationEndDate = new Date('2026-12-31T00:00:00.000Z');
+    const storedAllotment = {
+        _id: allotmentId, studentId, roomId, bedId, status: 'released',
+        assignmentResolution: 'verified', assignedAt: new Date('2025-08-01T00:00:00.000Z'),
+        releasedAt: new Date('2025-12-01T00:00:00.000Z'), academicSession: '2025-2026', accommodationEndDate
+    };
     let seenFilter;
     const chain = (value, expectedSelection) => ({
         select(selection) { assert.equal(selection, expectedSelection); return this; },
@@ -4530,11 +4537,7 @@ test('Student-owned allotment history returns Hostel metadata through linked rec
     });
     Allotment.find = (filter) => {
         seenFilter = filter;
-        return chain([{
-            _id: allotmentId, studentId, roomId, bedId, status: 'released',
-            assignmentResolution: 'verified', assignedAt: new Date('2025-08-01T00:00:00.000Z'),
-            releasedAt: new Date('2025-12-01T00:00:00.000Z'), academicSession: '2025-2026'
-        }]);
+        return chain([storedAllotment]);
     };
     Student.findById = (id) => { assert.equal(String(id), String(studentId)); return chain({ _id: studentId, name: 'Owned Student', registrationNumber: 'OWN-1' }, '_id name registrationNumber'); };
     Room.findById = (id) => { assert.equal(String(id), String(roomId)); return chain({ _id: roomId, number: '204', hostelId }, '_id number hostelId'); };
@@ -4562,8 +4565,15 @@ test('Student-owned allotment history returns Hostel metadata through linked rec
         assert.equal(response.body.data[0].bed.label, 'A');
         assert.equal(response.body.data[0].assignedAt, null);
         assert.equal(response.body.data[0].resolvedAt, resolutionTime);
+        assert.equal(response.body.data[0].accommodationEndDate, accommodationEndDate);
         assert.equal('archivedAt' in response.body.data[0].hostel, false);
         assert.equal('address' in response.body.data[0].hostel, false);
+
+        delete storedAllotment.accommodationEndDate;
+        const legacyResponse = responseHarness();
+        await allotmentController.listOwnAllotments({ user: { role: 'student', studentId } }, legacyResponse);
+        assert.equal(legacyResponse.statusCode, 200);
+        assert.equal('accommodationEndDate' in legacyResponse.body.data[0], false, 'legacy allotments without an end date remain valid and do not invent one');
     } finally {
         Allotment.find = originals.allotmentFind;
         Student.findById = originals.studentFindById;
