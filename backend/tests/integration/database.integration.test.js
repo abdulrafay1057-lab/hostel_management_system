@@ -39,6 +39,24 @@ test('failed topology verification prevents the guarded operation from starting'
     assert.equal(operationStarted, false);
 });
 
+test('guarded additive index preparation precedes identity readiness and fails closed', async () => {
+    const order = [];
+    await database.runTestDatabaseReadiness({
+        db: {},
+        prepareIndexes: async () => { order.push('indexes'); },
+        verifyIdentity: async () => { order.push('identity'); return true; }
+    });
+    assert.deepEqual(order, ['indexes', 'identity']);
+
+    order.length = 0;
+    await assert.rejects(database.runTestDatabaseReadiness({
+        db: {},
+        prepareIndexes: async () => { order.push('indexes'); throw new Error('incompatible index'); },
+        verifyIdentity: async () => { order.push('identity'); }
+    }), /incompatible index/);
+    assert.deepEqual(order, ['indexes'], 'identity readiness and fixture setup cannot start after index preparation fails');
+});
+
 test('an unverified database cannot start a write transaction or invoke its callback', async () => {
     const mongoose = require('mongoose');
     const originalStartSession = mongoose.startSession;
