@@ -42,7 +42,8 @@ const serializeAllotment = async (allotment) => {
         assignedAt: wasResolvedLegacy ? null : allotment.assignedAt || null,
         resolvedAt: allotment.resolvedAt || legacyResolutionActivity?.createdAt || null,
         releasedAt: allotment.releasedAt || null,
-        academicSession: allotment.academicSession || null
+        academicSession: allotment.academicSession || null,
+        ...(allotment.accommodationEndDate !== undefined ? { accommodationEndDate: allotment.accommodationEndDate } : {})
     };
 };
 
