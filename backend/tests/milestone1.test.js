@@ -18,6 +18,10 @@ process.env.CORS_ORIGINS = 'http://localhost:5173';
 process.env.TRUSTED_PROXY_CIDRS = '';
 process.env.REGISTRATION_CODE_TTL_HOURS = '24';
 
+// Unit tests inject a passing readiness dependency; production readiness is database-verified.
+const identityReadiness = require('../config/identityReadiness');
+identityReadiness.assertIdentityReady = () => true;
+
 const { validateEnvironment } = require('../config/env');
 const { REQUIRED_INDEXES, verifyIndexReadiness } = require('../config/indexReadiness');
 const { numericSuffixSequence, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('../config/databaseReadiness');
@@ -52,6 +56,18 @@ const { todayInCampusTimeZone } = require('../utils/campusDate');
 const { isDateOnly, isObjectIdString } = require('../utils/schemaValidators');
 const { createGracefulShutdown } = require('../utils/shutdown');
 const { isNewPasswordValid, isLoginPasswordValid, passwordCharacterCount } = require('../utils/passwordPolicy');
+const identityClaims = require('../utils/identityClaims');
+const identityCalls = [];
+identityClaims.acquireStudentRegistrationClaim = async (details) => { identityCalls.push({ method: 'registration', ...details }); return { _id: 'mock-registration-claim' }; };
+identityClaims.acquireStudentEmailClaim = async (details) => { identityCalls.push({ method: 'email', ...details }); return { _id: 'mock-email-claim', ...(details.userId ? { linkedUserId: details.userId } : {}) }; };
+identityClaims.retainStudentRegistrationAlias = async (details) => { identityCalls.push({ method: 'alias', ...details }); return { _id: 'mock-alias-claim' }; };
+identityClaims.validateRegistrationOwnership = async (details) => { identityCalls.push({ method: 'registration-validate', ...details }); return true; };
+identityClaims.validateEmailOwnership = async (details) => { identityCalls.push({ method: 'email-validate', ...details }); return { _id: 'mock-email-claim' }; };
+identityClaims.replaceEmailClaim = async (details) => { identityCalls.push({ method: 'email-replace', ...details }); return { _id: 'mock-email-claim', ...(details.ownerType === 'student' ? { linkedUserId: details.actorId } : {}) }; };
+identityClaims.attachStudentUserToEmailClaim = async (details) => { identityCalls.push({ method: 'email-attach', ...details }); return { _id: 'mock-email-claim' }; };
+identityClaims.acquireIndependentUserEmailClaim = async (details) => { identityCalls.push({ method: 'independent-email', ...details }); return { _id: 'mock-email-claim' }; };
+identityClaims.assertEmailAvailable = async (details) => { identityCalls.push({ method: 'email-available', ...details }); return true; };
+identityClaims.verifyLoginEmailOwnership = async (details) => { identityCalls.push({ method: 'login-verify', ...details }); return true; };
 
 const responseHarness = () => ({
     statusCode: 200,
@@ -150,6 +166,8 @@ test('valid dedicated test authentication configuration is accepted', () => {
 test('environment configuration validates runtime, production origins, and explicit proxy trust', () => {
     const base = { JWT_SECRET: TEST_SECRET, MONGO_URI: TEST_MONGO_URI };
     assert.equal(validateEnvironment(base).nodeEnv, 'development');
+    assert.equal(validateEnvironment(base).applicationsEnabled, false);
+    assert.equal(validateEnvironment({ ...base, APPLICATIONS_ENABLED: 'true' }).applicationsEnabled, true);
     assert.equal(validateEnvironment(base).port, 5000);
     assert.deepEqual(validateEnvironment(base).corsOrigins, ['http://localhost:5173', 'http://localhost:8443']);
     assert.deepEqual(validateEnvironment({ ...base, CORS_ORIGINS: '' }).corsOrigins, ['http://localhost:5173', 'http://localhost:8443']);
@@ -169,6 +187,7 @@ test('environment configuration validates runtime, production origins, and expli
     }
     for (const [key, value, pattern] of [
         ['NODE_ENV', 'staging', /NODE_ENV/], ['PORT', '0', /PORT/], ['PORT', '70000', /PORT/],
+        ['APPLICATIONS_ENABLED', 'yes', /APPLICATIONS_ENABLED/],
         ['TRUSTED_PROXY_CIDRS', 'all', /TRUSTED_PROXY_CIDRS/], ['TRUSTED_PROXY_CIDRS', '10.0.0.0/99', /TRUSTED_PROXY_CIDRS/],
         ['TRUSTED_PROXY_CIDRS', '0.0.0.0/0', /TRUSTED_PROXY_CIDRS/], ['TRUSTED_PROXY_CIDRS', '::/0', /TRUSTED_PROXY_CIDRS/]
     ]) assert.throws(() => validateEnvironment({ ...base, [key]: value }), pattern);
@@ -207,13 +226,20 @@ test('provisioning creates an administrator even when unrelated student accounts
     const existingStudents = [{ email: 'student@example.test', role: 'student' }];
     const UserModel = {
         async findOne(query) { return existingStudents.find((user) => query.email.test(user.email)) || null; },
-        async create(document) { created = document; existingStudents.push(document); return { _id: 'new-admin-id' }; }
+        async create(documents, options) { assert.ok(options.session); created = documents[0]; const user = { _id: 'new-admin-id', ...created }; existingStudents.push(user); return [user]; }
     };
 
     const result = await provisionAdmin({
         UserModel,
         passwordHasher: (password) => `test-hash:${password}`,
-        env: { INITIAL_ADMIN_EMAIL: 'WARDEN@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' }
+        env: { INITIAL_ADMIN_EMAIL: 'WARDEN@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' },
+        transaction: async (work) => work({ inTransaction: () => true }),
+        claims: {
+            assertEmailAvailable: async (details) => identityCalls.push({ method: 'email-available', ...details }),
+            acquireIndependentUserEmailClaim: async (details) => identityCalls.push({ method: 'admin-claim', ...details })
+        },
+        activityLogger: async (_text, _tone, details) => { assert.equal(details.required, true); assert.equal(details.actorType, 'system'); },
+        assertIdentityReady: () => true
     });
 
     assert.equal(result.created, true);
@@ -225,17 +251,17 @@ test('provisioning creates an administrator even when unrelated student accounts
 });
 
 test('provisioning refuses an email that already belongs to a student without changing it', async () => {
-    const existingUser = { _id: 'existing-student-id', role: 'student' };
+    const existingUser = { _id: 'existing-student-id', role: 'student', email: 'student@example.test' };
     let createCalled = false;
-    const UserModel = {
-        async findOne() { return existingUser; },
-        async create() { createCalled = true; throw new Error('Must not create or promote.'); }
-    };
+    const UserModel = { async create() { createCalled = true; throw new Error('Must not create or promote.'); } };
 
     const result = await provisionAdmin({
         UserModel,
         passwordHasher: () => 'unused',
-        env: { INITIAL_ADMIN_EMAIL: 'STUDENT@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' }
+        env: { INITIAL_ADMIN_EMAIL: 'STUDENT@example.test', INITIAL_ADMIN_PASSWORD: 'long-enough-test-password' },
+        transaction: async (work) => work({ inTransaction: () => true }),
+        claims: { assertEmailAvailable: async () => { throw Object.assign(new Error('owned'), { status: 409 }); } },
+        assertIdentityReady: () => true
     });
 
     assert.deepEqual(result, { created: false, reason: 'account-exists' });
@@ -277,16 +303,18 @@ test('legacy users without isActive can still log in', async () => {
         role: 'student',
         passwordHash: await hashPassword('legacy-pass')
     };
-    User.findOne = async () => user;
+    User.findOne = async (filter) => { assert.equal(filter.email, 'student@example.test'); return user; };
 
     try {
+        identityCalls.length = 0;
         const res = responseHarness();
-        await authController.login({ body: { email: user.email, password: 'legacy-pass' } }, res);
+        await authController.login({ body: { email: '  ＳＴＵＤＥＮＴ@Example.Test ', password: 'legacy-pass' } }, res);
         assert.equal(res.statusCode, 200);
         assert.equal(res.body.success, true);
         assert.equal(res.body.user.role, 'student');
         assert.ok(verifyToken(res.body.token));
         assert.equal(Object.hasOwn(res.body.user, 'passwordHash'), false);
+        assert.equal(identityCalls.some((call) => call.method === 'login-verify' && call.email === 'student@example.test'), true);
     } finally {
         User.findOne = originalFindOne;
     }
@@ -326,11 +354,13 @@ test('disabled users cannot log in and receive no token', async () => {
     });
 
     try {
+        identityCalls.length = 0;
         const res = responseHarness();
         await authController.login({ body: { email: 'disabled@example.test', password: 'correct-password' } }, res);
         assert.equal(res.statusCode, 401);
         assert.deepEqual(res.body, { success: false, message: 'Invalid email or password.' });
         assert.equal(Object.hasOwn(res.body, 'token'), false);
+        assert.equal(identityCalls.some((call) => call.method === 'login-verify'), false);
     } finally {
         User.findOne = originalFindOne;
     }
@@ -604,7 +634,8 @@ test('admin can generate codes for an eligible student without invalidating prio
         findUser: User.findOne,
         createCode: RegistrationCode.create,
         findUserById: User.findById,
-        activityCreate: Activity.create
+        activityCreate: Activity.create,
+        startSession: mongoose.startSession
     };
     const studentId = '507f1f77bcf86cd799439011';
     const adminId = '507f1f77bcf86cd799439012';
@@ -612,10 +643,12 @@ test('admin can generate codes for an eligible student without invalidating prio
     const storedCodes = [];
     const activityEntries = [];
     let requestedStudent;
-    Student.findById = async (id) => { requestedStudent = id; return student; };
-    User.findOne = async () => null;
-    RegistrationCode.create = async (document) => { storedCodes.push(document); return document; };
-    Activity.create = async (document) => { activityEntries.push(document); return {}; };
+    const session = makeTransactionSession();
+    mongoose.startSession = async () => session;
+    Student.findById = (id) => ({ session: async (received) => { requestedStudent = id; assert.equal(received, session); return student; } });
+    User.findOne = () => mockSessionQuery(null);
+    RegistrationCode.create = async (documents, options) => { assert.equal(options.session, session); storedCodes.push(documents[0]); return documents; };
+    Activity.create = async (documents, options) => { assert.equal(options.session, session); activityEntries.push(documents[0]); return documents; };
     User.findById = (id) => ({ select: async () => ({ _id: id, role: 'admin', isActive: true }) });
 
     const appForTest = express();
@@ -628,6 +661,7 @@ test('admin can generate codes for an eligible student without invalidating prio
         RegistrationCode.create = originals.createCode;
         User.findById = originals.findUserById;
         Activity.create = originals.activityCreate;
+        mongoose.startSession = originals.startSession;
     });
 
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
@@ -730,6 +764,7 @@ test('server does not listen or accept registration traffic when index readiness
         verifyIndexes: () => verifyIndexReadiness(incompleteCollections),
         verifyCounters: async () => true,
         verifyHousing: async () => true,
+        verifyIdentity: async () => true,
         disconnect: async () => { disconnectCalled = true; },
         listen: async () => { listenCalled = true; },
         port: 0
@@ -896,12 +931,13 @@ test('server verifies readiness in order and never listens after a failed prereq
         verifyIndexes: async () => { events.push('indexes'); },
         verifyCounters: async () => { events.push('counters'); },
         verifyHousing: async () => { events.push('housing'); },
+        verifyIdentity: async () => { events.push('identity'); },
         listen: async () => { events.push('listen'); return 'server'; },
         port: 0
     });
-    assert.deepEqual(events, ['connect', 'transactions', 'indexes', 'counters', 'housing', 'listen']);
+    assert.deepEqual(events, ['connect', 'transactions', 'indexes', 'counters', 'housing', 'identity', 'listen']);
 
-    for (const failureAt of ['transactions', 'indexes', 'counters', 'housing']) {
+    for (const failureAt of ['transactions', 'indexes', 'counters', 'housing', 'identity']) {
         const failedEvents = [];
         await assert.rejects(startServer({
             connect: async () => { failedEvents.push('connect'); },
@@ -920,6 +956,10 @@ test('server verifies readiness in order and never listens after a failed prereq
             verifyHousing: async () => {
                 failedEvents.push('housing');
                 if (failureAt === 'housing') throw new Error('housing readiness failed safely');
+            },
+            verifyIdentity: async () => {
+                failedEvents.push('identity');
+                if (failureAt === 'identity') throw new Error('identity readiness failed safely');
             },
             disconnect: async () => { failedEvents.push('disconnect'); },
             listen: async () => { failedEvents.push('listen'); },
@@ -960,11 +1000,12 @@ test('staff and students receive 403 when attempting to generate registration co
 });
 
 test('registration-code generation rejects nonexistent and already-linked students', async () => {
-    const originals = { findStudent: Student.findById, findUser: User.findOne, createCode: RegistrationCode.create };
+    const originals = { findStudent: Student.findById, findUser: User.findOne, createCode: RegistrationCode.create, startSession: mongoose.startSession };
     let currentStudent = null;
     let codeCreated = false;
-    Student.findById = async () => currentStudent;
-    User.findOne = async () => ({ _id: 'linked-user' });
+    mongoose.startSession = async () => makeTransactionSession();
+    Student.findById = () => mockSessionQuery(currentStudent);
+    User.findOne = () => mockSessionQuery({ _id: 'linked-user' });
     RegistrationCode.create = async () => { codeCreated = true; };
 
     try {
@@ -981,6 +1022,7 @@ test('registration-code generation rejects nonexistent and already-linked studen
         Student.findById = originals.findStudent;
         User.findOne = originals.findUser;
         RegistrationCode.create = originals.createCode;
+        mongoose.startSession = originals.startSession;
     }
 });
 
@@ -1030,6 +1072,7 @@ test('valid registration code creates a student account linked to its associated
     Activity.create = async (documents, options) => { activityDocument = documents[0]; activityOptions = options; return []; };
 
     try {
+        identityCalls.length = 0;
         const res = responseHarness();
         await authController.register({ body: { registrationCode: plaintext, email: student.email, password: 'strong-passphrase' } }, res);
         assert.equal(res.statusCode, 201);
@@ -1045,6 +1088,8 @@ test('valid registration code creates a student account linked to its associated
         assert.equal(activityDocument.resourceType, 'user');
         assert.equal(activityDocument.resourceId, 'new-user-id');
         assert.doesNotMatch(JSON.stringify(activityDocument), /strong-passphrase|valid-registration-code/);
+        assert.equal(identityCalls.some((call) => call.method === 'email-validate' && call.session === session), true);
+        assert.equal(identityCalls.some((call) => call.method === 'email-attach' && call.session === session && String(call.userId) === 'new-user-id'), true);
     } finally {
         User.findOne = originals.userFindOne;
         User.create = originals.userCreate;
@@ -1092,7 +1137,8 @@ test('registration rejects duplicate email, missing fields, submitted student ID
         studentFind: Student.findById,
         codeFind: RegistrationCode.findOne,
         codeConsume: RegistrationCode.findOneAndUpdate,
-        startSession: mongoose.startSession
+        startSession: mongoose.startSession,
+        validateEmailOwnership: identityClaims.validateEmailOwnership
     };
     const student = { _id: '507f1f77bcf86cd799439011', name: 'Student', email: 'student@example.test' };
     const code = { _id: 'code-record-id', studentId: student._id };
@@ -1101,7 +1147,11 @@ test('registration rejects duplicate email, missing fields, submitted student ID
     mongoose.startSession = async () => session;
     RegistrationCode.findOne = () => ({ select() { return this; }, session: async () => code });
     Student.findById = () => mockSessionQuery(student);
-    User.findOne = (query) => mockSessionQuery(query.email ? { _id: 'existing-user' } : null);
+    User.findOne = () => mockSessionQuery(null);
+    identityClaims.validateEmailOwnership = async ({ linkedUserId }) => {
+        if (linkedUserId === null) throw Object.assign(new Error('identity already owned'), { status: 409 });
+        return true;
+    };
     RegistrationCode.findOneAndUpdate = () => ({ session: async () => { consumeCalls += 1; return code; } });
 
     try {
@@ -1129,6 +1179,7 @@ test('registration rejects duplicate email, missing fields, submitted student ID
         RegistrationCode.findOne = originals.codeFind;
         RegistrationCode.findOneAndUpdate = originals.codeConsume;
         mongoose.startSession = originals.startSession;
+        identityClaims.validateEmailOwnership = originals.validateEmailOwnership;
     }
 });
 
@@ -1640,7 +1691,7 @@ test('database schemas declare canonical housing references and query-supporting
 });
 
 test('development seed rejects partially populated collections before making writes', async () => {
-    const models = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity };
+    const models = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity, IdentityClaim: require('../models/IdentityClaim') };
     const originals = {
         nodeEnv: process.env.NODE_ENV,
         methods: Object.fromEntries(Object.values(models).map((model) => [model.modelName, model.countDocuments]))
@@ -2608,9 +2659,12 @@ test('Mongoose 9 accepts multi-Bed transactional creation only with ordered inse
 });
 
 test('Admin and Staff Student creation rejects malformed emails and stores normalized valid emails', async () => {
-    const originals = { save: Student.prototype.save, activity: Activity.create };
+    const originals = { save: Student.prototype.save, activity: Activity.create, startSession: mongoose.startSession };
+    const session = makeTransactionSession();
+    mongoose.startSession = async () => session;
     const savedStudents = [];
-    Student.prototype.save = async function save() {
+    Student.prototype.save = async function save(options) {
+        assert.equal(options.session, session);
         savedStudents.push(this.toObject());
         return this;
     };
@@ -2619,7 +2673,7 @@ test('Admin and Staff Student creation rejects malformed emails and stores norma
         const createStudent = require('../controllers/studentController').createStudent;
         const valid = responseHarness();
         await createStudent({
-            user: { role: 'staff' },
+            user: { _id: new mongoose.Types.ObjectId(), role: 'staff' },
             body: {
                 name: 'Email Validation Student',
                 registrationNumber: 'EMAIL-VALID-1',
@@ -2631,6 +2685,9 @@ test('Admin and Staff Student creation rejects malformed emails and stores norma
         assert.equal(valid.statusCode, 201);
         assert.equal(savedStudents.length, 1);
         assert.equal(savedStudents[0].email, 'mixed.case@example.test');
+        assert.equal(savedStudents[0].registrationNumberKey, 'email-valid-1');
+        assert.equal(identityCalls.some((call) => call.method === 'registration' && call.session === session), true);
+        assert.equal(identityCalls.some((call) => call.method === 'email' && call.session === session), true);
 
         for (const [index, email] of ['not-an-email', 'has space@example.test', 'name@invalid', '', null].entries()) {
             const invalid = responseHarness();
@@ -2651,6 +2708,7 @@ test('Admin and Staff Student creation rejects malformed emails and stores norma
     } finally {
         Student.prototype.save = originals.save;
         Activity.create = originals.activity;
+        mongoose.startSession = originals.startSession;
     }
 });
 
@@ -2898,40 +2956,49 @@ test('admin and staff retain access to operational list reads', async (t) => {
     }
 });
 
-test('admin can create Staff with a hashed password and receives no credential fields', async (t) => {
+test('admin can create an explicitly selected institutional role with a hashed password and no credential fields', async (t) => {
     const api = createRoleApi(t, 'admin');
-    const originals = { findOne: User.findOne, create: User.create, activity: Activity.create };
+    const originals = { findOne: User.findOne, studentFindOne: Student.findOne, create: User.create, activity: Activity.create, startSession: mongoose.startSession };
     const id = new mongoose.Types.ObjectId();
     let inserted;
     let activity;
     User.findOne = async (filter) => { assert.equal(filter.email, 'new.staff@example.com'); return null; };
-    User.create = async (document) => { inserted = document; return { _id: id, ...document, createdAt: new Date('2025-01-01T00:00:00Z') }; };
-    Activity.create = async (document) => { activity = document; };
+    Student.findOne = () => ({ select: () => ({ lean: async () => null }) });
+    User.create = async (documents, options) => {
+        assert.equal(options.session.marker, 'account-create');
+        inserted = documents[0];
+        return [{ _id: id, ...inserted, createdAt: new Date('2025-01-01T00:00:00Z') }];
+    };
+    Activity.create = async (documents, options) => { assert.equal(options.session.marker, 'account-create'); activity = documents[0]; };
+    mongoose.startSession = async () => ({ ...makeTransactionSession({}), marker: 'account-create' });
     try {
         const response = await api.request('/api/accounts/staff', {
             method: 'POST',
-            body: JSON.stringify({ name: 'New Staff', email: ' New.Staff@Example.com ', password: 'secure-passphrase-2026' })
+            body: JSON.stringify({ name: 'New Warden', email: ' New.Staff@Example.com ', password: 'secure-passphrase-2026', role: 'warden' })
         });
         const body = await response.json();
         assert.equal(response.status, 201);
-        assert.equal(inserted.role, 'staff');
+        assert.equal(inserted.role, 'warden');
         assert.equal(inserted.isActive, true);
         assert.notEqual(inserted.passwordHash, 'secure-passphrase-2026');
         assert.equal(await verifyPassword('secure-passphrase-2026', inserted.passwordHash), true);
         assert.deepEqual(body.data, {
-            _id: String(id), name: 'New Staff', email: 'new.staff@example.com', role: 'staff',
+            _id: String(id), name: 'New Warden', email: 'new.staff@example.com', role: 'warden',
             isActive: true, createdAt: '2025-01-01T00:00:00.000Z'
         });
         assert.equal(JSON.stringify(body).includes('passwordHash'), false);
         assert.equal(JSON.stringify(body).includes('secure-passphrase-2026'), false);
-        assert.equal(activity.action, 'staff_account.create');
+        assert.equal(activity.action, 'institutional_account.create');
         assert.equal(activity.actorRole, 'admin');
         assert.equal(String(activity.resourceId), String(id));
+        assert.equal(activity.required, undefined);
         assert.equal(JSON.stringify(activity).includes('secure-passphrase-2026'), false);
     } finally {
         User.findOne = originals.findOne;
+        Student.findOne = originals.studentFindOne;
         User.create = originals.create;
         Activity.create = originals.activity;
+        mongoose.startSession = originals.startSession;
     }
 });
 
@@ -2944,7 +3011,7 @@ test('staff creation rejects non-string and out-of-range new passwords before ac
         for (const password of ['a'.repeat(14), 'a'.repeat(129), 123456789012345, { value: 'a'.repeat(20) }]) {
             const response = await api.request('/api/accounts/staff', {
                 method: 'POST',
-                body: JSON.stringify({ name: 'New Staff', email: 'new@example.com', password })
+                body: JSON.stringify({ name: 'New Staff', email: 'new@example.com', password, role: 'warden' })
             });
             assert.equal(response.status, 400);
             assert.match((await response.json()).message, /15 to 128/);
@@ -2972,25 +3039,38 @@ test('Staff and Students cannot create, list, or disable accounts; unauthenticat
     assert.equal(unauthenticated.status, 401);
 });
 
-test('staff creation rejects client-supplied roles and duplicate email addresses', async (t) => {
+test('institutional account creation rejects unsupported roles and duplicate email addresses', async (t) => {
     const api = createRoleApi(t, 'admin');
-    const originals = { findOne: User.findOne, create: User.create };
+    const originals = { findOne: User.findOne, studentFindOne: Student.findOne, create: User.create, assertEmailAvailable: identityClaims.assertEmailAvailable, startSession: mongoose.startSession };
+    mongoose.startSession = async () => makeTransactionSession();
     let createCalls = 0;
-    User.findOne = async (filter) => filter.email === 'taken@example.com' ? { _id: new mongoose.Types.ObjectId() } : null;
-    User.create = async () => { createCalls += 1; throw Object.assign(new Error('duplicate'), { code: 11000 }); };
+    identityClaims.assertEmailAvailable = async ({ email }) => {
+        if (email === 'taken@example.com') throw Object.assign(new Error('reserved'), { status: 409 });
+        return true;
+    };
+    User.create = async () => { createCalls += 1; return [{ _id: new mongoose.Types.ObjectId(), email: 'ok@example.test' }]; };
     try {
         const escalation = await api.request('/api/accounts/staff', {
-            method: 'POST', body: JSON.stringify({ name: 'Admin Try', email: 'admin.try@example.com', password: 'abcdef', role: 'admin' })
+            method: 'POST', body: JSON.stringify({ name: 'Admin Try', email: 'admin.try@example.com', password: 'secure-passphrase-2026', role: 'admin' })
         });
         assert.equal(escalation.status, 400);
+        for (const role of ['student', 'applicant', 'staff', 'unknown']) {
+            const rejectedRole = await api.request('/api/accounts/staff', {
+                method: 'POST', body: JSON.stringify({ name: 'Role Try', email: `${role}@example.test`, password: 'secure-passphrase-2026', role })
+            });
+            assert.equal(rejectedRole.status, 400, role);
+        }
         const duplicate = await api.request('/api/accounts/staff', {
-            method: 'POST', body: JSON.stringify({ name: 'Taken', email: 'taken@example.com', password: 'secure-passphrase-2026' })
+            method: 'POST', body: JSON.stringify({ name: 'Taken', email: 'taken@example.com', password: 'secure-passphrase-2026', role: 'office_staff' })
         });
         assert.equal(duplicate.status, 409);
         assert.equal(createCalls, 0);
     } finally {
         User.findOne = originals.findOne;
+        Student.findOne = originals.studentFindOne;
         User.create = originals.create;
+        identityClaims.assertEmailAvailable = originals.assertEmailAvailable;
+        mongoose.startSession = originals.startSession;
     }
 });
 
@@ -2998,22 +3078,24 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
     const api = createRoleApi(t, 'admin');
     const originals = {
         findOne: User.findOne,
+        studentFindOne: Student.findOne,
+        startSession: mongoose.startSession,
         create: User.create,
         findOneAndUpdate: User.findOneAndUpdate,
         updateOne: User.updateOne,
         deleteOne: User.deleteOne,
         deleteMany: User.deleteMany
     };
+    mongoose.startSession = async () => makeTransactionSession();
     let lookupCalls = 0;
     let createCalls = 0;
     let unintendedWrites = 0;
-    User.findOne = async (filter) => {
-        lookupCalls += 1;
-        assert.deepEqual(filter, { email: 'race@example.com' });
-        return null;
-    };
-    User.create = async () => {
+    User.findOne = async () => { lookupCalls += 1; return null; };
+    Student.findOne = () => ({ select: () => ({ lean: async () => null }) });
+    User.create = async (documents, options) => {
         createCalls += 1;
+        assert.equal(documents[0].role, 'office_staff');
+        assert.ok(options.session);
         throw Object.assign(new Error('duplicate key'), { code: 11000 });
     };
     User.findOneAndUpdate = User.updateOne = User.deleteOne = User.deleteMany = async () => {
@@ -3022,11 +3104,11 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
     try {
         const response = await api.request('/api/accounts/staff', {
             method: 'POST',
-            body: JSON.stringify({ name: 'Race Staff', email: 'Race@Example.com', password: 'secure-passphrase-2026' })
+            body: JSON.stringify({ name: 'Race Staff', email: 'Race@Example.com', password: 'secure-passphrase-2026', role: 'office_staff' })
         });
         const body = await response.json();
         assert.equal(response.status, 409);
-        assert.equal(lookupCalls, 1);
+        assert.equal(lookupCalls, 0);
         assert.equal(createCalls, 1);
         assert.equal(unintendedWrites, 0);
         const serialized = JSON.stringify(body);
@@ -3036,6 +3118,8 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
         assert.equal(serialized.includes('secure-passphrase-2026'), false);
     } finally {
         User.findOne = originals.findOne;
+        Student.findOne = originals.studentFindOne;
+        mongoose.startSession = originals.startSession;
         User.create = originals.create;
         User.findOneAndUpdate = originals.findOneAndUpdate;
         User.updateOne = originals.updateOne;
@@ -3044,12 +3128,18 @@ test('Staff creation returns 409 when User.create encounters a duplicate-key rac
     }
 });
 
-test('admin can list only safe Staff account fields and active status', async (t) => {
+test('admin can list only safe institutional staff roles and active status', async (t) => {
     const api = createRoleApi(t, 'admin');
     const originalFind = User.find;
     let filter;
     let projection;
-    const rows = [{ _id: new mongoose.Types.ObjectId(), name: 'Staff One', email: 'one@example.com', passwordHash: 'secret-hash', role: 'staff', isActive: false }];
+    const rows = [
+        { _id: new mongoose.Types.ObjectId(), name: 'Legacy Staff', email: 'legacy@example.com', passwordHash: 'secret-hash', role: 'staff', isActive: false },
+        { _id: new mongoose.Types.ObjectId(), name: 'Warden One', email: 'warden@example.com', passwordHash: 'secret-hash', role: 'warden', isActive: true },
+        { _id: new mongoose.Types.ObjectId(), name: 'Office One', email: 'office@example.com', passwordHash: 'secret-hash', role: 'office_staff', isActive: false },
+        { _id: new mongoose.Types.ObjectId(), name: 'Security One', email: 'security@example.com', passwordHash: 'secret-hash', role: 'security_staff', isActive: true },
+        { _id: new mongoose.Types.ObjectId(), name: 'Management One', email: 'management@example.com', passwordHash: 'secret-hash', role: 'university_management', isActive: true }
+    ];
     User.find = (query) => {
         filter = query;
         return { select(fields) { projection = fields; return { sort: async () => rows }; } };
@@ -3058,10 +3148,10 @@ test('admin can list only safe Staff account fields and active status', async (t
         const response = await api.request('/api/accounts/staff');
         const body = await response.json();
         assert.equal(response.status, 200);
-        assert.deepEqual(filter, { role: 'staff' });
+        assert.deepEqual(filter, { role: { $in: ['warden', 'office_staff', 'security_staff', 'university_management', 'staff'] } });
         assert.equal(projection.includes('passwordHash'), false);
-        assert.equal(body.data.length, 1);
-        assert.equal(body.data[0].role, 'staff');
+        assert.equal(body.data.length, 5);
+        assert.deepEqual(new Set(body.data.map(({ role }) => role)), new Set(['staff', 'warden', 'office_staff', 'security_staff', 'university_management']));
         assert.equal(body.data[0].isActive, false);
         assert.equal(JSON.stringify(body).includes('secret-hash'), false);
     } finally {
@@ -3069,29 +3159,38 @@ test('admin can list only safe Staff account fields and active status', async (t
     }
 });
 
-test('admin can disable Staff without deleting historical records or changing Admin accounts', async (t) => {
+test('admin can disable institutional and legacy staff without deleting history or changing Admin accounts', async (t) => {
     const api = createRoleApi(t, 'admin');
-    const originals = { findOneAndUpdate: User.findOneAndUpdate, studentDelete: Student.deleteMany, checkInDelete: CheckInRecord.deleteMany, paymentDelete: Payment.deleteMany, ticketDelete: MaintenanceTicket.deleteMany, activity: Activity.create };
+    const originals = { startSession: mongoose.startSession, findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate, validateEmailOwnership: identityClaims.validateEmailOwnership, studentDelete: Student.deleteMany, checkInDelete: CheckInRecord.deleteMany, paymentDelete: Payment.deleteMany, ticketDelete: MaintenanceTicket.deleteMany, activity: Activity.create };
     const targetId = new mongoose.Types.ObjectId();
     let filter;
     let update;
     let options;
     const history = { students: [{ id: 's1' }], checkIns: [{ id: 'c1' }], payments: [{ id: 'p1' }], tickets: [{ id: 'm1' }] };
     let historyDeleteCalls = 0;
-    Activity.create = async () => ({});
+    let activity;
+    const session = { ...makeTransactionSession({}), marker: 'account-disable' };
+    mongoose.startSession = async () => session;
+    User.findOne = () => mockSessionQuery({ _id: targetId, email: 'one@example.com', role: 'warden' });
+    identityClaims.validateEmailOwnership = async ({ session: received }) => { assert.equal(received, session); };
+    Activity.create = async (documents, options) => { assert.equal(options.session, session); activity = documents[0]; };
     User.findOneAndUpdate = (query, change, opts) => {
         filter = query; update = change; options = opts;
-        return { select: async () => ({ _id: targetId, name: 'Staff One', email: 'one@example.com', role: 'staff', isActive: false }) };
+        assert.equal(opts.session, session);
+        return { select: async () => ({ _id: targetId, name: 'Warden One', email: 'one@example.com', role: 'warden', isActive: false }) };
     };
     Student.deleteMany = CheckInRecord.deleteMany = Payment.deleteMany = MaintenanceTicket.deleteMany = async () => { historyDeleteCalls += 1; };
     try {
         const response = await api.request(`/api/accounts/staff/${targetId}/disable`, { method: 'PATCH' });
         const body = await response.json();
         assert.equal(response.status, 200);
-        assert.deepEqual(filter, { _id: String(targetId), role: 'staff' });
+        assert.deepEqual(filter, { _id: String(targetId), role: { $in: ['warden', 'office_staff', 'security_staff', 'university_management', 'staff'] }, isActive: { $ne: false } });
         assert.deepEqual(update, { $set: { isActive: false } });
         assert.equal(options.new, true);
         assert.equal(body.data.isActive, false);
+        assert.equal(body.data.role, 'warden');
+        assert.equal(activity.action, 'institutional_account.disable');
+        assert.equal(activity.required, undefined);
         assert.equal(historyDeleteCalls, 0);
         assert.equal(Object.values(history).flat().length, 4);
 
@@ -3099,6 +3198,9 @@ test('admin can disable Staff without deleting historical records or changing Ad
         assert.equal(selfDisable.status, 400);
     } finally {
         User.findOneAndUpdate = originals.findOneAndUpdate;
+        User.findOne = originals.findOne;
+        identityClaims.validateEmailOwnership = originals.validateEmailOwnership;
+        mongoose.startSession = originals.startSession;
         Student.deleteMany = originals.studentDelete;
         CheckInRecord.deleteMany = originals.checkInDelete;
         Payment.deleteMany = originals.paymentDelete;
@@ -4032,6 +4134,7 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         allotmentExists: Allotment.exists,
         allotmentSave: Allotment.prototype.save,
         userUpdate: User.updateOne,
+        userFindOneAndUpdate: User.findOneAndUpdate,
         activity: Activity.create
     };
     let activeAllotment = student.roomNumber ? {
@@ -4115,6 +4218,10 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         assert.ok(options.session);
         return { acknowledged: true };
     };
+    User.findOneAndUpdate = async (_filter, _update, options) => {
+        assert.ok(options.session);
+        return { _id: options.session?.mockLinkedUserId || new mongoose.Types.ObjectId(), role: 'student' };
+    };
     Activity.create = async () => [];
     student.set = function set(updates) { Object.assign(this, updates); };
     student.save = async ({ session }) => { assert.ok(session); return student; };
@@ -4142,6 +4249,7 @@ const runStudentUpdateWithMocks = async ({ student, rooms, body, role = 'staff',
         Allotment.exists = originals.allotmentExists;
         Allotment.prototype.save = originals.allotmentSave;
         User.updateOne = originals.userUpdate;
+        User.findOneAndUpdate = originals.userFindOneAndUpdate;
         Activity.create = originals.activity;
     }
 };
@@ -4289,7 +4397,7 @@ test('Student update ownership and role restrictions remain enforced (mocked)', 
 const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', userUpdateError } = {}) => {
     const originals = {
         startSession: mongoose.startSession,
-        studentUpdate: Student.findOneAndUpdate,
+        studentFind: Student.findById,
         userUpdate: User.findOneAndUpdate,
         activityCreate: Activity.create
     };
@@ -4301,6 +4409,7 @@ const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', user
     let userUpdateSession;
     let sessionEnded = false;
     const session = {
+        mockLinkedUserId: userId,
         async withTransaction(callback) {
             const before = { ...state };
             inTransaction = true;
@@ -4315,17 +4424,26 @@ const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', user
         },
         async endSession() { sessionEnded = true; }
     };
+    const current = {
+        _id: studentId,
+        email: state.studentEmail,
+        isArchived: false,
+        async save(options) {
+            assert.equal(inTransaction, true);
+            assert.equal(options.session, session);
+            state.studentEmail = this.email;
+            return this;
+        }
+    };
 
     mongoose.startSession = async () => session;
-    Student.findOneAndUpdate = async (filter, update, options) => {
+    Student.findById = (id) => ({ session: async (receivedSession) => {
         assert.equal(inTransaction, true);
-        assert.deepEqual(filter, { _id: studentId });
-        assert.deepEqual(update, { $set: { email: 'new.student@example.test' } });
-        studentUpdateSession = options.session;
+        assert.equal(String(id), String(studentId));
+        studentUpdateSession = receivedSession;
         assert.equal(studentUpdateSession, session);
-        state.studentEmail = update.$set.email;
-        return { _id: studentId, email: state.studentEmail };
-    };
+        return current;
+    } });
     User.findOneAndUpdate = async (filter, update, options) => {
         assert.equal(inTransaction, true);
         assert.deepEqual(filter, { _id: userId, studentId, role: 'student' });
@@ -4340,7 +4458,7 @@ const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', user
     Activity.create = async (documents, options) => {
         assert.equal(inTransaction, true);
         assert.equal(options.session, session);
-        assert.equal(documents[0].action, 'student.contact.update');
+        assert.ok(['student.contact.update', 'identity.email.replace'].includes(documents[0].action));
         return [];
     };
 
@@ -4354,7 +4472,7 @@ const runStudentEmailSyncWithMocks = async ({ userUpdateResult = 'matched', user
         return { response, state, studentId, userId, studentUpdateSession, userUpdateSession, session, sessionEnded };
     } finally {
         mongoose.startSession = originals.startSession;
-        Student.findOneAndUpdate = originals.studentUpdate;
+        Student.findById = originals.studentFind;
         User.findOneAndUpdate = originals.userUpdate;
         Activity.create = originals.activityCreate;
     }

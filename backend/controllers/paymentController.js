@@ -12,7 +12,7 @@ const getPayments = async (req, res) => {
             const payments = await Payment.find({ studentId: req.user.studentId }).sort({ createdAt: -1 });
             return res.status(200).json({ success: true, count: payments.length, data: payments });
         }
-        if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+        if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff')) return;
         const payments = await Payment.find().sort({ createdAt: -1 });
         res.status(200).json({ success: true, count: payments.length, data: payments });
     } catch (error) {
@@ -21,7 +21,7 @@ const getPayments = async (req, res) => {
 };
 
 const createPayment = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff')) return;
     try {
         const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
         if (Object.prototype.hasOwnProperty.call(body, 'transactionId')) {
@@ -76,7 +76,7 @@ const createPayment = async (req, res) => {
 };
 
 const updatePaymentStatus = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff')) return;
     try {
         const { status } = req.body;
         if (!['Paid', 'Overdue', 'Upcoming'].includes(status)) {

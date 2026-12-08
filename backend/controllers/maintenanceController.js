@@ -24,7 +24,7 @@ const getTickets = async (req, res) => {
             const tickets = await MaintenanceTicket.find({ studentId: req.user.studentId }).sort({ createdAt: -1 });
             return res.status(200).json({ success: true, count: tickets.length, data: tickets });
         }
-        if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+        if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff')) return;
         const tickets = await MaintenanceTicket.find().sort({ createdAt: -1 });
         res.status(200).json({ success: true, count: tickets.length, data: tickets });
     } catch (error) {
@@ -33,7 +33,7 @@ const getTickets = async (req, res) => {
 };
 
 const createTicket = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff', 'student')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff', 'student')) return;
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
     if (!body) return invalidFields(res);
 
@@ -91,7 +91,7 @@ const createTicket = async (req, res) => {
 };
 
 const updateTicket = async (req, res) => {
-    if (denyUnlessRole(req, res, 'admin', 'staff')) return;
+    if (denyUnlessRole(req, res, 'admin', 'warden', 'office_staff', 'staff')) return;
     if (!isObjectIdString(req.params.id)) {
         return res.status(400).json({ success: false, message: 'Invalid maintenance request ID.' });
     }

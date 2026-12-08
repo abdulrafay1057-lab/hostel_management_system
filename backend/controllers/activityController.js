@@ -9,7 +9,7 @@ const getActivity = async (req, res) => {
             ? Math.min(requestedLimit, 100)
             : 50;
         const items = await Activity.find()
-            .select('_id text tone actorId actorName actorRole action resourceType resourceId createdAt')
+            .select('_id text tone actorId actorType actorName actorRole action resourceType resourceId verificationDescription createdAt')
             .sort({ createdAt: -1, _id: -1 })
             .limit(limit);
         const data = items.map((item) => ({
@@ -17,11 +17,13 @@ const getActivity = async (req, res) => {
             text: item.text,
             tone: item.tone,
             actorId: item.actorId,
+            actorType: item.actorType,
             actorName: item.actorName,
             actorRole: item.actorRole,
             action: item.action,
             resourceType: item.resourceType,
             resourceId: item.resourceId,
+            verificationDescription: item.verificationDescription,
             createdAt: item.createdAt
         }));
         res.status(200).json({ success: true, count: data.length, data });

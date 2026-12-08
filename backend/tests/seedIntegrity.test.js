@@ -1,8 +1,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { spawnSync } = require('node:child_process');
 const seedDatabase = require('../seed');
 
-const collectionNames = ['Hostel', 'Student', 'Room', 'Bed', 'Allotment', 'Payment', 'MaintenanceTicket', 'Activity'];
+const collectionNames = ['Hostel', 'Student', 'Room', 'Bed', 'Allotment', 'Payment', 'MaintenanceTicket', 'Activity', 'IdentityClaim'];
+const preflightCollectionNames = collectionNames.filter((name) => name !== 'Activity');
+const migrationActivity = { _id: 'preserved-migration-activity', action: 'identity.migration.complete' };
 
 const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
     const state = Object.fromEntries(collectionNames.map((name) => [name, [...(initial[name] || [])]]));
@@ -19,14 +22,20 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
 
     const models = Object.fromEntries(collectionNames.map((name) => [name, {
         async countDocuments(filter, options) {
-            assert.deepEqual(filter, {});
             assert.equal(options.session, session);
+            if (name !== 'Activity') assert.deepEqual(filter, {});
             events.push(`count-start:${name}`);
             activeCountQueries += 1;
             maxConcurrentCountQueries = Math.max(maxConcurrentCountQueries, activeCountQueries);
             await Promise.resolve();
             activeCountQueries -= 1;
             events.push(`count-end:${name}`);
+            if (name === 'Activity') {
+                const isMigrationEvent = filter.action === 'identity.migration.complete';
+                return [...state[name], ...staged[name]].filter((row) => isMigrationEvent
+                    ? row.action === 'identity.migration.complete'
+                    : row.action !== 'identity.migration.complete').length;
+            }
             return state[name].length + staged[name].length;
         },
         async insertMany(rows, options) {
@@ -34,7 +43,8 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
             calls.push(name);
             events.push(`insert:${name}`);
             if (failOnInsert === name) throw new Error(`controlled ${name} write failure`);
-            staged[name].push(...rows.map((row) => ({ ...row })));
+            const insertedRows = rows.map((row) => ({ ...row }));
+            staged[name].push(...insertedRows);
             if (name === 'Student') {
                 staged[name] = staged[name].map((row, index) => ({
                     ...row,
@@ -42,7 +52,7 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
                 }));
                 return staged[name];
             }
-            return staged[name];
+            return insertedRows;
         }
     }]));
     models.Hostel.create = async (rows, options) => models.Hostel.insertMany(rows, options);
@@ -69,7 +79,29 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
         throw new TypeError('unexpected identifier kind');
     };
 
-    return { state, staged, models, calls, events, runTransaction, allocate, get maxConcurrentCountQueries() { return maxConcurrentCountQueries; } };
+    const claims = {
+        async acquireStudentRegistrationClaim({ studentId, registrationNumber, session: claimSession }) {
+            assert.equal(claimSession, session);
+            const claim = { _id: `reg-claim-${staged.IdentityClaim.length + 1}`, kind: 'student_registration', normalizedValue: registrationNumber.toLowerCase(), ownerType: 'student', ownerId: studentId };
+            staged.IdentityClaim.push(claim);
+            return claim;
+        },
+        async acquireStudentEmailClaim({ studentId, email, session: claimSession }) {
+            assert.equal(claimSession, session);
+            const claim = { _id: `email-claim-${staged.IdentityClaim.length + 1}`, kind: 'email', normalizedValue: email, ownerType: 'student', ownerId: studentId };
+            staged.IdentityClaim.push(claim);
+            return claim;
+        }
+    };
+    const activityLogger = async (text, tone, options) => {
+        assert.equal(options.session, session);
+        assert.equal(options.required, true);
+        const record = { _id: `activity-${staged.Activity.length + 1}`, text, tone, action: options.action };
+        staged.Activity.push(record);
+        return record;
+    };
+
+    return { state, staged, models, calls, events, runTransaction, allocate, claims, activityLogger, get maxConcurrentCountQueries() { return maxConcurrentCountQueries; } };
 };
 
 const seed = async (harness, nodeEnv = 'development') => {
@@ -79,7 +111,10 @@ const seed = async (harness, nodeEnv = 'development') => {
         return await seedDatabase({
             models: harness.models,
             runTransaction: harness.runTransaction,
-            allocate: harness.allocate
+            allocate: harness.allocate,
+            claims: harness.claims,
+            activityLogger: harness.activityLogger,
+            assertIdentityReady: () => true
         });
     } finally {
         if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
@@ -93,7 +128,11 @@ test('development seeding on an empty database keeps student assignments and roo
 
     assert.equal(result.seeded, true);
     assert.equal(harness.maxConcurrentCountQueries, 1, 'collection preflight reads are sequential on the transaction session');
-    assert.deepEqual(harness.events.slice(0, collectionNames.length * 2), collectionNames.flatMap((name) => [`count-start:${name}`, `count-end:${name}`]));
+    const preflightEvents = [
+        ...preflightCollectionNames.flatMap((name) => [`count-start:${name}`, `count-end:${name}`]),
+        'count-start:Activity', 'count-end:Activity', 'count-start:Activity', 'count-end:Activity'
+    ];
+    assert.deepEqual(harness.events.slice(0, preflightEvents.length), preflightEvents);
     for (const name of collectionNames) assert.equal(result.createdIds[name].length, harness.state[name].length);
     const students = harness.state.Student;
     const hostel = harness.state.Hostel[0];
@@ -121,6 +160,33 @@ test('development seeding on an empty database keeps student assignments and roo
         'TX-1043', 'TX-1044', 'TX-1045', 'TX-1046', 'TX-1047', 'TX-1048', 'TX-1049', 'TX-1050'
     ]);
     assert.deepEqual(harness.state.MaintenanceTicket.map((ticket) => ticket.ticketId), ['MR-32', 'MR-33', 'MR-34', 'MR-35', 'MR-36']);
+});
+
+test('empty seeding preserves the single completed identity migration Activity', async () => {
+    const harness = makeHarness({ initial: { Activity: [migrationActivity] } });
+    const result = await seed(harness);
+
+    assert.equal(result.seeded, true);
+    assert.deepEqual(harness.state.Activity.filter((row) => row.action === 'identity.migration.complete'), [migrationActivity]);
+    const seededActivities = harness.state.Activity.filter((row) => row.action !== 'identity.migration.complete');
+    assert.equal(seededActivities.length, 20);
+    assert.equal(seededActivities.filter((row) => !row.action).length, 4);
+    assert.equal(seededActivities.filter((row) => row.action?.startsWith('identity.')).length, 16);
+    assert.ok(!result.createdIds.Activity.includes(migrationActivity._id));
+});
+
+test('seeding rejects unrelated or duplicate migration Activity before writes', async (t) => {
+    for (const activityRows of [
+        [{ _id: 'unrelated-activity', action: 'room.create' }],
+        [migrationActivity, { _id: 'second-migration-activity', action: 'identity.migration.complete' }]
+    ]) {
+        await t.test(`rejects ${activityRows.length} pre-existing Activity record(s)`, async () => {
+            const harness = makeHarness({ initial: { Activity: activityRows } });
+            await assert.rejects(seed(harness), { code: 'HMS_SEED_UNSAFE_STATE' });
+            assert.deepEqual(harness.calls, []);
+            assert.deepEqual(harness.state.Activity, activityRows);
+        });
+    }
 });
 
 test('partially populated databases are rejected before any seed writes', async () => {
@@ -168,4 +234,37 @@ test('sample seeding remains explicitly development-only', async () => {
     const harness = makeHarness();
     await assert.rejects(seed(harness, 'test'), /restricted to NODE_ENV=development/);
     assert.deepEqual(harness.calls, []);
+});
+
+test('development seed CLI accepts only the verified local development database identity', () => {
+    const assertTarget = seedDatabase.assertDevelopmentSeedTarget;
+    const connection = { name: 'hostel_management_system', host: '127.0.0.1', port: 27017, db: { databaseName: 'hostel_management_system' } };
+    assert.equal(assertTarget({
+        uri: 'mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs',
+        env: { NODE_ENV: 'development' }, connection
+    }), true);
+    for (const uri of [
+        'mongodb://127.0.0.1:27018/hostel_management_system?replicaSet=hmsTestRs',
+        'mongodb://127.0.0.1:27017/hms_test_integration?replicaSet=hmsDevRs',
+        'mongodb://localhost:27017/hostel_management_system?replicaSet=hmsDevRs'
+    ]) assert.throws(() => assertTarget({ uri, env: { NODE_ENV: 'development' }, connection }), /target verification failed|restricted/i);
+    assert.throws(() => assertTarget({
+        uri: 'mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs', env: { NODE_ENV: 'test' }, connection
+    }), /target verification failed/i);
+});
+
+test('development seed CLI rejects an unapproved URI before opening a MongoDB connection', () => {
+    const result = spawnSync(process.execPath, ['backend/seed.js'], {
+        cwd: require('node:path').resolve(__dirname, '../..'),
+        encoding: 'utf8',
+        env: {
+            ...process.env,
+            NODE_ENV: 'development',
+            JWT_SECRET: 'offline-seed-test-secret-value-32-bytes',
+            MONGO_URI: 'mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs'
+        }
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /restricted to the verified local hmsDevRs development database/i);
+    assert.doesNotMatch(result.stdout + result.stderr, /MongoDB connected successfully/i);
 });

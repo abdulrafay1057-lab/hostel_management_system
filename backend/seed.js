@@ -7,9 +7,14 @@ const Activity = require('./models/Activity');
 const Hostel = require('./models/Hostel');
 const Bed = require('./models/Bed');
 const Allotment = require('./models/Allotment');
+const IdentityClaim = require('./models/IdentityClaim');
 const { generateBedLabels } = require('./utils/bedLabels');
 const { withTransaction } = require('./utils/transactions');
 const { allocateIdentifier } = require('./utils/identifiers');
+const identityClaims = require('./utils/identityClaims');
+const logActivity = require('./utils/logActivity');
+const { normalizeRegistrationNumberKey, normalizeEmailKey } = require('./utils/canonicalIdentity');
+const { assertIdentityReady: defaultAssertIdentityReady } = require('./config/identityReadiness');
 
 const sampleStudents = [
     { name: 'Amara Okafor', registrationNumber: 'REG-2201', email: 'amara.okafor@uni.edu', phone: '+1 555-0101', department: 'Computer Science', roomNumber: '101' },
@@ -58,8 +63,9 @@ const sampleActivity = [
     { text: 'Maintenance request marked In progress', tone: 'amber' },
     { text: 'Reminder sent for 2 overdue payments', tone: 'red' }
 ];
+const IDENTITY_MIGRATION_ACTIVITY = 'identity.migration.complete';
 
-const defaultModels = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity };
+const defaultModels = { Hostel, Student, Room, Bed, Allotment, Payment, MaintenanceTicket, Activity, IdentityClaim };
 const stateError = () => Object.assign(
     new Error('Development seeding requires empty sample collections or an already populated database; mixed partial data was left unchanged.'),
     { code: 'HMS_SEED_UNSAFE_STATE' }
@@ -68,12 +74,14 @@ const stateError = () => Object.assign(
 const seedDatabase = async ({
     models = defaultModels,
     runTransaction = withTransaction,
-    allocate = allocateIdentifier
+    allocate = allocateIdentifier,
+    claims = identityClaims,
+    activityLogger = logActivity,
+    assertIdentityReady = defaultAssertIdentityReady
 } = {}) => {
     if (process.env.NODE_ENV !== 'development') {
         throw new Error('Sample data seeding is restricted to NODE_ENV=development.');
     }
-
     const seedRecoveryIds = {
         Hostel: new mongoose.Types.ObjectId(),
         Student: sampleStudents.map(() => new mongoose.Types.ObjectId()),
@@ -82,22 +90,28 @@ const seedDatabase = async ({
         Allotment: sampleStudents.filter((student) => student.roomNumber).map(() => new mongoose.Types.ObjectId()),
         Payment: samplePayments.map(() => new mongoose.Types.ObjectId()),
         MaintenanceTicket: sampleTickets.map(() => new mongoose.Types.ObjectId()),
-        Activity: sampleActivity.map(() => new mongoose.Types.ObjectId())
+        Activity: sampleActivity.map(() => new mongoose.Types.ObjectId()),
+        IdentityClaim: []
     };
     let writesStarted = false;
 
     try {
         return await runTransaction(async (session) => {
-            const collections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket, models.Activity];
+            const collections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket, models.IdentityClaim];
             const counts = [];
             for (const model of collections) {
                 counts.push(await model.countDocuments({}, { session }));
             }
+            const existingSampleActivity = await models.Activity.countDocuments({ action: { $ne: IDENTITY_MIGRATION_ACTIVITY } }, { session });
+            const migrationActivityCount = await models.Activity.countDocuments({ action: IDENTITY_MIGRATION_ACTIVITY }, { session });
 
-            if (counts.every((count) => count > 0)) {
+            if (migrationActivityCount > 1) throw stateError();
+            if (counts.every((count) => count > 0) && existingSampleActivity > 0) {
                 return { seeded: false, reason: 'existing-data' };
             }
-            if (counts.some((count) => count > 0)) throw stateError();
+            if (counts.some((count) => count > 0) || existingSampleActivity > 0) throw stateError();
+
+            assertIdentityReady();
 
             writesStarted = true;
             const [hostel] = await models.Hostel.create([{
@@ -107,9 +121,27 @@ const seedDatabase = async ({
                 status: 'Active'
             }], { session });
             const students = await models.Student.insertMany(
-                sampleStudents.map((student, index) => ({ ...student, _id: seedRecoveryIds.Student[index] })),
+                sampleStudents.map((student, index) => ({ ...student, _id: seedRecoveryIds.Student[index], registrationNumberKey: normalizeRegistrationNumberKey(student.registrationNumber), email: normalizeEmailKey(student.email) })),
                 { session }
             );
+            const claimsCreated = [];
+            const identityActivityIds = [];
+            for (const student of students) {
+                const registrationClaim = await claims.acquireStudentRegistrationClaim({ studentId: student._id, registrationNumber: student.registrationNumber, session });
+                claimsCreated.push(registrationClaim);
+                const registrationActivity = await activityLogger('Sample Student registration identity reserved', 'brand', {
+                    session, required: true, actorType: 'system', actorName: 'Development sample seeder',
+                    action: 'identity.registration.claim', resourceType: 'student', resourceId: student._id
+                });
+                if (registrationActivity?._id) identityActivityIds.push(registrationActivity._id);
+                const emailClaim = await claims.acquireStudentEmailClaim({ studentId: student._id, email: student.email, session });
+                claimsCreated.push(emailClaim);
+                const emailActivity = await activityLogger('Sample Student email identity reserved', 'brand', {
+                    session, required: true, actorType: 'system', actorName: 'Development sample seeder',
+                    action: 'identity.email.claim', resourceType: 'student', resourceId: student._id
+                });
+                if (emailActivity?._id) identityActivityIds.push(emailActivity._id);
+            }
             const roomIdsByNumber = new Map();
             const rooms = await models.Room.insertMany(
                 sampleRooms.map((room, index) => ({ ...room, _id: seedRecoveryIds.Room[index], hostelId: hostel._id, allocationVersion: 0, archivedAt: null })),
@@ -212,7 +244,8 @@ const seedDatabase = async ({
                     Allotment: insertedAllotments.map(({ _id }) => _id),
                     Payment: insertedPayments.map(({ _id }) => _id),
                     MaintenanceTicket: insertedTickets.map(({ _id }) => _id),
-                    Activity: activities.map(({ _id }) => _id)
+                    Activity: [...activities.map(({ _id }) => _id), ...identityActivityIds],
+                    IdentityClaim: claimsCreated.map(({ _id }) => _id)
                 }
             };
         });
@@ -226,30 +259,67 @@ const seedDatabase = async ({
     }
 };
 
+const validateDevelopmentSeedUri = ({ uri = process.env.MONGO_URI, env = process.env } = {}) => {
+    if (env.NODE_ENV !== 'development' || typeof uri !== 'string') throw new Error('Development seed target verification failed; no seed writes were attempted.');
+    let parsed;
+    try { parsed = new URL(uri); } catch { throw new Error('Development seed target verification failed; no seed writes were attempted.'); }
+    const query = [...parsed.searchParams.entries()];
+    const validUri = parsed.protocol === 'mongodb:' && parsed.hostname === '127.0.0.1' && parsed.port === '27017'
+        && parsed.pathname === '/hostel_management_system' && !parsed.username && !parsed.password && !parsed.hash
+        && query.length === 1 && query[0][0] === 'replicaSet' && query[0][1] === 'hmsDevRs';
+    if (!validUri) throw new Error('Development seeding is restricted to the verified local hmsDevRs development database. No seed writes were attempted.');
+    return true;
+};
+
+const assertDevelopmentSeedTarget = ({ uri = process.env.MONGO_URI, env = process.env, connection = mongoose.connection } = {}) => {
+    validateDevelopmentSeedUri({ uri, env });
+    if (!connection?.db || connection.name !== 'hostel_management_system'
+        || connection.db.databaseName !== 'hostel_management_system' || connection.host !== '127.0.0.1' || Number(connection.port) !== 27017) {
+        throw new Error('Development seeding is restricted to the verified local hmsDevRs development database. No seed writes were attempted.');
+    }
+    return true;
+};
+
 module.exports = seedDatabase;
+module.exports.assertDevelopmentSeedTarget = assertDevelopmentSeedTarget;
+module.exports.validateDevelopmentSeedUri = validateDevelopmentSeedUri;
 
 if (require.main === module) {
+    require('./config/env');
     if (process.env.NODE_ENV !== 'development') {
         console.error('Sample data seeding is restricted to NODE_ENV=development.');
         process.exitCode = 1;
     } else {
-        const connectDB = require('./config/db');
-        const { verifyIndexReadiness } = require('./config/indexReadiness');
-        const { verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+        let approvedUri = true;
+        try {
+            validateDevelopmentSeedUri();
+        } catch (error) {
+            console.error(error.message);
+            process.exitCode = 1;
+            approvedUri = false;
+        }
+        if (approvedUri) {
+            const connectDB = require('./config/db');
+            const { verifyIndexReadiness } = require('./config/indexReadiness');
+            const { verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+            const { verifyIdentityReadiness } = require('./config/identityReadiness');
 
-        connectDB()
-            .then(() => verifyTransactionReadiness())
-            .then(() => verifyIndexReadiness())
-            .then(() => verifyIdentifierCounterReadiness())
-            .then(() => seedDatabase())
-            .then((result) => {
-                if (result.seeded) console.log('Development sample data seeded.');
-                else console.log('Development sample data already exists; no records were changed.');
-            })
-            .catch((error) => {
-                console.error(error.message);
-                process.exitCode = 1;
-            })
-            .finally(() => mongoose.disconnect());
+            connectDB()
+                .then(() => assertDevelopmentSeedTarget())
+                .then(() => verifyTransactionReadiness())
+                .then(() => verifyIndexReadiness())
+                .then(() => verifyIdentifierCounterReadiness())
+                .then(() => verifyIdentityReadiness())
+                .then(() => seedDatabase())
+                .then((result) => {
+                    if (result.seeded) console.log('Development sample data seeded.');
+                    else console.log('Development sample data already exists; no records were changed.');
+                })
+                .catch((error) => {
+                    console.error(error.message);
+                    process.exitCode = 1;
+                })
+                .finally(() => mongoose.disconnect());
+        }
     }
 }
