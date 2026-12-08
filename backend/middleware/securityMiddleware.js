@@ -2,14 +2,15 @@ const createRateLimiter = ({
     windowMs = 15 * 60 * 1000,
     max = 10,
     maxEntries = 10_000,
-    cleanupIntervalMs = 60_000
+    cleanupIntervalMs = 60_000,
+    message = 'Too many authentication attempts. Please try again later.'
 } = {}) => {
     const requests = new Map();
     let nextCleanupAt = 0;
 
     const reject = (res, retryAfterSeconds) => {
         res.set('Retry-After', String(Math.max(1, retryAfterSeconds)));
-        return res.status(429).json({ success: false, message: 'Too many authentication attempts. Please try again later.' });
+        return res.status(429).json({ success: false, message });
     };
 
     const limiter = (req, res, next) => {

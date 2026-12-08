@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { verifyIndexReadiness } = require('./config/indexReadiness');
 const { verifyHousingReadiness, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+const { verifyIdentityReadiness } = require('./config/identityReadiness');
 const { config } = require('./config/env');
 const { createGracefulShutdown } = require('./utils/shutdown');
 
@@ -20,6 +21,7 @@ const accountRoutes = require('./routes/accountRoutes');
 const hostelRoutes = require('./routes/hostelRoutes');
 const bedRoutes = require('./routes/bedRoutes');
 const allotmentRoutes = require('./routes/allotmentRoutes');
+const applicationRoutes = require('./routes/applicationRoutes');
 const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
@@ -44,6 +46,7 @@ app.use('/api/accounts', accountRoutes);
 app.use('/api/hostels', hostelRoutes);
 app.use('/api/beds', bedRoutes);
 app.use('/api/allotments', allotmentRoutes);
+app.use('/api/applications', applicationRoutes);
 
 // Test route
 app.get('/', (req, res) => {
@@ -72,6 +75,7 @@ const startServer = async ({
     verifyIndexes = verifyIndexReadiness,
     verifyCounters = verifyIdentifierCounterReadiness,
     verifyHousing = verifyHousingReadiness,
+    verifyIdentity = verifyIdentityReadiness,
     disconnect = () => mongoose.disconnect(),
     listen = (port, callback) => app.listen(port, callback),
     port = config.port
@@ -84,6 +88,7 @@ const startServer = async ({
         await verifyIndexes();
         await verifyCounters();
         await verifyHousing();
+        await verifyIdentity();
     } catch (error) {
         if (connected) {
             try {

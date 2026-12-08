@@ -11,6 +11,9 @@ const validateEnvironment = (env = process.env) => {
     const registrationCodeTtlHours = env.REGISTRATION_CODE_TTL_HOURS === undefined
         ? 24
         : Number(env.REGISTRATION_CODE_TTL_HOURS);
+    const applicationsEnabledValue = env.APPLICATIONS_ENABLED === undefined || env.APPLICATIONS_ENABLED === ''
+        ? 'false'
+        : env.APPLICATIONS_ENABLED;
 
     if (!['development', 'test', 'production'].includes(nodeEnv)) {
         throw new Error('Configuration error: NODE_ENV must be development, test, or production.');
@@ -25,6 +28,9 @@ const validateEnvironment = (env = process.env) => {
 
     if (!mongoUri) {
         throw new Error('Configuration error: MONGO_URI must be configured.');
+    }
+    if (applicationsEnabledValue !== 'true' && applicationsEnabledValue !== 'false') {
+        throw new Error('Configuration error: APPLICATIONS_ENABLED must be exactly true or false.');
     }
 
     const rawOrigins = env.CORS_ORIGINS;
@@ -79,7 +85,16 @@ const validateEnvironment = (env = process.env) => {
         throw new Error('Configuration error: REGISTRATION_CODE_TTL_HOURS must be an integer between 1 and 720.');
     }
 
-    return Object.freeze({ jwtSecret, mongoUri, registrationCodeTtlHours, nodeEnv, port, corsOrigins: Object.freeze(corsOrigins), trustedProxies });
+    return Object.freeze({
+        jwtSecret,
+        mongoUri,
+        registrationCodeTtlHours,
+        nodeEnv,
+        port,
+        corsOrigins: Object.freeze(corsOrigins),
+        trustedProxies,
+        applicationsEnabled: applicationsEnabledValue === 'true'
+    });
 };
 
 const config = validateEnvironment();
