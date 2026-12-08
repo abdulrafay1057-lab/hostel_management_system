@@ -21,6 +21,7 @@ const models = {
     Bed: require('../../models/Bed'),
     Allotment: require('../../models/Allotment'),
     RenewalRequest: require('../../models/RenewalRequest'),
+    TransferRequest: require('../../models/TransferRequest'),
     IdentifierCounter: require('../../models/IdentifierCounter')
 };
 
