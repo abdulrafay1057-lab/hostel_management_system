@@ -14,6 +14,7 @@ const Hostel = require('../models/Hostel');
 const Bed = require('../models/Bed');
 const Allotment = require('../models/Allotment');
 const RenewalRequest = require('../models/RenewalRequest');
+const TransferRequest = require('../models/TransferRequest');
 const IdentifierCounter = require('../models/IdentifierCounter');
 const { REQUIRED_INDEXES, hasRequiredIndex } = require('../config/indexReadiness');
 const { numericSuffixSequence } = require('../config/databaseReadiness');
@@ -41,7 +42,7 @@ const TARGETS = Object.freeze({
 
 const DEFAULT_MODELS = Object.freeze({
     User, RegistrationCode, Student, Room, Payment, MaintenanceTicket, CheckInRecord, Activity,
-    Hostel, Bed, Allotment, RenewalRequest, IdentifierCounter
+    Hostel, Bed, Allotment, RenewalRequest, TransferRequest, IdentifierCounter
 });
 
 const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
@@ -49,8 +50,9 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
     || (requirement.model === 'Room' && Object.hasOwn(requirement.keys, 'hostelId'))
     || requirement.model === 'Bed' && requirement.keys.roomId === 1 && requirement.keys.label === 1
     || requirement.model === 'Allotment' && (requirement.keys.studentId === 1 || requirement.keys.bedId === 1)
-    // This additive index is provisioned by the existing guarded apply/no-op path.
+    // Request indexes are provisioned by the existing guarded apply/no-op path.
     || requirement.model === 'RenewalRequest' && requirement.keys.studentId === 1
+    || requirement.model === 'TransferRequest' && requirement.keys.studentId === 1
 )));
 const ORIGINAL_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => !HOUSING_INDEXES.includes(requirement)));
 const COLLECTION_NAMES = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_MODELS).map(([name, model]) => [name, model.collection.collectionName])));
