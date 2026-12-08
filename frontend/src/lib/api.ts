@@ -32,21 +32,361 @@ export const registerUnauthorizedHandler = (handler: UnauthorizedHandler) => {
   }
 }
 
+export const AUTH_USER_ROLES = [
+  'admin',
+  'warden',
+  'office_staff',
+  'security_staff',
+  'university_management',
+  'student',
+  'staff',
+] as const
+
+export type AuthUserRole = (typeof AUTH_USER_ROLES)[number]
+
+export const AUTH_ROLE_LABELS: Record<AuthUserRole, string> = {
+  admin: 'Administrator',
+  warden: 'Warden',
+  office_staff: 'Office Staff',
+  security_staff: 'Security Staff',
+  university_management: 'University Management',
+  student: 'Student',
+  staff: 'Legacy Staff',
+}
+
+export const isAuthUserRole = (value: unknown): value is AuthUserRole =>
+  typeof value === 'string' && AUTH_USER_ROLES.some((role) => role === value)
+
+export const authRoleLabel = (role: string | undefined) =>
+  role && isAuthUserRole(role) ? AUTH_ROLE_LABELS[role] : 'Unrecognized role'
+
 export type AuthUser = {
   _id: string
   name: string
   email: string
-  role: 'admin' | 'warden' | 'staff' | 'office_staff' | 'student' | 'security_staff' | 'university_management'
+  role: AuthUserRole
   studentId?: string
 }
 
-export type StaffAccount = {
+export type InstitutionalRole = Extract<AuthUserRole, 'warden' | 'office_staff' | 'security_staff' | 'university_management'>
+export type ManagedAccountRole = InstitutionalRole | 'staff'
+
+export type InstitutionalAccount = {
   _id: string
   name: string
   email: string
-  role: 'staff'
+  role: ManagedAccountRole
   isActive: boolean
   createdAt?: string
+}
+
+export type ApplicationStatus = 'Pending' | 'Under Review' | 'Approved' | 'Rejected'
+export type PublicApplicationInput = {
+  applicantName: string
+  registrationNumber: string
+  email: string
+  phone: string
+  department: string
+  academicSession: string
+  preferredHostelId?: string | null
+}
+export type ApplicationTrackingInput = { applicationReference: string; accessSecret: string }
+export type ApplicationReceipt = {
+  applicationReference: string
+  accessSecret: string
+  status: ApplicationStatus
+  submittedAt: string
+  message: string
+}
+export type ApplicantApplication = {
+  _id?: string
+  applicationReference: string
+  applicantName: string
+  registrationNumber: string
+  email: string
+  phone: string
+  department: string
+  academicSession: string
+  preferredHostelId?: string | null
+  status: ApplicationStatus
+  submittedAt?: string
+  reviewedAt?: string | null
+  decidedAt?: string | null
+  rejectionReason?: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type ApplicationIdentityVerificationState = 'unverified' | 'verified' | 'corrected'
+export type ApplicationReviewNote = { _id?: string; authorId: string | null; text: string; createdAt: string }
+export type ApplicationVerificationEvent = {
+  _id?: string
+  eventType: 'verified' | 'corrected'
+  actorId: string | null
+  occurredAt: string
+  evidenceDescription: string
+  correctionReason: string | null
+  previousVerifierId: string | null
+  previousVerifiedAt: string | null
+}
+export type ReviewerApplication = ApplicantApplication & {
+  _id: string
+  reviewedBy?: string | null
+  decidedBy?: string | null
+  identityVerifiedBy?: string | null
+  identityVerifiedAt?: string | null
+  identityVerificationDescription?: string | null
+  identityVerificationState: ApplicationIdentityVerificationState
+  identityVerificationHistory: ApplicationVerificationEvent[]
+  studentId?: string | null
+  reviewNotes: ApplicationReviewNote[]
+}
+export type ApplicationListQuery = {
+  page: number
+  limit: number
+  status?: ApplicationStatus
+  academicSession?: string
+}
+export type ApplicationListResult = { page: number; limit: number; total: number; pages: number; data: ReviewerApplication[] }
+export type ApplicationReviewInput =
+  | { status: 'Under Review'; note?: string }
+  | { note: string }
+  | { identityVerification: { confirmed: true; evidenceDescription: string } }
+export type ApplicationDecisionInput =
+  | { decision: 'approve' }
+  | { decision: 'approve'; studentId: string }
+  | { decision: 'reject'; rejectionReason: string }
+export type ApplicationAccessRecoveryInput = {
+  identityVerification: {
+    confirmed: true
+    applicantMatchConfirmed: true
+    evidenceDescription: string
+  }
+}
+export type ApplicationAccessRecoveryReceipt = {
+  applicationReference: string
+  accessSecret: string
+  message: string
+}
+export type ApplicationVerificationCorrectionInput = {
+  confirmedPreviousVerificationErroneous: true
+  correctionReason: string
+  freshEvidenceDescription: string
+}
+
+const APPLICATION_STATUSES: ReadonlySet<string> = new Set(['Pending', 'Under Review', 'Approved', 'Rejected'])
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const isApplicationStatus = (value: unknown): value is ApplicationStatus =>
+  typeof value === 'string' && APPLICATION_STATUSES.has(value)
+
+function parseApplicationReceipt(value: unknown): ApplicationReceipt {
+  if (!isRecord(value) || value.success !== true || typeof value.applicationReference !== 'string'
+    || !/^HMA-[A-F\d]{32}$/.test(value.applicationReference)
+    || typeof value.accessSecret !== 'string' || !/^hmsa_v1\.[A-Za-z\d_-]{43}$/.test(value.accessSecret)
+    || value.status !== 'Pending'
+    || typeof value.submittedAt !== 'string' || !Number.isFinite(Date.parse(value.submittedAt))
+    || typeof value.message !== 'string' || !value.message) {
+    throw new ApiError('The application service returned an invalid receipt. The submission outcome could not be confirmed.', { status: 502 })
+  }
+  return {
+    applicationReference: value.applicationReference,
+    accessSecret: value.accessSecret,
+    status: 'Pending',
+    submittedAt: value.submittedAt,
+    message: value.message,
+  }
+}
+
+function parseApplicantApplication(value: unknown): ApplicantApplication {
+  if (!isRecord(value) || typeof value.applicationReference !== 'string'
+    || !isApplicationStatus(value.status)
+    || typeof value.applicantName !== 'string' || typeof value.registrationNumber !== 'string'
+    || typeof value.email !== 'string' || typeof value.phone !== 'string'
+    || typeof value.department !== 'string' || typeof value.academicSession !== 'string') {
+    throw new ApiError('The application tracking response is invalid.', { status: 502 })
+  }
+  const optionalDates = ['submittedAt', 'reviewedAt', 'decidedAt', 'createdAt', 'updatedAt'] as const
+  for (const key of optionalDates) {
+    if (value[key] !== undefined && value[key] !== null
+      && (typeof value[key] !== 'string' || !Number.isFinite(Date.parse(value[key])))) {
+      throw new ApiError('The application tracking response is invalid.', { status: 502 })
+    }
+  }
+  if (value.preferredHostelId !== undefined && value.preferredHostelId !== null && typeof value.preferredHostelId !== 'string') {
+    throw new ApiError('The application tracking response is invalid.', { status: 502 })
+  }
+  if (value.rejectionReason !== undefined && value.rejectionReason !== null && typeof value.rejectionReason !== 'string') {
+    throw new ApiError('The application tracking response is invalid.', { status: 502 })
+  }
+  const result: ApplicantApplication = {
+    ...(typeof value._id === 'string' ? { _id: value._id } : {}),
+    applicationReference: value.applicationReference,
+    applicantName: value.applicantName,
+    registrationNumber: value.registrationNumber,
+    email: value.email,
+    phone: value.phone,
+    department: value.department,
+    academicSession: value.academicSession,
+    status: value.status,
+  }
+  if (typeof value.preferredHostelId === 'string' || value.preferredHostelId === null) result.preferredHostelId = value.preferredHostelId
+  if (typeof value.rejectionReason === 'string' || value.rejectionReason === null) result.rejectionReason = value.rejectionReason
+  if (typeof value.submittedAt === 'string') result.submittedAt = value.submittedAt
+  if (typeof value.reviewedAt === 'string' || value.reviewedAt === null) result.reviewedAt = value.reviewedAt
+  if (typeof value.decidedAt === 'string' || value.decidedAt === null) result.decidedAt = value.decidedAt
+  if (typeof value.createdAt === 'string') result.createdAt = value.createdAt
+  if (typeof value.updatedAt === 'string') result.updatedAt = value.updatedAt
+  return result
+}
+
+const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string'
+const validDateString = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
+
+const MANAGED_ACCOUNT_ROLES: ReadonlySet<string> = new Set([
+  'warden', 'office_staff', 'security_staff', 'university_management', 'staff',
+])
+
+function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
+  if (!isRecord(value)
+    || typeof value._id !== 'string' || !/^[a-f\d]{24}$/i.test(value._id)
+    || typeof value.name !== 'string' || !value.name.trim()
+    || typeof value.email !== 'string' || !value.email.trim()
+    || typeof value.role !== 'string' || !MANAGED_ACCOUNT_ROLES.has(value.role)
+    || typeof value.isActive !== 'boolean'
+    || (value.createdAt !== undefined && !validDateString(value.createdAt))) {
+    throw new ApiError('The institutional account service returned an invalid account record.', { status: 502 })
+  }
+
+  return {
+    _id: value._id,
+    name: value.name,
+    email: value.email,
+    role: value.role as ManagedAccountRole,
+    isActive: value.isActive,
+    ...(typeof value.createdAt === 'string' ? { createdAt: value.createdAt } : {}),
+  }
+}
+
+function parseInstitutionalAccountResponse(value: unknown): InstitutionalAccount {
+  if (!isRecord(value) || value.success !== true) {
+    throw new ApiError('The institutional account service returned an invalid response.', { status: 502 })
+  }
+  return parseInstitutionalAccount(value.data)
+}
+
+function parseInstitutionalAccountList(value: unknown): InstitutionalAccount[] {
+  if (!isRecord(value) || value.success !== true || !Array.isArray(value.data)) {
+    throw new ApiError('The institutional account list response is invalid.', { status: 502 })
+  }
+  return value.data.map(parseInstitutionalAccount)
+}
+
+function assertInstitutionalAccountId(id: string): void {
+  if (!/^[a-f\d]{24}$/i.test(id)) throw new ApiError('A valid institutional account ID is required.', { status: 400 })
+}
+
+function parseReviewerApplication(value: unknown): ReviewerApplication {
+  if (!isRecord(value) || typeof value._id !== 'string' || !/^[a-f\d]{24}$/i.test(value._id)) {
+    throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+  }
+  const applicant = parseApplicantApplication(value)
+  const state = value.identityVerificationState === undefined ? 'unverified' : value.identityVerificationState
+  if (state !== 'unverified' && state !== 'verified' && state !== 'corrected') {
+    throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+  }
+  for (const key of ['reviewedBy', 'decidedBy', 'identityVerifiedBy', 'studentId'] as const) {
+    if (value[key] !== undefined && !nullableString(value[key])) {
+      throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+    }
+  }
+  const identityVerifiedAt = value.identityVerifiedAt
+  if (identityVerifiedAt !== undefined && identityVerifiedAt !== null && !validDateString(identityVerifiedAt)) {
+    throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+  }
+  if (value.identityVerificationDescription !== undefined && !nullableString(value.identityVerificationDescription)) {
+    throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+  }
+  const reviewedBy = value.reviewedBy
+  const decidedBy = value.decidedBy
+  const identityVerifiedBy = value.identityVerifiedBy
+  const studentId = value.studentId
+  if (!Array.isArray(value.reviewNotes) || !Array.isArray(value.identityVerificationHistory)) {
+    throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+  }
+  const reviewNotes = value.reviewNotes.map((note): ApplicationReviewNote => {
+    if (!isRecord(note) || !nullableString(note.authorId) || typeof note.text !== 'string' || !validDateString(note.createdAt)) {
+      throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+    }
+    return { ...(typeof note._id === 'string' ? { _id: note._id } : {}), authorId: note.authorId, text: note.text, createdAt: note.createdAt }
+  })
+  const identityVerificationHistory = value.identityVerificationHistory.map((event): ApplicationVerificationEvent => {
+    if (!isRecord(event) || (event.eventType !== 'verified' && event.eventType !== 'corrected')
+      || !nullableString(event.actorId) || !validDateString(event.occurredAt)
+      || typeof event.evidenceDescription !== 'string' || !nullableString(event.correctionReason)
+      || !nullableString(event.previousVerifierId) || !nullableString(event.previousVerifiedAt)
+      || (typeof event.previousVerifiedAt === 'string' && !validDateString(event.previousVerifiedAt))) {
+      throw new ApiError('The reviewer application response is invalid.', { status: 502 })
+    }
+    return {
+      ...(typeof event._id === 'string' ? { _id: event._id } : {}),
+      eventType: event.eventType,
+      actorId: event.actorId,
+      occurredAt: event.occurredAt,
+      evidenceDescription: event.evidenceDescription,
+      correctionReason: event.correctionReason,
+      previousVerifierId: event.previousVerifierId,
+      previousVerifiedAt: event.previousVerifiedAt,
+    }
+  })
+  return {
+    ...applicant,
+    _id: value._id,
+    ...(reviewedBy !== undefined && nullableString(reviewedBy) ? { reviewedBy } : {}),
+    ...(decidedBy !== undefined && nullableString(decidedBy) ? { decidedBy } : {}),
+    ...(identityVerifiedBy !== undefined && nullableString(identityVerifiedBy) ? { identityVerifiedBy } : {}),
+    ...(typeof identityVerifiedAt === 'string' || identityVerifiedAt === null ? { identityVerifiedAt } : {}),
+    ...(value.identityVerificationDescription !== undefined ? { identityVerificationDescription: value.identityVerificationDescription } : {}),
+    identityVerificationState: state,
+    identityVerificationHistory,
+    ...(studentId !== undefined && nullableString(studentId) ? { studentId } : {}),
+    reviewNotes,
+  }
+}
+
+function parseApplicationList(value: unknown): ApplicationListResult {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !isSafeInteger(value.pages) || value.pages < 0
+    || value.pages !== Math.ceil(value.total / value.limit) || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The application list response is invalid.', { status: 502 })
+  }
+  return {
+    page: value.page,
+    limit: value.limit,
+    total: value.total,
+    pages: value.pages,
+    data: value.data.map(parseReviewerApplication),
+  }
+}
+
+const isSafeInteger = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
+
+function parseAuthUser(value: unknown): AuthUser {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ApiError('The authenticated account response is invalid.', { status: 502 })
+  }
+  const user = value as Record<string, unknown>
+  if (typeof user._id !== 'string' || typeof user.name !== 'string' || typeof user.email !== 'string' || !isAuthUserRole(user.role)
+    || (user.studentId !== undefined && typeof user.studentId !== 'string')) {
+    throw new ApiError('The authenticated account has an unsupported role or invalid account data.', { status: 502 })
+  }
+  return {
+    _id: user._id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    ...(typeof user.studentId === 'string' ? { studentId: user.studentId } : {}),
+  }
 }
 
 export type CheckInRecord = {
@@ -177,11 +517,13 @@ export class ApiError extends Error {
   field?: 'registrationNumber' | 'email'
   network: boolean
   status?: number
-  constructor(message: string, opts: { field?: 'registrationNumber' | 'email'; network?: boolean; status?: number } = {}) {
+  code?: string
+  constructor(message: string, opts: { field?: 'registrationNumber' | 'email'; network?: boolean; status?: number; code?: string } = {}) {
     super(message)
     this.field = opts.field
     this.network = !!opts.network
     this.status = opts.status
+    this.code = opts.code
   }
 }
 
@@ -226,9 +568,9 @@ function normalizeTicket(t: any): Ticket {
   }
 }
 
-async function request(path: string, init?: RequestInit, base = API_URL) {
+async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
   let res: Response
-  const token = getToken()
+  const token = authenticated ? getToken() : null
   try {
     res = await fetch(base + path, {
       ...init,
@@ -241,7 +583,7 @@ async function request(path: string, init?: RequestInit, base = API_URL) {
   } catch {
     throw new ApiError('Cannot reach the backend. Check that it is running and allows requests from this page (CORS).', { network: true })
   }
-  if (res.status === 401 && token && getToken() === token && path !== '/auth/login' && path !== '/auth/register' && notifiedUnauthorizedToken !== token) {
+  if (authenticated && res.status === 401 && token && getToken() === token && path !== '/auth/login' && path !== '/auth/register' && notifiedUnauthorizedToken !== token) {
     notifiedUnauthorizedToken = token
     setToken(null)
     unauthorizedHandler?.()
@@ -269,7 +611,8 @@ function toError(status: number, body: any) {
   }
   if (status === 404) return new ApiError('Record not found. It may have been deleted.', { status })
   const msg = body && typeof body === 'object' ? body.message || body.error : null
-  return new ApiError(typeof msg === 'string' ? msg : `The server returned an error (${status}). Please try again.`, { status })
+  const code = isRecord(body) && typeof body.code === 'string' ? body.code : undefined
+  return new ApiError(typeof msg === 'string' ? msg : `The server returned an error (${status}). Please try again.`, { status, code })
 }
 
 const unwrap = (b: any) => (b && !Array.isArray(b) && typeof b === 'object' && (b.student || b.data) ? b.student ?? b.data : b)
@@ -397,31 +740,163 @@ export const allotmentsApi = {
 
 export const authApi = {
   async login(email: string, password: string): Promise<{ token: string; user: AuthUser }> {
-    return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, API_BASE)
+    const body = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, API_BASE)
+    if (typeof body?.token !== 'string' || !body.token) throw new ApiError('The authentication response is invalid.', { status: 502 })
+    return { token: body.token, user: parseAuthUser(body.user) }
   },
   async register(input: { registrationCode: string; email: string; password: string }): Promise<{ token: string; user: AuthUser }> {
-    return request('/auth/register', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    const body = await request('/auth/register', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
+    if (typeof body?.token !== 'string' || !body.token) throw new ApiError('The authentication response is invalid.', { status: 502 })
+    return { token: body.token, user: parseAuthUser(body.user) }
   },
   async me(): Promise<{ user: AuthUser }> {
-    return request('/auth/me', undefined, API_BASE)
+    const body = await request('/auth/me', undefined, API_BASE)
+    return { user: parseAuthUser(body?.user) }
   },
   async issueRegistrationCode(studentId: string): Promise<{ success: true; registrationCode: string; expiresAt: string; student: Pick<Student, '_id' | 'name' | 'email'> }> {
     return request(`/auth/registration-codes/${encodeURIComponent(studentId)}`, { method: 'POST' }, API_BASE)
   },
 }
 
+export const publicApplicationsApi = {
+  async submit(input: PublicApplicationInput): Promise<ApplicationReceipt> {
+    const body = await request('/applications', { method: 'POST', body: JSON.stringify({
+      applicantName: input.applicantName,
+      registrationNumber: input.registrationNumber,
+      email: input.email,
+      phone: input.phone,
+      department: input.department,
+      academicSession: input.academicSession,
+      ...(input.preferredHostelId !== undefined ? { preferredHostelId: input.preferredHostelId } : {}),
+    }) }, API_BASE, false)
+    return parseApplicationReceipt(body)
+  },
+  async track(input: ApplicationTrackingInput): Promise<ApplicantApplication> {
+    const body = await request('/applications/track', {
+      method: 'POST',
+      body: JSON.stringify({ applicationReference: input.applicationReference, accessSecret: input.accessSecret }),
+    }, API_BASE, false)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The application tracking response is invalid.', { status: 502 })
+    return parseApplicantApplication(body.data)
+  },
+}
+
+function parseReviewerMutation(value: unknown): { message: string; data: ReviewerApplication } {
+  if (!isRecord(value) || value.success !== true || typeof value.message !== 'string') {
+    throw new ApiError('The application service returned an invalid reviewer response.', { status: 502 })
+  }
+  return { message: value.message, data: parseReviewerApplication(value.data) }
+}
+
+function parseApplicationAccessRecoveryReceipt(value: unknown): ApplicationAccessRecoveryReceipt {
+  if (!isRecord(value) || value.success !== true
+    || typeof value.applicationReference !== 'string' || !/^HMA-[A-F\d]{32}$/.test(value.applicationReference)
+    || typeof value.accessSecret !== 'string' || !/^hmsa_v1\.[A-Za-z\d_-]{43}$/.test(value.accessSecret)
+    || typeof value.message !== 'string' || value.message.length === 0) {
+    throw new ApiError('The recovery outcome could not be confirmed. No replacement secret was disclosed; independently verify the claimant before a fresh recovery.', { status: 502 })
+  }
+  return {
+    applicationReference: value.applicationReference,
+    accessSecret: value.accessSecret,
+    message: value.message,
+  }
+}
+
+function assertApplicationObjectId(id: string): void {
+  if (!/^[a-f\d]{24}$/i.test(id)) throw new ApiError('A valid application ID is required.', { status: 400 })
+}
+
+function applicationReviewRequestBody(input: ApplicationReviewInput): Record<string, unknown> {
+  if (!input || typeof input !== 'object') throw new ApiError('Review details are invalid.', { status: 400 })
+  if ('status' in input && input.status === 'Under Review') {
+    return { status: input.status, ...(input.note !== undefined ? { note: input.note } : {}) }
+  }
+  if ('note' in input) return { note: input.note }
+  const verification = 'identityVerification' in input ? input.identityVerification : undefined
+  if (!verification || typeof verification !== 'object') throw new ApiError('Review details are invalid.', { status: 400 })
+  return {
+    identityVerification: {
+      confirmed: verification.confirmed,
+      evidenceDescription: verification.evidenceDescription,
+    },
+  }
+}
+
+function applicationDecisionRequestBody(input: ApplicationDecisionInput): Record<string, unknown> {
+  if (!input || typeof input !== 'object') throw new ApiError('Decision details are invalid.', { status: 400 })
+  if (input.decision === 'approve') {
+    return { decision: 'approve', ...('studentId' in input && input.studentId !== undefined ? { studentId: input.studentId } : {}) }
+  }
+  if (input.decision === 'reject') return { decision: 'reject', rejectionReason: input.rejectionReason }
+  throw new ApiError('Decision details are invalid.', { status: 400 })
+}
+
+export const applicationsApi = {
+  async list(query: ApplicationListQuery): Promise<ApplicationListResult> {
+    const params = new URLSearchParams()
+    params.set('page', String(query.page))
+    params.set('limit', String(query.limit))
+    if (query.status) params.set('status', query.status)
+    if (query.academicSession) params.set('academicSession', query.academicSession)
+    return parseApplicationList(await request(`/applications?${params.toString()}`, undefined, API_BASE))
+  },
+  async get(id: string): Promise<ReviewerApplication> {
+    assertApplicationObjectId(id)
+    const body = await request(`/applications/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The application detail response is invalid.', { status: 502 })
+    return parseReviewerApplication(body.data)
+  },
+  async review(id: string, input: ApplicationReviewInput): Promise<{ message: string; data: ReviewerApplication }> {
+    assertApplicationObjectId(id)
+    return parseReviewerMutation(await request(`/applications/${encodeURIComponent(id)}/review`, {
+      method: 'PATCH', body: JSON.stringify(applicationReviewRequestBody(input)),
+    }, API_BASE))
+  },
+  async decide(id: string, input: ApplicationDecisionInput): Promise<{ message: string; data: ReviewerApplication }> {
+    assertApplicationObjectId(id)
+    return parseReviewerMutation(await request(`/applications/${encodeURIComponent(id)}/decision`, {
+      method: 'POST', body: JSON.stringify(applicationDecisionRequestBody(input)),
+    }, API_BASE))
+  },
+  async recoverAccess(id: string, input: ApplicationAccessRecoveryInput): Promise<ApplicationAccessRecoveryReceipt> {
+    assertApplicationObjectId(id)
+    const identityVerification = input.identityVerification
+    const body = await request(`/applications/${encodeURIComponent(id)}/recover-access`, {
+      method: 'POST', body: JSON.stringify({
+        identityVerification: {
+          confirmed: identityVerification.confirmed,
+          applicantMatchConfirmed: identityVerification.applicantMatchConfirmed,
+          evidenceDescription: identityVerification.evidenceDescription,
+        },
+      }),
+    }, API_BASE)
+    return parseApplicationAccessRecoveryReceipt(body)
+  },
+  async correctVerification(id: string, input: ApplicationVerificationCorrectionInput): Promise<{ message: string; data: ReviewerApplication }> {
+    assertApplicationObjectId(id)
+    return parseReviewerMutation(await request(`/applications/${encodeURIComponent(id)}/correct-verification`, {
+      method: 'POST', body: JSON.stringify({
+        confirmedPreviousVerificationErroneous: input.confirmedPreviousVerificationErroneous,
+        correctionReason: input.correctionReason,
+        freshEvidenceDescription: input.freshEvidenceDescription,
+      }),
+    }, API_BASE))
+  },
+}
+
 export const accountsApi = {
-  async listStaff(): Promise<StaffAccount[]> {
-    const b = await request('/accounts/staff', undefined, API_BASE)
-    return Array.isArray(b?.data) ? b.data : []
+  async listStaff(): Promise<InstitutionalAccount[]> {
+    return parseInstitutionalAccountList(await request('/accounts/staff', undefined, API_BASE))
   },
-  async createStaff(input: { name: string; email: string; password: string }): Promise<StaffAccount> {
-    const b = await request('/accounts/staff', { method: 'POST', body: JSON.stringify(input) }, API_BASE)
-    return b.data
+  async createStaff(input: { name: string; email: string; password: string; role: InstitutionalRole }): Promise<InstitutionalAccount> {
+    return parseInstitutionalAccountResponse(await request('/accounts/staff', {
+      method: 'POST',
+      body: JSON.stringify({ name: input.name, email: input.email, password: input.password, role: input.role }),
+    }, API_BASE))
   },
-  async disableStaff(id: string): Promise<StaffAccount> {
-    const b = await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE)
-    return b.data
+  async disableStaff(id: string): Promise<InstitutionalAccount> {
+    assertInstitutionalAccountId(id)
+    return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE))
   },
 }
 

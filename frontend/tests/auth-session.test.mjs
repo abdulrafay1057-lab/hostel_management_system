@@ -73,7 +73,7 @@ test('a delayed 401 for an old token preserves the newer authenticated session',
 
     globalThis.fetch = async () => jsonResponse(200, {
       token: 'token-b',
-      user: { _id: 'user-b', role: 'staff' },
+      user: { _id: 'user-b', name: 'Staff User', email: 'new-user@example.test', role: 'staff' },
     })
     const login = await authApi.login('new-user@example.test', 'password')
     setToken(login.token)
@@ -83,7 +83,7 @@ test('a delayed 401 for an old token preserves the newer authenticated session',
     await assert.rejects(oldRequest, (error) => error.status === 401)
 
     assert.equal(getToken(), 'token-b')
-    assert.deepEqual(user, { _id: 'user-b', role: 'staff' })
+    assert.deepEqual(user, { _id: 'user-b', name: 'Staff User', email: 'new-user@example.test', role: 'staff' })
     assert.equal(notifications, 0)
   } finally {
     unregister()

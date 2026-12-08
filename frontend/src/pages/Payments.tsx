@@ -5,13 +5,17 @@ import { fmtDate, money } from '../lib/sample'
 import { useStudents } from '../lib/students-context'
 import { useAuth } from '../lib/auth-context'
 import { todayInCampusTimeZone } from '../lib/dates'
+import { canLoadOperationalRecords } from '../lib/router'
+import { studentCollectionView } from '../lib/studentCollectionState'
 
 const today = todayInCampusTimeZone
 
 export default function Payments() {
   const { user } = useAuth()
-  const canManage = user?.role === 'admin' || user?.role === 'staff'
-  const { students } = useStudents()
+  const canManage = canLoadOperationalRecords(user?.role)
+  const { students, loading: studentsLoading, error: studentsError, reload: reloadStudents } = useStudents()
+  const studentCollection = studentCollectionView(students, studentsLoading, studentsError)
+  const studentsReady = studentCollection.status === 'ready'
   const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -52,7 +56,11 @@ export default function Payments() {
 
   const createPayment = async (e: React.FormEvent) => {
     e.preventDefault()
-    const studentObj = students.find((s) => s._id === form.studentId)
+    if (!studentsReady) {
+      setErr(studentsLoading ? 'Wait for the Student list to finish loading.' : 'Reload the Student list before recording a payment.')
+      return
+    }
+    const studentObj = studentCollection.records.find((s) => s._id === form.studentId)
     if (!studentObj || !form.description.trim() || !form.amount) {
       setErr('Select a student, description, and amount.')
       return
@@ -132,10 +140,13 @@ export default function Payments() {
         </ul>
       </Dialog>}
       {canManage && <Dialog open={adding} onClose={() => setAdding(false)} title="Record payment"
-        footer={<><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button disabled={busy} onClick={createPayment}>{busy ? 'Saving…' : 'Save payment'}</Button></>}>
+        footer={<><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button disabled={busy || !studentsReady || studentCollection.records.length === 0} onClick={createPayment}>{busy ? 'Saving…' : 'Save payment'}</Button></>}>
         <form onSubmit={createPayment} className="space-y-4">
+          {studentsLoading && <Alert tone="info" title="Loading Students">The authorized Student list is being loaded.</Alert>}
+          {studentsError && <Alert tone="error" title="Student list could not be loaded" action={<Button size="sm" variant="secondary" onClick={reloadStudents}>Retry</Button>}>{studentsError.message}</Alert>}
+          {studentsReady && studentCollection.records.length === 0 && <Alert tone="info">Add a Student before recording a payment.</Alert>}
           <Field label="Student" required>
-            {(p) => <Select {...p} value={form.studentId} onChange={(e) => setForm({ ...form, studentId: e.target.value })}><option value="">Select a student</option>{students.map((s) => <option key={s._id} value={s._id}>{s.name} ({s.registrationNumber})</option>)}</Select>}
+            {(p) => <Select {...p} disabled={!studentsReady || studentCollection.records.length === 0} value={form.studentId} onChange={(e) => setForm({ ...form, studentId: e.target.value })}><option value="">{studentsLoading ? 'Loading Students…' : 'Select a student'}</option>{studentCollection.records.map((s) => <option key={s._id} value={s._id}>{s.name} ({s.registrationNumber})</option>)}</Select>}
           </Field>
           <Field label="Description" required>{(p) => <Input {...p} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />}</Field>
           <div className="grid gap-4 sm:grid-cols-2">

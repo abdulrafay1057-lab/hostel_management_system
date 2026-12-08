@@ -3,13 +3,14 @@ import { Alert, Badge, Button, Card, EmptyState, Field, PageHeader, Select, Tabl
 import { maintenanceApi, roomsApi, type Room, type Ticket } from '../lib/api'
 import { fmtDate } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
+import { canLoadOperationalRecords } from '../lib/router'
 
 const blank = { room: '', issue: '', priority: 'Medium', status: 'Open' }
 
 export default function Maintenance() {
   const { user } = useAuth()
   const isStudent = user?.role === 'student'
-  const canManage = user?.role === 'admin' || user?.role === 'staff'
+  const canManage = canLoadOperationalRecords(user?.role)
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
   const [loading, setLoading] = useState(true)

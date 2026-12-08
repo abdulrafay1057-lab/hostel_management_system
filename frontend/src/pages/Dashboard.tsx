@@ -6,6 +6,8 @@ import { money } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
 import { formatCampusTimestamp } from '../lib/dates'
 import { activeMaintenanceCount, assignedStudentCount, overdueBalance } from '../lib/dashboardMetrics'
+import { authRoleLabel } from '../lib/api'
+import { canCreateStudents, canLoadOperationalDashboard, isRestrictedLandingRole } from '../lib/router'
 
 const dot: Record<string, string> = { brand: 'bg-brand-500', green: 'bg-emerald-500', amber: 'bg-amber-500', slate: 'bg-slate-400', red: 'bg-red-500' }
 
@@ -20,7 +22,7 @@ function fmtTime(iso?: string) {
 }
 
 export default function Dashboard() {
-  const { user } = useAuth()
+  const { user, logout } = useAuth()
   const { students, loading, error, reload: reloadStudents } = useStudents()
   const [rooms, setRooms] = useState<Room[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
@@ -32,6 +34,7 @@ export default function Dashboard() {
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
 
   const loadData = useCallback(async () => {
+    if (!canLoadOperationalDashboard(user?.role) && user?.role !== 'student') return
     const keys = ['rooms', 'payments', 'maintenance']
     if (user?.role === 'student') keys.push('checkIns')
     if (user?.role === 'admin') keys.push('activity')
@@ -78,6 +81,18 @@ export default function Dashboard() {
   const dataValue = (key: string, value: string | number) => loadState[key] === 'loading' ? '…' : loadState[key] === 'error' ? 'Unavailable' : String(value)
   const failedData = Object.entries(loadErrors).filter(([key]) => key !== 'activity')
 
+  if (isRestrictedLandingRole(user?.role)) {
+    return (
+      <>
+        <PageHeader title={`Welcome, ${user?.name || 'account holder'}`} description="Your account is active. Dedicated functionality for this institutional role is not available in the current milestone." />
+        <Card title="Access availability">
+          <p className="text-sm text-muted">Signed in as <strong className="text-ink">{authRoleLabel(user?.role)}</strong>. This landing page does not request student, room, payment, maintenance, activity, or other operational records.</p>
+          <Button className="mt-4" variant="secondary" onClick={logout}>Sign out</Button>
+        </Card>
+      </>
+    )
+  }
+
   if (user?.role === 'student') {
     return (
       <>
@@ -116,7 +131,7 @@ export default function Dashboard() {
 
   return (
     <>
-      <PageHeader title="Good day, welcome back" description="Here is what is happening across the hostel today." actions={user?.role === 'admin' || user?.role === 'staff' ? <Button icon="plus" onClick={() => (location.hash = '/students/new')}>Add student</Button> : undefined} />
+      <PageHeader title="Good day, welcome back" description="Here is what is happening across the hostel today." actions={canCreateStudents(user?.role) ? <Button icon="plus" onClick={() => (location.hash = '/students/new')}>Add student</Button> : undefined} />
       {(error || failedData.length > 0) && <Alert tone="error" title="Some live dashboard data is unavailable" action={<Button size="sm" variant="secondary" onClick={() => { void loadData(); void reloadStudents() }}>Retry failed data</Button>}>{error && <p>Students: {error.message}</p>}{failedData.map(([key, message]) => <p key={key}>{key}: {message}</p>)}</Alert>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard label="Total students" value={live(students.length)} hint="Live from /api/students" icon="users" />

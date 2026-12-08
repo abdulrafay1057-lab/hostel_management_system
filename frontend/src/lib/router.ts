@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
-import type { AuthUser } from './api'
+import { AUTH_USER_ROLES, isAuthUserRole, type AuthUserRole } from './api.ts'
 
 const get = () => window.location.hash.replace(/^#/, '') || '/'
+export const isPublicApplicationRoute = (path: string) => {
+  const base = path.split('?')[0] || '/'
+  return base === '/apply' || base === '/track-application'
+}
 export function usePath() {
   const [p, setP] = useState(get)
   useEffect(() => {
@@ -18,30 +22,91 @@ export const go = (to: string) => {
   window.location.hash = to
 }
 
-const routeRules: Record<string, AuthUser['role'][]> = {
-  '/': ['admin', 'staff', 'student'],
+const operationalRoles: AuthUserRole[] = ['admin', 'warden', 'office_staff', 'staff']
+const dashboardRoles: AuthUserRole[] = [...operationalRoles, 'student', 'security_staff', 'university_management']
+
+export const routeRules: Record<string, AuthUserRole[]> = {
+  '/': dashboardRoles,
   '/profile': ['student'],
-  '/students': ['admin', 'warden', 'staff', 'office_staff'],
-  '/rooms': ['admin', 'warden', 'staff', 'office_staff', 'student'],
-  '/checkin': ['admin', 'warden', 'staff', 'office_staff', 'student'],
-  '/payments': ['admin', 'staff', 'student'],
-  '/maintenance': ['admin', 'staff', 'student'],
+  '/students': operationalRoles,
+  '/rooms': [...operationalRoles, 'student'],
+  '/checkin': [...operationalRoles, 'student'],
+  '/payments': [...operationalRoles, 'student'],
+  '/maintenance': [...operationalRoles, 'student'],
   '/reports': ['admin'],
   '/accounts': ['admin'],
   '/activity': ['admin'],
+  '/applications': ['admin', 'warden', 'office_staff'],
 }
 
-export const housingInventoryRoles: AuthUser['role'][] = ['admin', 'warden', 'staff', 'office_staff']
-export const canManageHousingInventory = (role: AuthUser['role'] | undefined) => role === 'admin' || role === 'warden'
-export const canViewHousingInventory = (role: AuthUser['role'] | undefined) => !!role && (housingInventoryRoles.includes(role) || role === 'student')
-export const canLoadStudentCollection = (role: AuthUser['role'] | undefined) => ['admin', 'warden', 'staff', 'office_staff'].includes(role ?? '')
-export const canOperateAllotments = (role: AuthUser['role'] | undefined) => role === 'admin' || role === 'warden' || role === 'staff' || role === 'office_staff'
-// The approved policy is Admin-only. The current backend also accepts Warden;
-// keep the frontend control Admin-only and report the backend discrepancy.
-export const canResolveLegacyAllotments = (role: AuthUser['role'] | undefined) => role === 'admin' || role === 'warden'
-export const fallbackRouteForRole = (role: AuthUser['role']) => role === 'warden' || role === 'office_staff' ? '/rooms' : '/'
+export const ROLE_NAVIGATION = {
+  admin: [
+    { to: '/', label: 'Dashboard', icon: 'dashboard' },
+    { to: '/students', label: 'Students', icon: 'users' },
+    { to: '/rooms', label: 'Hostels, Rooms & Beds', icon: 'bed' },
+    { to: '/checkin', label: 'Check-in / out', icon: 'door' },
+    { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
+    { to: '/reports', label: 'Reports', icon: 'info' },
+    { to: '/accounts', label: 'Institutional Accounts', icon: 'users' },
+    { to: '/activity', label: 'Activity', icon: 'info' },
+    { to: '/applications', label: 'Applications', icon: 'users' },
+  ],
+  warden: [
+    { to: '/', label: 'Dashboard', icon: 'dashboard' },
+    { to: '/students', label: 'Students', icon: 'users' },
+    { to: '/rooms', label: 'Hostels, Rooms & Beds', icon: 'bed' },
+    { to: '/checkin', label: 'Check-in / out', icon: 'door' },
+    { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
+    { to: '/applications', label: 'Applications', icon: 'users' },
+  ],
+  office_staff: [
+    { to: '/', label: 'Dashboard', icon: 'dashboard' },
+    { to: '/students', label: 'Students', icon: 'users' },
+    { to: '/rooms', label: 'Rooms & Beds', icon: 'bed' },
+    { to: '/checkin', label: 'Check-in / out', icon: 'door' },
+    { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
+    { to: '/applications', label: 'Applications', icon: 'users' },
+  ],
+  staff: [
+    { to: '/', label: 'Dashboard', icon: 'dashboard' },
+    { to: '/students', label: 'Students', icon: 'users' },
+    { to: '/rooms', label: 'Rooms & Beds', icon: 'bed' },
+    { to: '/checkin', label: 'Check-in / out', icon: 'door' },
+    { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
+  ],
+  student: [
+    { to: '/', label: 'Dashboard', icon: 'dashboard' },
+    { to: '/profile', label: 'My Profile', icon: 'users' },
+    { to: '/rooms', label: 'My Room', icon: 'bed' },
+    { to: '/checkin', label: 'My Check-in History', icon: 'door' },
+    { to: '/payments', label: 'My Payments', icon: 'card' },
+    { to: '/maintenance', label: 'My Maintenance', icon: 'wrench' },
+  ],
+  security_staff: [],
+  university_management: [],
+} satisfies Record<AuthUserRole, { to: string; label: string; icon: string }[]>
 
-export function routeAccess(path: string, role: AuthUser['role']) {
+export const navigationForRole = (role: string | undefined) => isAuthUserRole(role) ? ROLE_NAVIGATION[role] : []
+export const housingInventoryRoles: AuthUserRole[] = ['admin', 'warden', 'staff', 'office_staff']
+export const canManageHousingInventory = (role: string | undefined) => role === 'admin' || role === 'warden'
+export const canViewHousingInventory = (role: string | undefined) => !!role && ((isAuthUserRole(role) && housingInventoryRoles.includes(role)) || role === 'student')
+export const canLoadStudentCollection = (role: string | undefined) => !!role && ['admin', 'warden', 'staff', 'office_staff'].includes(role)
+export const canOperateAllotments = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'staff' || role === 'office_staff'
+export const canResolveLegacyAllotments = (role: string | undefined) => role === 'admin' || role === 'warden'
+export const canReviewApplications = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'office_staff'
+export const canDecideApplications = (role: string | undefined) => role === 'admin' || role === 'warden'
+export const canCreateStudents = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'staff' || role === 'office_staff'
+export const canLoadOperationalRecords = (role: string | undefined) => isAuthUserRole(role) && operationalRoles.includes(role)
+export const canLoadOperationalDashboard = (role: string | undefined) => canLoadOperationalRecords(role)
+export const canLoadDashboardAlerts = (role: string | undefined) => canLoadOperationalRecords(role) || role === 'student'
+export const isRestrictedLandingRole = (role: string | undefined) => role === 'security_staff' || role === 'university_management'
+export const fallbackRouteForRole = (role: string | undefined) => role === 'warden' || role === 'office_staff' ? '/rooms' : '/'
+
+export function routeAccess(path: string, role: string | undefined) {
   const base = path.split('?')[0] || '/'
   if (base.startsWith('/profile/') && base !== '/profile') return 'unknown' as const
   const route = Object.keys(routeRules)
@@ -49,5 +114,6 @@ export function routeAccess(path: string, role: AuthUser['role']) {
     .find((candidate) => base === candidate || base.startsWith(candidate + '/'))
     ?? (base === '/' ? '/' : null)
   if (!route) return 'unknown' as const
+  if (!isAuthUserRole(role) || !AUTH_USER_ROLES.includes(role)) return 'forbidden' as const
   return routeRules[route].includes(role) ? 'allowed' as const : 'forbidden' as const
 }

@@ -6,11 +6,14 @@ import { fmtDate } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
 import { todayInCampusTimeZone } from '../lib/dates'
 import { availableBedCandidates } from '../lib/housing'
+import { studentCollectionView } from '../lib/studentCollectionState'
 
 const today = todayInCampusTimeZone
 
 function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoading: boolean; onSuccess: () => void }) {
-  const { students, reload: reloadStudents } = useStudents()
+  const { students, loading: studentsLoading, error: studentsError, reload: reloadStudents } = useStudents()
+  const studentCollection = studentCollectionView(students, studentsLoading, studentsError)
+  const studentsReady = studentCollection.status === 'ready'
   const [step, setStep] = useState(0)
   const [d, setD] = useState({ studentId: '', date: today(), id: '', roomId: '', bedId: '', notes: '' })
   const [err, setErr] = useState<Record<string, string>>({})
@@ -24,7 +27,7 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
   const [bedsError, setBedsError] = useState('')
   const [busy, setBusy] = useState(false)
   const [doneMsg, setDoneMsg] = useState('')
-  const selectedStudent = students.find((s) => s._id === d.studentId)
+  const selectedStudent = studentCollection.records.find((s) => s._id === d.studentId)
   const selectedRoom = rooms.find((room) => room._id === d.roomId)
   const availableRooms = rooms.filter((room) => room.capacity - room.occupied - room.unavailable > 0)
   const availableBeds = availableBedCandidates(beds)
@@ -47,7 +50,7 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
   }
 
   useEffect(() => {
-    if (!d.studentId || roomsLoading) return
+    if (!d.studentId || roomsLoading || !studentsReady) return
     let cancelled = false
     const resolveStudentAssignment = async () => {
       setAssignmentLoading(true)
@@ -95,12 +98,13 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
     }
     void resolveStudentAssignment()
     return () => { cancelled = true }
-  }, [d.studentId, rooms, roomsLoading, selectedStudent?.roomNumber])
+  }, [d.studentId, rooms, roomsLoading, selectedStudent?.roomNumber, studentsReady])
 
   const next = () => {
     const errors: Record<string, string> = {}
     if (step === 0) {
       if (!d.studentId) errors.studentId = 'Select a student.'
+      if (!studentsReady) errors.studentId = studentsLoading ? 'Wait for the Student list to finish loading.' : 'Reload the Student list before continuing.'
       if (!d.date) errors.date = 'Choose the arrival date.'
       if (!d.id.trim()) errors.id = 'Record the ID document checked.'
     }
@@ -115,7 +119,7 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
   }
 
   const confirm = async () => {
-    if (busy || assignmentError || !selectedRoom || !d.bedId || !d.studentId) return
+    if (busy || !studentsReady || assignmentError || !selectedRoom || !d.bedId || !d.studentId) return
     setBusy(true)
     setApiErr('')
     try {
@@ -133,11 +137,14 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
   if (doneMsg) return <div className="space-y-4"><Alert tone="success" title="Check-in recorded">{doneMsg}</Alert><Button onClick={reset}>Start another check-in</Button></div>
 
   return <div className="space-y-6">
+    {studentsLoading && <Alert tone="info" title="Loading Students">The authorized Student list is being loaded.</Alert>}
+    {studentsError && <Alert tone="error" title="Student list could not be loaded" action={<Button size="sm" variant="secondary" onClick={reloadStudents}>Retry</Button>}>{studentsError.message}</Alert>}
+    {studentsReady && studentCollection.records.filter((student) => !student.isArchived).length === 0 && <Alert tone="info">No active Students are available for check-in.</Alert>}
     <Stepper steps={['Student details', 'Verified Room and Bed', 'Review']} current={step} />
     {apiErr && <Alert tone="error" onClose={() => setApiErr('')}>{apiErr}</Alert>}
     {assignmentError && <Alert tone="error" title="Assignment needs attention">{assignmentError}</Alert>}
     {step === 0 && <div className="grid gap-5 sm:grid-cols-2">
-      <div className="sm:col-span-2"><Field label="Student" required error={err.studentId} hint="Selected from the authorized live Student collection.">{(props) => <Select {...props} value={d.studentId} onChange={(event) => { setD({ ...d, studentId: event.target.value, roomId: '', bedId: '' }); setErr({ ...err, studentId: '' }); setAssignmentError(''); setCurrentAssignment(null) }}><option value="">Select a student</option>{students.filter((student) => !student.isArchived).map((student) => <option key={student._id} value={student._id}>{student.name} ({student.registrationNumber}){student.roomNumber ? ` — current Room ${student.roomNumber}` : ''}</option>)}</Select>}</Field></div>
+      <div className="sm:col-span-2"><Field label="Student" required error={err.studentId} hint="Selected from the authorized live Student collection.">{(props) => <Select {...props} value={d.studentId} disabled={!studentsReady} onChange={(event) => { setD({ ...d, studentId: event.target.value, roomId: '', bedId: '' }); setErr({ ...err, studentId: '' }); setAssignmentError(''); setCurrentAssignment(null) }}><option value="">{studentsLoading ? 'Loading Students…' : 'Select a student'}</option>{studentCollection.records.filter((student) => !student.isArchived).map((student) => <option key={student._id} value={student._id}>{student.name} ({student.registrationNumber}){student.roomNumber ? ` — current Room ${student.roomNumber}` : ''}</option>)}</Select>}</Field></div>
       <Field label="Arrival date" required error={err.date}>{(props) => <Input {...props} type="date" value={d.date} onChange={(event) => setD({ ...d, date: event.target.value })} />}</Field>
       <Field label="ID document checked" required error={err.id}>{(props) => <Input {...props} value={d.id} onChange={(event) => setD({ ...d, id: event.target.value })} placeholder="e.g. Passport, last 4 digits 3821" />}</Field>
       <div className="sm:col-span-2"><Field label="Notes">{(props) => <Textarea {...props} value={d.notes} onChange={(event) => setD({ ...d, notes: event.target.value })} placeholder="Keys issued, belongings, special requests" />}</Field></div>
@@ -154,13 +161,15 @@ function CheckIn({ rooms, roomsLoading, onSuccess }: { rooms: Room[]; roomsLoadi
     {step === 2 && <dl className="divide-y divide-line rounded-xl border border-line text-sm">
       {[['Student', selectedStudent ? `${selectedStudent.name} (${selectedStudent.registrationNumber})` : ''], ['Arrival', d.date], ['ID checked', d.id], ['Room and Bed', `${selectedRoom?.number ?? ''} / ${fixedAssignment ? currentAssignment?.bed?.label ?? '' : beds.find((bed) => bed._id === d.bedId)?.label ?? ''}`], ['Notes', d.notes || 'None']].map(([label, value]) => <div key={label} className="flex justify-between gap-4 p-3"><dt className="text-muted">{label}</dt><dd className="text-right font-semibold">{value}</dd></div>)}
     </dl>}
-    <div className="flex justify-between border-t border-line pt-5"><Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep(step - 1)}>Back</Button>{step < 2 ? <Button disabled={busy || assignmentLoading || roomsLoading || !!assignmentError} onClick={next}>Continue</Button> : <Button disabled={busy || !!assignmentError} onClick={() => void confirm()}>{busy ? 'Saving…' : 'Confirm check-in'}</Button>}</div>
+    <div className="flex justify-between border-t border-line pt-5"><Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep(step - 1)}>Back</Button>{step < 2 ? <Button disabled={busy || !studentsReady || assignmentLoading || roomsLoading || !!assignmentError} onClick={next}>Continue</Button> : <Button disabled={busy || !studentsReady || !!assignmentError} onClick={() => void confirm()}>{busy ? 'Saving…' : 'Confirm check-in'}</Button>}</div>
   </div>
 }
 
 function CheckOut({ onSuccess }: { onSuccess: () => void | Promise<void> }) {
-  const { students, reload: reloadStudents } = useStudents()
-  const occupied = students.filter((student) => student.roomNumber && !student.isArchived)
+  const { students, loading: studentsLoading, error: studentsError, reload: reloadStudents } = useStudents()
+  const studentCollection = studentCollectionView(students, studentsLoading, studentsError)
+  const studentsReady = studentCollection.status === 'ready'
+  const occupied = studentCollection.records.filter((student) => student.roomNumber && !student.isArchived)
   const [d, setD] = useState({ studentId: '', date: today(), keys: false, damage: 'None', notes: '' })
   const [err, setErr] = useState<Record<string, string>>({})
   const [apiErr, setApiErr] = useState('')
@@ -174,7 +183,7 @@ function CheckOut({ onSuccess }: { onSuccess: () => void | Promise<void> }) {
     if (!d.date) errors.date = 'Choose a departure date.'
     if (!d.keys) errors.keys = 'Confirm the keys were returned before processing.'
     setErr(errors)
-    if (Object.keys(errors).length || busy) return
+    if (Object.keys(errors).length || busy || !studentsReady) return
     setBusy(true)
     setApiErr('')
     try {
@@ -190,9 +199,12 @@ function CheckOut({ onSuccess }: { onSuccess: () => void | Promise<void> }) {
   if (doneMsg) return <div className="space-y-4"><Alert tone="success" title="Check-out processed">{doneMsg}</Alert><p className="text-sm text-muted">The active Room and Bed allotment has ended. The check-in history and any damage report remain recorded.</p><Button onClick={() => { setDoneMsg(''); setD({ studentId: '', date: today(), keys: false, damage: 'None', notes: '' }) }}>Process another</Button></div>
   return <form onSubmit={(event) => void submit(event)} noValidate className="space-y-5">
     {apiErr && <Alert tone="error" onClose={() => setApiErr('')}>{apiErr}</Alert>}
+    {studentsLoading && <Alert tone="info" title="Loading Students">The authorized Student list is being loaded.</Alert>}
+    {studentsError && <Alert tone="error" title="Student list could not be loaded" action={<Button size="sm" variant="secondary" onClick={reloadStudents}>Retry</Button>}>{studentsError.message}</Alert>}
+    {studentsReady && occupied.length === 0 && <Alert tone="info">No active Students with assigned Rooms are available for check-out.</Alert>}
     <Alert tone="info">A successful check-out releases the Student’s active Bed allotment.</Alert>
     <div className="grid gap-5 sm:grid-cols-2">
-      <div className="sm:col-span-2"><Field label="Student" required error={err.studentId} hint="Students with an assigned Room in the live Student list.">{(props) => <Select {...props} value={d.studentId} onChange={(event) => { setD({ ...d, studentId: event.target.value }); setErr({ ...err, studentId: '' }) }}><option value="">Select a Student</option>{occupied.map((student) => <option key={student._id} value={student._id}>{student.name}, Room {student.roomNumber}</option>)}</Select>}</Field></div>
+      <div className="sm:col-span-2"><Field label="Student" required error={err.studentId} hint="Students with an assigned Room in the live Student list.">{(props) => <Select {...props} value={d.studentId} disabled={!studentsReady} onChange={(event) => { setD({ ...d, studentId: event.target.value }); setErr({ ...err, studentId: '' }) }}><option value="">{studentsLoading ? 'Loading Students…' : 'Select a Student'}</option>{occupied.map((student) => <option key={student._id} value={student._id}>{student.name}, Room {student.roomNumber}</option>)}</Select>}</Field></div>
       <Field label="Departure date" required error={err.date}>{(props) => <Input {...props} type="date" value={d.date} onChange={(event) => setD({ ...d, date: event.target.value })} />}</Field>
       <Field label="Room condition" required>{(props) => <Select {...props} value={d.damage} onChange={(event) => setD({ ...d, damage: event.target.value })}><option>None</option><option>Minor wear</option><option>Damage to report</option></Select>}</Field>
       <div className="sm:col-span-2">
@@ -200,7 +212,7 @@ function CheckOut({ onSuccess }: { onSuccess: () => void | Promise<void> }) {
       </div>
     </div>
     <div><label className="flex items-center gap-3 text-sm font-semibold"><input type="checkbox" className="size-5 accent-brand-600" checked={d.keys} onChange={(event) => { setD({ ...d, keys: event.target.checked }); setErr({ ...err, keys: '' }) }} />Keys and access card returned</label>{err.keys && <p className="mt-1.5 text-sm font-medium text-red-700">{err.keys}</p>}</div>
-    <div className="flex justify-end border-t border-line pt-5"><Button type="submit" disabled={busy}>{busy ? 'Processing…' : 'Process check-out'}</Button></div>
+    <div className="flex justify-end border-t border-line pt-5"><Button type="submit" disabled={busy || !studentsReady || occupied.length === 0}>{busy ? 'Processing…' : 'Process check-out'}</Button></div>
   </form>
 }
 

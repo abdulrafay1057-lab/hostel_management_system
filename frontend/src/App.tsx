@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Layout } from './components/Layout'
 import { Button, Card, EmptyState } from './components/ui'
 import { AuthProvider, useAuth } from './lib/auth-context'
-import { fallbackRouteForRole, go, routeAccess, usePath } from './lib/router'
+import { fallbackRouteForRole, go, isPublicApplicationRoute, routeAccess, usePath } from './lib/router'
 import { StudentsProvider } from './lib/students-context'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
@@ -17,10 +17,11 @@ import Reports from './pages/Reports'
 import MyProfile from './pages/MyProfile'
 import AccountManagement from './pages/AccountManagement'
 import Activity from './pages/Activity'
+import PublicApplications from './pages/PublicApplications'
+import Applications, { ApplicationDetail } from './pages/Applications'
 
-function AppContent() {
+function AppContent({ raw }: { raw: string }) {
   const { user, loading } = useAuth()
-  const raw = usePath()
   const [path, qs] = raw.split('?')
   const parts = path.split('/').filter(Boolean)
   const access = user ? routeAccess(path, user.role) : 'unknown'
@@ -42,9 +43,7 @@ function AppContent() {
   }
 
   if (access === 'forbidden') {
-    return user.role === 'warden'
-      ? <div className="flex min-h-screen items-center justify-center bg-canvas text-sm font-medium text-muted">Opening room inventory…</div>
-      : <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-sm font-medium text-muted">This account does not have access to this area.</div>
+    return <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-sm font-medium text-muted">This account does not have access to this area.</div>
   }
 
   let page
@@ -62,6 +61,11 @@ function AppContent() {
   else if (parts[0] === 'reports') page = <Reports />
   else if (parts[0] === 'accounts') page = <AccountManagement />
   else if (parts[0] === 'activity') page = <Activity />
+  else if (parts[0] === 'applications') {
+    if (parts.length === 1) page = <Applications key={qs} query={new URLSearchParams(qs)} />
+    else if (parts.length === 2) page = <ApplicationDetail key={parts[1]} id={parts[1]} returnTo={new URLSearchParams(qs).get('return') ?? undefined} />
+    else page = <Card><EmptyState icon="search" title="Page not found" action={<Button onClick={() => go('/applications')}>Back to applications</Button>}>The application page you requested does not exist.</EmptyState></Card>
+  }
   else page = <Card><EmptyState icon="search" title="Page not found" action={<Button onClick={() => (location.hash = '/')}>Go to dashboard</Button>}>The page you are looking for does not exist.</EmptyState></Card>
 
   return (
@@ -72,9 +76,14 @@ function AppContent() {
 }
 
 export default function App() {
+  const raw = usePath()
+  const [path] = raw.split('?')
+  if (isPublicApplicationRoute(path)) {
+    return <PublicApplications key={path} mode={path === '/apply' ? 'apply' : 'track'} onNavigate={go} />
+  }
   return (
     <AuthProvider>
-      <AppContent />
+      <AppContent raw={raw} />
     </AuthProvider>
   )
 }

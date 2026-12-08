@@ -1,5 +1,15 @@
 # Frontend deployment configuration
 
+## Public application routes
+
+`#/apply` and `#/track-application` render outside the authenticated application
+providers and do not request operational Student, Room, Payment, Maintenance,
+Activity, or account data. Visiting either route while signed in does not log the
+user out or clear the stored HMS session. The public application requests do not
+send that session token; returning to a protected route restores the session
+through the normal `/auth/me` check. Applicant tracking credentials remain in
+page memory only and are not stored in browser persistence or the URL.
+
 The frontend API client reads `VITE_API_BASE_URL` at Vite build time. It
 currently expects an absolute backend URL. Set it in the frontend deployment
 environment to the backend origin or API base URL for that deployment. The

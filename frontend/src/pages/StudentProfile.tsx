@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner, Table, Td, Th } from '../components/ui'
 import { ApiError, allotmentsApi, paymentsApi, studentsApi, type Allotment, type Payment, type Student } from '../lib/api'
 import { useStudents } from '../lib/students-context'
-import { canOperateAllotments, go } from '../lib/router'
+import { canLoadOperationalRecords, canOperateAllotments, go } from '../lib/router'
 import { fmtDate, money } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
 import { paymentsForStudent } from '../lib/housing'
@@ -30,7 +30,7 @@ export default function StudentProfile({ id }: { id: string }) {
   const [tick, setTick] = useState(0)
   const [manageHousing, setManageHousing] = useState(false)
   const activeAllotment = allotments.find((item) => item.status === 'active') ?? null
-  const canSeePayments = user?.role === 'admin' || user?.role === 'staff'
+  const canSeePayments = canLoadOperationalRecords(user?.role)
 
   useEffect(() => {
     let cancelled = false
