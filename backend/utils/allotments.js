@@ -109,7 +109,7 @@ const lockBed = async (bedId, roomId, session) => Bed.findOneAndUpdate(
     { new: true, session, runValidators: true }
 );
 
-const allocateInTransaction = async ({ student, room, bed, actor, session, assignmentResolution = 'verified', assignedAt = new Date(), academicSession = null }) => {
+const allocateInTransaction = async ({ student, room, bed, actor, session, assignmentResolution = 'verified', assignedAt = new Date(), academicSession = null, accommodationEndDate }) => {
     requireSession(session);
     if (!student || student.isArchived) throw conflict('Student is unavailable for assignment.', 404);
     if (!room || room.archivedAt || room.status === 'Archived') throw conflict('Room is unavailable.', 404);
@@ -131,7 +131,8 @@ const allocateInTransaction = async ({ student, room, bed, actor, session, assig
         assignmentResolution,
         assignedAt,
         createdBy: actor?._id,
-        academicSession
+        academicSession,
+        ...(accommodationEndDate !== undefined ? { accommodationEndDate } : {})
     });
     await allotment.save({ session });
     student.roomNumber = room.number;
@@ -205,9 +206,12 @@ const releaseStudentAllotment = async ({ studentId, actor, session, reason = '' 
     return releaseInTransaction({ allotment, actor, session, reason });
 };
 
-const transferStudentAllotment = async ({ studentId, roomId, bedId, actor, session, academicSession = null }) => {
+const transferStudentAllotment = async ({ studentId, roomId, bedId, actor, session, academicSession = null, accommodationEndDate, expectedSourceAllotmentId }) => {
     requireSession(session);
-    const current = await Allotment.findOne({ studentId, status: 'active' }).session(session);
+    const current = await Allotment.findOne({
+        studentId, status: 'active',
+        ...(expectedSourceAllotmentId ? { _id: expectedSourceAllotmentId } : {})
+    }).session(session);
     if (!current) throw conflict('Student has no active allotment.', 404);
     const student = await Student.findById(studentId).session(session);
     if (!student) throw conflict('Student not found.', 404);
@@ -215,7 +219,11 @@ const transferStudentAllotment = async ({ studentId, roomId, bedId, actor, sessi
     const room = await Room.findById(roomId).session(session);
     const bed = await Bed.findOne({ _id: bedId, roomId, archivedAt: null }).session(session);
     if (!room || !bed) throw conflict('Destination Room or Bed not found.', 404);
-    return allocateInTransaction({ student, room, bed, actor, session, academicSession });
+    return allocateInTransaction({
+        student, room, bed, actor, session,
+        academicSession: academicSession ?? current.academicSession ?? null,
+        accommodationEndDate: accommodationEndDate !== undefined ? accommodationEndDate : current.accommodationEndDate
+    });
 };
 
 const resolveLegacyAllotment = async ({ allotmentId, bedId, actor, session }) => {
