@@ -13,8 +13,11 @@ const validateRenewalSubmission = ({ authenticatedStudentId, student, allotment,
     if (!allotment || allotment.status !== 'active' || String(allotment.studentId) !== String(authenticatedStudentId)) {
         throw transitionError('Renewal requires the Student’s own active canonical allotment.', 409);
     }
-    if (typeof requestedSession !== 'string' || !requestedSession.trim()) {
-        throw transitionError('A requested academic session is required.', 400);
+    if (typeof requestedSession !== 'string' || !requestedSession.trim() || requestedSession.trim().length > 100) {
+        throw transitionError('A requested academic session between 1 and 100 characters is required.', 400);
+    }
+    if (!(proposedAccommodationEndDate instanceof Date) && typeof proposedAccommodationEndDate !== 'string') {
+        throw transitionError('A valid proposed accommodation end date is required.', 400);
     }
     const endDate = proposedAccommodationEndDate instanceof Date
         ? proposedAccommodationEndDate
