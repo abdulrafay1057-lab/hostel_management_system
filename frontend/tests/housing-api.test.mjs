@@ -164,8 +164,10 @@ test('Student allotment API uses the authenticated-user endpoint without a clien
 
 test('Student allotment history retains linked Hostel names returned by the own-record API', async () => {
   setToken('housing-test-token')
+  let accommodationEndDate = '2026-12-31T00:00:00.000Z'
   globalThis.fetch = async () => response([{
     _id: 'allotment-1', studentId: 'student-1', status: 'released', assignmentResolution: 'verified',
+    ...(accommodationEndDate ? { accommodationEndDate } : {}),
     student: { _id: 'student-1', name: 'Current Student', registrationNumber: 'R-1' },
     hostel: { _id: 'hostel-1', name: 'Harbor Hostel', code: 'H01' },
     room: { _id: 'room-1', number: '204', hostelId: 'hostel-1' },
@@ -175,6 +177,10 @@ test('Student allotment history retains linked Hostel names returned by the own-
     const history = await allotmentsApi.listMine()
     assert.equal(history[0].hostel?.name, 'Harbor Hostel')
     assert.equal(history[0].room?.number, '204')
+    assert.equal(history[0].accommodationEndDate, '2026-12-31T00:00:00.000Z')
+    accommodationEndDate = ''
+    const legacyHistory = await allotmentsApi.listMine()
+    assert.equal('accommodationEndDate' in legacyHistory[0], false)
   } finally { setToken(null) }
 })
 
