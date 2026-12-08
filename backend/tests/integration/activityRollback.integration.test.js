@@ -199,8 +199,6 @@ test('real HTTP Activity history, transactional rollback, and database integrity
         let deletedStudentRoom;
         let bestEffortPayment;
         let bestEffortMaintenance;
-        let bestEffortCode;
-        let bestEffortStaff;
 
         await t.test('registration code consumption rolls back after a real transactional write and remains redeemable', { timeout: CASE_TIMEOUT_MS }, async () => {
             registeredStudent = await makeStudent('registration-rollback');
@@ -781,28 +779,21 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             assert.equal(JSON.stringify(response.body).includes('controlled Student archival'), false, details);
         });
 
-        await t.test('nontransactional Payment, Maintenance, code issuance, and Staff creation survive best-effort Activity failures', { timeout: CASE_TIMEOUT_MS }, async () => {
+        await t.test('nontransactional Payment and Maintenance operations survive best-effort Activity failures', { timeout: CASE_TIMEOUT_MS }, async () => {
             const paymentStudent = await makeStudent('best-effort-payment');
-            const codeStudent = await makeStudent('best-effort-registration-code');
             const paymentBefore = await getCounter('payment');
             const maintenanceBefore = await getCounter('maintenance');
             const wrapperMatches = new Set();
             const injectedFailures = new Set();
             const attemptedResourceIds = new Map();
-            const interceptedActions = new Set([
-                'payment.create', 'maintenance.create', 'registration_code.create', 'staff_account.create'
-            ]);
+            const interceptedActions = new Set(['payment.create', 'maintenance.create']);
             const expectedResourceTypes = {
                 'payment.create': 'payment',
-                'maintenance.create': 'maintenance',
-                'registration_code.create': 'student',
-                'staff_account.create': 'user'
+                'maintenance.create': 'maintenance'
             };
             const paymentDescription = 'Activity failure integration payment';
             const maintenanceRoom = database.uniqueTestIdentifier('best-effort-maintenance-area');
             ownedRoomNumbers.add(maintenanceRoom);
-            const staffEmail = `${database.uniqueTestIdentifier('best-effort-staff')}@integration.invalid`;
-            ownedEmails.add(staffEmail);
             const activityCreateBefore = models.Activity.create;
 
             await withActivityCreateWrapper(async function (original, args) {
@@ -846,31 +837,6 @@ test('real HTTP Activity history, transactional rollback, and database integrity
                 fixtures.track('MaintenanceTicket', bestEffortMaintenance._id);
                 assert.equal(attemptedResourceIds.get('maintenance.create'), String(bestEffortMaintenance._id));
 
-                const codeResponse = await api(`/api/auth/registration-codes/${codeStudent._id}`, {
-                    method: 'POST', token: admin.token
-                });
-                assert.equal(codeResponse.status, 201, JSON.stringify(codeResponse.body));
-                const { registrationCode } = codeResponse.body;
-                plaintextCodes.add(registrationCode);
-                bestEffortCode = await models.RegistrationCode.findOne({
-                    studentId: codeStudent._id, createdBy: admin.user._id
-                }).select('+codeHash').lean();
-                assert.ok(bestEffortCode);
-                fixtures.track('RegistrationCode', bestEffortCode._id);
-                assert.equal(bestEffortCode.codeHash, hashRegistrationCode(registrationCode));
-                assert.equal(bestEffortCode.consumedAt, null);
-                assert.equal(attemptedResourceIds.get('registration_code.create'), String(codeStudent._id));
-
-                const staffResponse = await api('/api/accounts/staff', {
-                    method: 'POST', token: admin.token,
-                    body: { name: 'Best-effort Activity Staff', email: staffEmail, password: PASSWORD }
-                });
-                assert.equal(staffResponse.status, 201, JSON.stringify(staffResponse.body));
-                bestEffortStaff = await models.User.findById(staffResponse.body.data._id).lean();
-                assert.ok(bestEffortStaff);
-                assert.equal(bestEffortStaff.role, 'staff');
-                assert.equal(bestEffortStaff.isActive, true);
-                assert.equal(attemptedResourceIds.get('staff_account.create'), String(bestEffortStaff._id));
             });
 
             assert.equal(models.Activity.create, activityCreateBefore, 'The best-effort Activity wrapper must be restored.');
@@ -886,8 +852,6 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             }
             assert.equal(await models.Payment.countDocuments({ _id: bestEffortPayment._id }), 1);
             assert.equal(await models.MaintenanceTicket.countDocuments({ _id: bestEffortMaintenance._id }), 1);
-            assert.equal(await models.User.countDocuments({ _id: bestEffortStaff._id }), 1);
-            assert.equal(await models.RegistrationCode.countDocuments({ _id: bestEffortCode._id }), 1);
             assert.equal(await getCounter('payment'), paymentBefore + 1);
             assert.equal(await getCounter('maintenance'), maintenanceBefore + 1);
         });
@@ -1032,7 +996,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
 
             const ownUsers = await models.User.find({ _id: { $in: [...ownedUserIds] } }).select('+passwordHash').lean();
             const privateValues = [PASSWORD, ...issuedTokens, ...plaintextCodes, ...ownUsers.map((user) => user.passwordHash)];
-            const allowedFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorName', 'actorRole', 'action', 'resourceType', 'resourceId', 'createdAt']);
+            const allowedFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorType', 'actorName', 'actorRole', 'action', 'resourceType', 'resourceId', 'createdAt']);
             for (const entry of entries) {
                 assert.deepEqual(Object.keys(entry).filter((key) => !allowedFields.has(key)), []);
                 const serialized = JSON.stringify(entry);

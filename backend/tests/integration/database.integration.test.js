@@ -119,9 +119,13 @@ test('fixture cleanup discovers API-style canonical Beds and Allotments after an
     const ownedIds = {
         hostel: new mongoose.Types.ObjectId(),
         student: new mongoose.Types.ObjectId(),
+        user: new mongoose.Types.ObjectId(),
         room: new mongoose.Types.ObjectId(),
         bed: new mongoose.Types.ObjectId(),
-        allotment: new mongoose.Types.ObjectId()
+        allotment: new mongoose.Types.ObjectId(),
+        payment: new mongoose.Types.ObjectId(),
+        maintenance: new mongoose.Types.ObjectId(),
+        checkIn: new mongoose.Types.ObjectId()
     };
     await assert.rejects(database.withTestDatabase(async ({ fixtures, models }) => {
         const hostel = await fixtures.create('Hostel', {
@@ -139,6 +143,16 @@ test('fixture cleanup discovers API-style canonical Beds and Allotments after an
             department: 'Integration Testing',
             roomNumber: null
         });
+        const user = await fixtures.create('User', {
+            _id: ownedIds.user,
+            name: 'Cleanup failure fixture User',
+            email: `${database.uniqueTestIdentifier('cleanup-user')}@integration.invalid`,
+            passwordHash: 'offline-fixture-hash',
+            role: 'staff',
+            isActive: true
+        });
+        assert.ok(await models.IdentityClaim.countDocuments({ ownerType: 'student', ownerId: student._id, state: 'reserved' }) === 2);
+        assert.equal(await models.IdentityClaim.countDocuments({ ownerType: 'user', ownerId: user._id, state: 'reserved' }), 1);
         const room = await models.Room.create({
             _id: ownedIds.room,
             hostelId: hostel._id,
@@ -158,6 +172,38 @@ test('fixture cleanup discovers API-style canonical Beds and Allotments after an
         });
         student.roomNumber = room.number;
         await student.save();
+        // Simulate committed API children that might exist even if an HTTP
+        // response times out before the request-side tracker can observe it.
+        await models.Payment.create({
+            _id: ownedIds.payment,
+            transactionId: database.uniqueTestIdentifier('cleanup-payment'),
+            student: student.name,
+            studentId: student._id,
+            reg: student.registrationNumber,
+            description: 'Fixture cleanup regression payment',
+            amount: 1,
+            date: '2026-12-08',
+            status: 'Paid'
+        });
+        await models.MaintenanceTicket.create({
+            _id: ownedIds.maintenance,
+            ticketId: database.uniqueTestIdentifier('cleanup-maintenance'),
+            room: room.number,
+            studentId: student._id,
+            issue: 'Fixture cleanup regression request',
+            date: '2026-12-08',
+            status: 'Open'
+        });
+        await models.CheckInRecord.create({
+            _id: ownedIds.checkIn,
+            studentId: student._id,
+            studentName: student.name,
+            type: 'checkin',
+            date: '2026-12-08',
+            roomNumber: room.number,
+            bed: 'A',
+            idDocument: 'University ID'
+        });
         throw new Error('Intentional failure after API-style housing writes.');
     }), /Intentional failure after API-style housing writes/);
 
@@ -165,12 +211,20 @@ test('fixture cleanup discovers API-style canonical Beds and Allotments after an
         for (const [modelName, id] of Object.entries({
             Hostel: ownedIds.hostel,
             Student: ownedIds.student,
+            User: ownedIds.user,
             Room: ownedIds.room,
             Bed: ownedIds.bed,
-            Allotment: ownedIds.allotment
+            Allotment: ownedIds.allotment,
+            Payment: ownedIds.payment,
+            MaintenanceTicket: ownedIds.maintenance,
+            CheckInRecord: ownedIds.checkIn
         })) {
             assert.equal(await models[modelName].exists({ _id: id }), null, `Exact fixture ${modelName} ID must be cleaned after failure.`);
         }
+        assert.equal(await models.IdentityClaim.countDocuments({ ownerType: 'student', ownerId: ownedIds.student }), 0,
+            'Identity claims created with a tracked Student must be cleaned by exact owner ID.');
+        assert.equal(await models.IdentityClaim.countDocuments({ ownerType: 'user', ownerId: ownedIds.user }), 0,
+            'Identity claims created with a tracked User must be cleaned by exact owner ID.');
     });
 });
 
@@ -235,9 +289,13 @@ test('development seed writes consistent sample records atomically and can be cl
         assert.equal(topology.databaseName, database.APPROVED.databaseName);
         assert.equal(topology.replicaSetName, database.APPROVED.replicaSet);
         assert.equal(topology.isWritablePrimary, true);
-        const sampleCollections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket, models.Activity];
+        const sampleCollections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket];
         const existingCounts = await Promise.all(sampleCollections.map((model) => model.countDocuments({})));
-        assert.deepEqual(existingCounts, [0, 0, 0, 0, 0, 0, 0, 0], 'seed integration requires all canonical housing and sample-data collections empty');
+        assert.deepEqual(existingCounts, [0, 0, 0, 0, 0, 0, 0], 'seed integration requires all housing and sample-data collections empty');
+        const migrationActivities = await models.Activity.find({ action: 'identity.migration.complete' }).select('_id').lean();
+        assert.equal(migrationActivities.length, 1, 'preserve the single completed identity-migration Activity');
+        assert.equal(await models.Activity.countDocuments({ action: { $ne: 'identity.migration.complete' } }), 0,
+            'seed integration permits no unrelated pre-existing Activity');
 
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const beforeCounters = {
@@ -245,6 +303,7 @@ test('development seed writes consistent sample records atomically and can be cl
             maintenance: await models.IdentifierCounter.collection.findOne({ _id: IDENTIFIERS.maintenance.counterId })
         };
         assert.ok(beforeCounters.payment && beforeCounters.maintenance, 'pre-provisioned counters must exist');
+        await fixtures.captureOwnershipBaseline();
         const priorNodeEnv = process.env.NODE_ENV;
         process.env.NODE_ENV = 'development';
         let seedResult;
@@ -263,6 +322,8 @@ test('development seed writes consistent sample records atomically and can be cl
             else process.env.NODE_ENV = priorNodeEnv;
         }
         assert.equal(seedResult.seeded, true);
+        assert.ok(await models.Activity.exists({ _id: migrationActivities[0]._id, action: 'identity.migration.complete' }),
+            'development seeding preserves the existing migration Activity');
         for (const [modelName, ids] of Object.entries(seedResult.createdIds)) {
             for (const id of ids) fixtures.track(modelName, id);
         }
@@ -286,7 +347,10 @@ test('development seed writes consistent sample records atomically and can be cl
         assert.equal(allotments.length, 7);
         assert.equal(payments.length, 8);
         assert.equal(tickets.length, 5);
-        assert.equal(activities.length, 4);
+        assert.equal(activities.length, seedResult.createdIds.Activity.length);
+        assert.equal(activities.filter((activity) => !activity.action).length, 4, 'all four sample Activity records are present');
+        assert.equal(activities.filter((activity) => activity.action?.startsWith('identity.')).length, 16,
+            'all Student identity reservation Activity records are present');
         for (const student of students.filter((record) => record.roomNumber)) {
             assert.ok(rooms.find((room) => room.number === student.roomNumber)?.occupants.includes(student.name));
         }

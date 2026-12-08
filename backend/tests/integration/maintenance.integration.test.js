@@ -18,7 +18,7 @@ test('real HTTP Maintenance creation, authorization, lifecycle, ownership, activ
         let room;
 
         const makeStudent = async (label) => {
-            const key = database.uniqueTestIdentifier(`maintenance-${label.toLowerCase()}`);
+            const key = database.uniqueTestIdentifier(`maintenance-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
             const student = await fixtures.create('Student', {
                 name: `Maintenance ${label}`,
                 registrationNumber: key,
@@ -32,7 +32,9 @@ test('real HTTP Maintenance creation, authorization, lifecycle, ownership, activ
         };
 
         const makeActor = async (role, studentId) => {
-            const email = `${database.uniqueTestIdentifier(`maintenance-user-${role}`)}@integration.invalid`;
+            const linkedStudent = studentId ? await models.Student.findById(studentId).select('email').lean() : null;
+            if (studentId && !linkedStudent) throw new Error('The linked Student fixture must exist before its User account is created.');
+            const email = linkedStudent?.email || `${database.uniqueTestIdentifier(`maintenance-user-${role}`)}@integration.invalid`;
             const user = await fixtures.create('User', {
                 name: `Maintenance ${role} actor`,
                 email,

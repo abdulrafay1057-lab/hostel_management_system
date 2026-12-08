@@ -91,7 +91,7 @@ const withOperationDiagnostics = async (label, work) => {
         }, restorers);
     };
 
-    const modelNames = ['Room', 'Activity', 'Student', 'User'];
+    const modelNames = ['Room', 'Activity', 'Student', 'User', 'HostelApplication', 'IdentityClaim'];
     const models = Object.fromEntries(modelNames.map((name) => [name, mongoose.model(name)]));
     for (const modelName of modelNames) {
         const Model = models[modelName];

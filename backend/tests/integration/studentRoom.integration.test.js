@@ -179,8 +179,8 @@ test('real HTTP Student management, self-service, room allocation, and deletion 
             const invalid = await createStudentHttp(invalidPayload, tokens.admin);
             const invalidEmailPayload = newStudentData('Invalid Email', { email: 'not-an-email' });
             const invalidEmail = await createStudentHttp(invalidEmailPayload, tokens.staff);
-            assertStatus(duplicateEmail, 400, 'Duplicate Student email');
-            assertStatus(duplicateRegistration, 400, 'Duplicate Student registration number');
+            assertStatus(duplicateEmail, 409, 'Duplicate Student email');
+            assertStatus(duplicateRegistration, 409, 'Duplicate Student registration number');
             assertStatus(invalid, 400, 'Student required-field validation');
             assertStatus(invalidEmail, 400, 'Malformed Student email');
             assert.equal(await models.Student.countDocuments({ registrationNumber: duplicateEmailPayload.registrationNumber }), 0);

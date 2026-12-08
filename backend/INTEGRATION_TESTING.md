@@ -1060,3 +1060,223 @@ consistent active Allotments, and matching Student/Room compatibility
 projections before listening. No housing migration is performed by this test
 harness or ordinary startup. See `HOUSING_MIGRATION.md` before upgrading an
 existing database.
+
+## Milestone C identity and application integration preparation
+
+The ordinary serial suite appends `application.integration.test.js` and
+`identity.integration.test.js` to the ten existing database, authentication,
+registration, Student/Room, check-in, payment, maintenance, account, Activity,
+and Hostel/Bed/Allotment suites. The application suite contains one parent
+and eight nested real database cases. The identity suite contains one parent
+and ten nested real database cases. In addition to verification-correction
+versus approval, it distinguishes an unverified approval attempt from a verified
+application approval racing direct Student creation. Based on the reported
+71-case baseline, the expected ordinary integration count was 91. The later
+authorized C.5.5.4 run passed 91/91; that historical result does not assert
+current database contents. These tests are not included in `npm test`.
+
+The guarded HTTP helper now requires canonical identity readiness before it
+listens. It never migrates the database. Before a later authorized HTTP run,
+prepare only the explicitly selected ordinary test database with the existing
+operator-controlled identity migration. First obtain a fresh verified test
+backup, stop other writers, and set `APPLICATIONS_ENABLED=false`. The migration
+can persist canonical indexes, version 1 completion metadata, and one migration
+Activity entry. It does not run automatically from either test script.
+The backup and maintenance-window flags are operator confirmations, not checks
+performed by the utility. Supply them only after a fresh backup has been
+independently verified, writers have been stopped, and the migration target has
+been independently confirmed. Do not use those flags during read-only preflight.
+
+In a dedicated VS Code PowerShell terminal, preserve and restore the process
+variables as follows:
+
+```powershell
+$hmsNames = @('NODE_ENV', 'HMS_IDENTITY_MIGRATION_URI', 'APPLICATIONS_ENABLED')
+$hmsSaved = @{}
+foreach ($name in $hmsNames) { $hmsSaved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    $env:NODE_ENV = 'test'
+    $env:HMS_IDENTITY_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs'
+    $env:APPLICATIONS_ENABLED = 'false'
+    npm run migrate:identity -- --target=integration --mode=apply `
+      --confirm-target=INTEGRATION:hms_test_integration `
+      --verified-backup-confirmed --maintenance-window-confirmed `
+      --application-traffic-disabled-confirmed
+    if ($LASTEXITCODE -ne 0) { throw 'Guarded integration identity migration failed; preserve state and investigate read-only.' }
+}
+finally {
+    foreach ($name in $hmsNames) {
+        if ($null -eq $hmsSaved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$name" -Value $hmsSaved[$name] }
+    }
+    Remove-Variable hmsNames, hmsSaved -ErrorAction SilentlyContinue
+}
+```
+
+Only after successful identity migration and independent readiness verification,
+run the ordinary HTTP suite with the exact `hms_test_integration` URI. The
+PowerShell command sets `APPLICATIONS_ENABLED=false` so application traffic is
+disabled during any separate migration apply. `withTestServer()` validates the
+test environment, sets the process-local feature flag to `true` before importing
+`server` (the configuration and application router capture it at module load),
+starts the ephemeral test server, and restores the original environment value
+in `finally`. Therefore the HTTP application workflows run only in the guarded
+test server; the development feature flag is not changed. Disabled-route
+behavior is separately exercised by the offline `application routes stay
+disabled by default until the explicit feature flag is enabled` test in
+`applicationApi.test.js`.
+
+```powershell
+$hmsNames = @('NODE_ENV', 'MONGO_URI', 'JWT_SECRET', 'APPLICATIONS_ENABLED')
+$hmsSaved = @{}
+foreach ($name in $hmsNames) { $hmsSaved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    $env:NODE_ENV = 'test'
+    $env:MONGO_URI = 'mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs'
+    $env:JWT_SECRET = 'hms-integration-test-only-secret-do-not-use-outside-tests'
+    $env:APPLICATIONS_ENABLED = 'false'
+    npm run test:integration
+    if ($LASTEXITCODE -ne 0) { throw 'Ordinary integration tests failed; inspect exact fixture ownership and database state before retrying.' }
+}
+finally {
+    foreach ($name in $hmsNames) {
+        if ($null -eq $hmsSaved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$name" -Value $hmsSaved[$name] }
+    }
+    Remove-Variable hmsNames, hmsSaved -ErrorAction SilentlyContinue
+}
+```
+
+The ordinary integration helper requires only `MONGO_URI` for database
+selection; there is no `TEST_MONGO_URI` process-variable requirement or
+fallback. The similarly named value in `milestone1.test.js` is a local constant
+used by mocked environment-validation tests and is not used to connect to
+MongoDB. The helper rejects any URI other than the exact loopback integration
+replica-set URI before connection.
+
+The separate `identityMigration.integration.test.js` suite is registered only
+as `test:integration:identity-migration`; it is not part of `test:integration`.
+It uses only
+`mongodb://127.0.0.1:27018/hms_test_identity_migration?replicaSet=hmsTestRs`,
+requires explicit `NODE_ENV=test` and `HMS_IDENTITY_MIGRATION_URI`, and never
+uses `MONGO_URI` or dotenv. It accepts a pristine empty legacy target or a
+fully verified completed target; unknown, partial, or unexpectedly populated
+state stops the run. A first fresh run prepares legacy indexes and synthetic
+records, tests conflict/dry-run behavior, injects an index-preparation failure,
+checks required-Activity transaction rollback, applies migration, checks
+preserved identities/housing/history/counters and physical index definitions,
+proves the real partial unique Student registration-key index rejects a
+duplicate, and checks readiness against incorrect physical index options,
+incomplete metadata, and inconsistent ownership. It then verifies repeated
+apply is a no-op. The first legacy run registers eight cases (one parent plus
+seven nested cases); these checks are assertions inside existing cases. A
+completed no-op rerun registers two. Counts are prepared expectations, not
+executed results.
+
+The rehearsal leaves canonical identity/application indexes, the completed
+migration metadata, exactly one system migration Activity event, and the two
+verified synthetic counters (`payment.sequence = 12`, `maintenance.sequence =
+19`) after successful cleanup. The unrelated Payment index is also retained.
+The fixture includes a canonical synthetic Hostel, Room, three Beds, and an
+active verified Allotment; exact documents are compared before and after
+migration. On a verified legacy or completed path, all synthetic Student,
+User, application, identity claim, housing, payment, maintenance, check-in,
+registration-code, and ordinary fixture Activity records are cleaned by exact
+IDs in `finally`. In a fresh run that reaches a known legacy or controlled
+failure state, both exact synthetic counter records are also cleaned.
+After a verified completion, cleanup retains counters only when the exact
+completion metadata and its linked migration Activity exist and both expected
+sequences still match. The completed-state rerun verifies the whole expected
+inventory, linked metadata and Activity, counters, indexes, readiness, and
+absence of leftover fixtures before and after no-op checks. Exact legacy index
+restoration is limited to the two expected, explicitly injected failure cases
+after their failure is confirmed. An unexpected or uncertain `applying` marker
+does not trigger index restoration or fixture cleanup; the state is preserved
+for read-only investigation, and a later run fails closed. No
+`dropDatabase`, collection drop, unrestricted `deleteMany`, counter reset, or
+counter decrement is used.
+
+### Empty ordinary integration database after fixture cleanup
+
+The ordinary integration suites use exact-ID-owned fixtures and remove their
+business records during `finally` cleanup. After a successful run, the
+expected state is an empty business inventory, with the completed identity
+migration metadata, its single migration-completion Activity, required
+indexes, and identifier counters retained. Payment and maintenance counters
+advance normally during tests and are never reset by cleanup.
+
+This empty post-test state intentionally has no active H01 Hostel. Production
+startup requires H01 and valid canonical housing inventory, so starting the
+application directly against the cleaned `hms_test_integration` database will
+fail housing readiness. That is expected for the disposable HTTP-test target:
+tests create and clean up their own housing fixtures. Do not insert H01, run a
+seed, or weaken readiness to make this database a persistent application
+environment. The housing migration utility does not authorize
+`hms_test_integration` as a housing-migration target. Use a separately
+approved supported environment, such as the guarded demo target, if a
+persistent application instance is needed.
+
+The tests use actual MongoDB transactions, index DDL, unique indexes, and real
+HTTP requests when manually executed. No test in this task has yet established
+replica-set transaction rollback, concurrent ownership, or physical index
+behavior; those remain pending until an explicitly authorized PowerShell
+execution. The ordinary migration apply and database-dependent suites must be
+run only in the order above and only against their separately named databases.
+
+### Dedicated identity migration rehearsal command
+
+The rehearsal suite is separate from the ordinary HTTP suite. It accepts only
+the dedicated `hms_test_identity_migration` database, requires the test
+environment explicitly, verifies the live one-member writable replica set,
+and refuses unknown or partially migrated inventory. On a first run against a
+confirmed empty legacy target it prepares synthetic legacy indexes and
+fixtures, then performs dry-run, conflict, injected DDL failure, transaction
+rollback, migration, preservation, and repeat-no-op checks. A first clean run
+registers eight cases; a completed-state verification rerun registers two.
+These are prepared counts and have not been executed as part of C.5.1.
+
+Use a dedicated VS Code PowerShell terminal. This command preserves and
+restores each process variable it sets; it does not use `MONGO_URI`, load the
+development URI, or alter persistent shell/user environment settings:
+
+```powershell
+$hmsNames = @('NODE_ENV', 'HMS_IDENTITY_MIGRATION_URI', 'APPLICATIONS_ENABLED')
+$hmsSaved = @{}
+foreach ($name in $hmsNames) { $hmsSaved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    $env:NODE_ENV = 'test'
+    $env:HMS_IDENTITY_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_test_identity_migration?replicaSet=hmsTestRs'
+    $env:APPLICATIONS_ENABLED = 'false'
+    npm run test:integration:identity-migration
+    if ($LASTEXITCODE -ne 0) { throw 'Identity migration rehearsal failed; preserve the database and inspect it read-only before retrying.' }
+}
+finally {
+    foreach ($name in $hmsNames) {
+        if ($null -eq $hmsSaved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$name" -Value $hmsSaved[$name] }
+    }
+    Remove-Variable hmsNames, hmsSaved -ErrorAction SilentlyContinue
+}
+```
+
+The rehearsal's physical index preparation is scoped to the dedicated target.
+Compatible indexes persist after execution; only the two specifically
+approved obsolete application identity/session unique indexes are removed by
+the migration after reserved-claim guards are verified. The synthetic fixture
+manifest uses exact ObjectIds, and cleanup removes only tracked fixture records
+in dependency order. The completed migration metadata, its one system Activity
+record, and canonical identity indexes are intentionally persistent. The
+synthetic payment and maintenance counters are verified unchanged through
+migration and retained by exact ID only after the completed marker and its
+linked Activity are independently verified. If a fresh run fails before
+completion, cleanup removes only those two exact synthetic counter IDs after a
+known legacy or controlled-failure state. No existing counter is reset or
+deleted. An unexpected interrupted or uncertain run is not automatically
+repaired, rolled back, or cleaned; it is preserved for read-only inspection,
+and the next run refuses the partial state. `npm test`
+continues to run only offline backend tests and never invokes either real
+integration command.
+
+The approved rehearsal runs subsequently completed with 8/8 cases on the fresh
+legacy fixture and 2/2 cases on the completed-state rerun. These are execution
+results, not instructions to repeat the rehearsal or reset its database.

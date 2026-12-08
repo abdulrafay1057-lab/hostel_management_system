@@ -57,7 +57,7 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
         const admin = await makeUser('Integration Admin', uniqueEmail('admin'), 'admin');
         const staff = await makeUser('Integration Staff', uniqueEmail('staff'), 'staff');
         const studentActor = await makeUser('Integration Student Actor', studentActorRecord.email, 'student', { studentId: studentActorRecord._id });
-        const conflictingExistingUser = await makeUser('Existing Email Account', conflictEmail, 'staff');
+        const conflictingExistingUser = await makeUser('Existing Student Account', conflictEmail, 'student', { studentId: conflictTarget._id });
         const adminToken = signToken({ id: String(admin._id), role: 'admin' });
         const staffToken = signToken({ id: String(staff._id), role: 'staff' });
         const studentToken = signToken({ id: String(studentActor._id), role: 'student' });
@@ -272,7 +272,8 @@ test('real HTTP registration-code issuance and Student account linking', { timeo
             assert.equal(nonStringPassword.status, 400);
 
             assert.equal(await models.User.countDocuments({ studentId: expiredTarget._id }), 0);
-            assert.equal(await models.User.countDocuments({ studentId: conflictTarget._id }), 0);
+            assert.equal(await models.User.countDocuments({ studentId: conflictTarget._id }), 1,
+                'The pre-existing linked Student account remains unchanged after registration is rejected.');
             assert.equal(await models.User.countDocuments({ studentId: identityGuardTarget._id }), 0);
             assert.equal(String(conflictingExistingUser._id), String(await models.User.findOne({ email: conflictEmail }).select('_id').then((user) => user._id)));
 

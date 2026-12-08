@@ -27,7 +27,7 @@ test('real HTTP authentication and current account authorization', { timeout: 18
 
         const createUser = async (role, { isActive = true, studentId } = {}) => fixtures.create('User', {
             name: `HTTP Integration ${role}`,
-            email: uniqueEmail(role),
+            email: studentId ? studentRecord.email : uniqueEmail(role),
             passwordHash: await hashPassword(PASSWORD),
             role,
             isActive,
@@ -119,7 +119,7 @@ test('real HTTP authentication and current account authorization', { timeout: 18
             assert.equal(adminResponse.body.success, true);
             assert.ok(Array.isArray(adminResponse.body.data));
             assert.ok(adminResponse.body.data.length <= 100);
-            const safeFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorName', 'actorRole', 'action', 'resourceType', 'resourceId', 'createdAt']);
+            const safeFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorName', 'actorRole', 'actorType', 'action', 'resourceType', 'resourceId', 'createdAt']);
             for (const entry of adminResponse.body.data) {
                 assert.deepEqual(Object.keys(entry).filter((key) => !safeFields.has(key)), []);
                 assert.equal(Object.hasOwn(entry, 'passwordHash'), false);

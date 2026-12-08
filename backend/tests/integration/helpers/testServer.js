@@ -24,6 +24,7 @@ const closeHttpServer = async (server) => {
 };
 
 const withTestServer = async (work) => {
+    const environment = database.captureTestEnvironment();
     let context;
     let server;
     let fixtures;
@@ -33,7 +34,7 @@ const withTestServer = async (work) => {
     try {
         // Validate and set test-only process configuration before the app (and
         // its dotenv-dependent modules) is imported.
-        database.configureIntegrationEnvironment();
+        database.configureApplicationIntegrationEnvironment();
         context = await database.connectTestDatabase();
         await database.prepareRequiredIndexes(context.db);
         const indexes = await database.verifyRequiredIndexes(context.db);
@@ -96,12 +97,20 @@ const withTestServer = async (work) => {
                 response = result;
                 text = result.text;
             } else {
-                const fetched = await fetch(new URL(path, baseUrl), {
-                    method,
-                    headers: requestHeaders,
-                    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-                    signal: AbortSignal.timeout(timeoutMs)
-                });
+                let fetched;
+                try {
+                    fetched = await fetch(new URL(path, baseUrl), {
+                        method,
+                        headers: requestHeaders,
+                        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                        signal: AbortSignal.timeout(timeoutMs)
+                    });
+                } catch (error) {
+                    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+                        throw new Error(`Integration HTTP request ${method.toUpperCase()} ${path} timed out.`, { cause: error });
+                    }
+                    throw error;
+                }
                 response = fetched;
                 text = await fetched.text();
             }
@@ -112,6 +121,64 @@ const withTestServer = async (work) => {
                 } catch {
                     responseBody = text;
                 }
+            }
+            if (fixtures && responseBody && response.status >= 200 && response.status < 300) {
+                const pathname = new URL(path, baseUrl).pathname;
+                const methodUpper = method.toUpperCase();
+                const responseData = responseBody.data;
+                const track = (modelName, id) => {
+                    if (id !== undefined && id !== null) fixtures.track(modelName, id);
+                };
+
+                if (methodUpper === 'POST' && pathname === '/api/students') track('Student', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/rooms') track('Room', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/hostels') track('Hostel', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/payments') track('Payment', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/maintenance') track('MaintenanceTicket', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/accounts/staff') track('User', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/auth/register') track('User', responseBody.user?._id);
+                if (methodUpper === 'POST' && /^\/api\/checkin\/(?:in|out)$/.test(pathname)) track('CheckInRecord', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/allotments') track('Allotment', responseData?._id);
+                for (const resourceId of [responseData?.transactionId, responseData?.ticketId, responseData?.applicationReference]) {
+                    if (resourceId !== undefined && resourceId !== null) fixtures.trackResource(resourceId);
+                }
+
+                if (methodUpper === 'POST' && pathname === '/api/applications' && responseBody.applicationReference) {
+                    fixtures.trackResource(responseBody.applicationReference);
+                    const application = await context.models.HostelApplication.findOne({
+                        applicationReference: responseBody.applicationReference
+                    }).select('_id').lean();
+                    if (!application) throw new Error('A successfully submitted integration application could not be tracked by its exact unique reference.');
+                    fixtures.track('HostelApplication', application._id);
+                }
+                if (methodUpper === 'POST' && /^\/api\/auth\/registration-codes\/[^/]+$/.test(pathname)
+                    && typeof responseBody.registrationCode === 'string') {
+                    const studentId = pathname.split('/').pop();
+                    fixtures.trackResource(studentId);
+                    const { hashRegistrationCode } = require('../../../utils/registrationCode');
+                    const code = await context.models.RegistrationCode.findOne({
+                        studentId, codeHash: hashRegistrationCode(responseBody.registrationCode)
+                    }).select('_id').lean();
+                    if (!code) throw new Error('A successfully issued integration registration code could not be tracked by its exact Student and hash.');
+                    fixtures.track('RegistrationCode', code._id);
+                }
+                const appMutation = pathname.match(/^\/api\/applications\/([a-f\d]{24})\/(?:review|decision|correct-verification|recover-access)$/i);
+                if (appMutation) fixtures.trackResource(appMutation[1]);
+                const studentMutation = pathname.match(/^\/api\/students\/([a-f\d]{24})$/i);
+                if (studentMutation) fixtures.trackResource(studentMutation[1]);
+                const accountMutation = pathname.match(/^\/api\/accounts\/staff\/([a-f\d]{24})\/(?:disable|enable)$/i);
+                if (accountMutation) fixtures.trackResource(accountMutation[1]);
+                const allotmentMutation = pathname.match(/^\/api\/allotments\/([a-f\d]{24})\/(?:release|transfer|resolve-legacy)$/i);
+                if (allotmentMutation) fixtures.trackResource(allotmentMutation[1]);
+                const bedMutation = pathname.match(/^\/api\/beds\/([a-f\d]{24})(?:\/maintenance|\/archive)$/i);
+                if (bedMutation) fixtures.trackResource(bedMutation[1]);
+                const roomMutation = pathname.match(/^\/api\/rooms\/([a-f\d]{24})(?:\/archive)?$/i);
+                if (roomMutation) fixtures.trackResource(roomMutation[1]);
+                if (methodUpper === 'POST' && body?.decision === 'approve' && !body.studentId
+                    && appMutation?.[0]?.endsWith('/decision')) {
+                    track('Student', responseData?.studentId);
+                }
+                if (methodUpper !== 'GET' && responseData?._id) fixtures.trackResource(responseData._id);
             }
             return { status: response.status, headers: response.headers, body: responseBody };
         };
@@ -147,6 +214,7 @@ const withTestServer = async (work) => {
             failures.push(new Error('Could not close the integration database connection.', { cause: error }));
         }
     }
+    database.restoreTestEnvironment(environment);
 
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, 'HTTP integration work or cleanup failed.');

@@ -37,9 +37,11 @@ test('real HTTP check-in and check-out operations preserve transaction and room 
         };
 
         const makeUser = async (role, studentId) => {
+            const linkedStudent = studentId ? await models.Student.findById(studentId).select('email').lean() : null;
+            if (studentId && !linkedStudent) throw new Error('The linked Student fixture must exist before its User account is created.');
             const user = await fixtures.create('User', {
                 name: `Check-in ${role} actor`,
-                email: `${database.uniqueTestIdentifier(`checkin-user-${role}`)}@integration.invalid`,
+                email: linkedStudent?.email || `${database.uniqueTestIdentifier(`checkin-user-${role}`)}@integration.invalid`,
                 passwordHash: await hashPassword('Check-in-only-test-password-2026'),
                 role,
                 isActive: true,

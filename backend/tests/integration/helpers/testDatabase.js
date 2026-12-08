@@ -12,6 +12,7 @@ const APPROVED = Object.freeze({
 });
 
 const TEST_JWT_SECRET = 'hms-integration-test-only-secret-do-not-use-outside-tests';
+const TEST_ENV_KEYS = Object.freeze(['NODE_ENV', 'MONGO_URI', 'JWT_SECRET', 'APPLICATIONS_ENABLED']);
 const verifiedDatabases = new WeakSet();
 const verifiedTransactions = new WeakSet();
 let models;
@@ -67,6 +68,20 @@ const configureIntegrationEnvironment = (env = process.env) => {
     return config;
 };
 
+const captureTestEnvironment = (env = process.env) => Object.fromEntries(TEST_ENV_KEYS.map((key) => [key, env[key]]));
+const restoreTestEnvironment = (snapshot, env = process.env) => {
+    for (const key of TEST_ENV_KEYS) {
+        if (snapshot[key] === undefined) delete env[key];
+        else env[key] = snapshot[key];
+    }
+};
+
+const configureApplicationIntegrationEnvironment = (env = process.env) => {
+    const approved = configureIntegrationEnvironment(env);
+    if (env === process.env) process.env.APPLICATIONS_ENABLED = 'true';
+    return approved;
+};
+
 const getModels = () => {
     if (!models) {
         mongoose.set('autoIndex', false);
@@ -83,7 +98,9 @@ const getModels = () => {
             Activity: require('../../../models/Activity'),
             Hostel: require('../../../models/Hostel'),
             Bed: require('../../../models/Bed'),
-            Allotment: require('../../../models/Allotment')
+            Allotment: require('../../../models/Allotment'),
+            IdentityClaim: require('../../../models/IdentityClaim'),
+            HostelApplication: require('../../../models/HostelApplication')
         };
     }
     return models;
@@ -121,6 +138,53 @@ const indexIsCompatible = (actual, requirement) => indexKeyMatches(actual, requi
         : actual.partialFilterExpression === undefined)
     && actual.expireAfterSeconds === undefined
     && (!actual.collation || actual.collation.locale === 'simple');
+
+const identityClaimOwnershipFilter = ({ studentIds = [], userIds = [], applicationIds = [] } = {}) => {
+    const clauses = [];
+    if (studentIds.length) clauses.push({ ownerType: 'student', ownerId: { $in: studentIds } });
+    if (userIds.length) {
+        clauses.push({ ownerType: 'user', ownerId: { $in: userIds } });
+        clauses.push({ linkedUserId: { $in: userIds } });
+    }
+    if (applicationIds.length) clauses.push({ ownerType: 'hostel_application', ownerId: { $in: applicationIds } });
+    return clauses.length ? { $or: clauses } : null;
+};
+
+const normalizeFixtureDocumentId = (modelName, id, models = getModels()) => {
+    const model = models[modelName];
+    if (!model || id === undefined || id === null) {
+        throw safetyError('Only a known model and a concrete created-document ID can be tracked.');
+    }
+    const idPath = model.schema?.path('_id');
+    if (idPath?.instance === 'ObjectId' || idPath?.instance === 'ObjectID') {
+        if (id instanceof mongoose.Types.ObjectId) return id;
+        if (typeof id === 'string' && /^[a-f\d]{24}$/i.test(id)) return new mongoose.Types.ObjectId(id);
+        throw safetyError('A fixture document with an ObjectId key must be tracked by its exact ObjectId or canonical 24-character ID.');
+    }
+    if (idPath?.instance === 'String' && typeof id === 'string') return id;
+    throw safetyError('The fixture model has an unsupported or unknown document ID type.');
+};
+
+const ownedChildRecordFilters = ({ studentIds = [], userIds = [], roomNumbers = [] } = {}) => {
+    const combine = (clauses) => clauses.length === 0 ? null : clauses.length === 1 ? clauses[0] : { $or: clauses };
+    return Object.fromEntries(Object.entries({
+        User: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        Payment: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        CheckInRecord: combine([
+            ...(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+            ...(roomNumbers.length ? [{ roomNumber: { $in: roomNumbers } }] : [])
+        ]),
+        MaintenanceTicket: combine([
+            ...(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+            ...(roomNumbers.length ? [{ room: { $in: roomNumbers } }] : [])
+        ]),
+        RegistrationCode: combine([
+            ...(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+            ...(userIds.length ? [{ createdBy: { $in: userIds } }] : [])
+        ]),
+        HostelApplication: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : [])
+    }).filter(([, filter]) => filter));
+};
 
 const sameIndexKey = (actual, requirement) => indexKeyMatches(actual, requirement);
 
@@ -185,6 +249,14 @@ const verifyTopologyFailClosed = async (db) => {
     }
 };
 
+const verifyIdentityTestReadiness = async (db) => {
+    try {
+        await require('../../../config/identityReadiness').verifyIdentityReadiness({ connection: mongoose.connection });
+    } catch {
+        return invalidateVerification(db, safetyError('Canonical identity migration metadata, ownership, and required application indexes are not ready. Run the explicit guarded integration identity migration preparation first.'));
+    }
+};
+
 const validateTransactionSession = (session, client, requireActiveTransaction = true) => {
     if (!session || session.client !== client || session.hasEnded
         || (requireActiveTransaction && (typeof session.inTransaction !== 'function' || !session.inTransaction()))) {
@@ -246,6 +318,7 @@ const connectTestDatabase = async () => {
         let topology;
         try {
             topology = await verifyTopologyFailClosed(current.db);
+            await verifyIdentityTestReadiness(current.db);
         } catch (error) {
             throw error;
         }
@@ -264,6 +337,7 @@ const connectTestDatabase = async () => {
         });
         const db = mongoose.connection.db;
         const topology = await verifyTopologyFailClosed(db);
+        await verifyIdentityTestReadiness(db);
         verifiedDatabases.add(db);
         return { mongoose, db, models: getModels(), topology };
     } catch (error) {
@@ -463,16 +537,39 @@ const createFixtureManager = (db) => {
     }
 
     const owned = [];
+    const baselineIds = new Map();
+    let baselinePromise;
+    const resourceIds = new Set();
+    const fixtureModels = Object.keys(getModels()).filter((name) => name !== 'IdentifierCounter');
+    const captureBaseline = async () => {
+        if (!baselinePromise) {
+            baselinePromise = (async () => {
+                await assertWritableTestDatabase(db);
+                for (const name of fixtureModels) {
+                    const model = getModels()[name];
+                    const rows = await model.collection.find({}, { projection: { _id: 1 } }).toArray();
+                    baselineIds.set(name, new Set(rows.map((row) => String(row._id))));
+                }
+            })();
+        }
+        return baselinePromise;
+    };
     const trackOwned = (modelName, id) => {
-        if (!getModels()[modelName] || id === undefined || id === null) {
-            throw safetyError('Only a known model and a concrete created-document ID can be tracked.');
+        id = normalizeFixtureDocumentId(modelName, id);
+        if (!baselineIds.has(modelName)) {
+            throw safetyError('Fixture ownership cannot be assigned until the verified baseline inventory has been captured.');
+        }
+        if (baselineIds.get(modelName).has(String(id))) {
+            throw safetyError('A pre-existing baseline record cannot be registered as a test-owned fixture.');
         }
         if (!owned.some((entry) => entry.modelName === modelName && String(entry.id) === String(id))) {
             owned.push({ modelName, id });
         }
+        resourceIds.add(String(id));
     };
 
     const discoverCanonicalHousingChildren = async () => {
+        await captureBaseline();
         await assertWritableTestDatabase(db);
         const roomIds = owned.filter((entry) => entry.modelName === 'Room').map((entry) => entry.id);
         const studentIds = owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id);
@@ -498,27 +595,111 @@ const createFixtureManager = (db) => {
         }
     };
 
+    const discoverOwnedOperationalChildren = async () => {
+        await captureBaseline();
+        await assertWritableTestDatabase(db);
+        const studentIds = owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id);
+        const userIds = owned.filter((entry) => entry.modelName === 'User').map((entry) => entry.id);
+        const roomIds = owned.filter((entry) => entry.modelName === 'Room').map((entry) => entry.id);
+        const roomNumbers = roomIds.length
+            ? (await getModels().Room.find({ _id: { $in: roomIds } }).select('_id number').lean()).map((room) => room.number)
+            : [];
+        const filters = ownedChildRecordFilters({ studentIds, userIds, roomNumbers });
+        for (const [modelName, filter] of Object.entries(filters)) {
+            const records = await getModels()[modelName].find(filter).select('_id').lean();
+            const baseline = baselineIds.get(modelName) || new Set();
+            for (const record of records) {
+                if (!baseline.has(String(record._id))) trackOwned(modelName, record._id);
+            }
+        }
+    };
+
+    const discoverOwnedActivityChildren = async () => {
+        await captureBaseline();
+        await assertWritableTestDatabase(db);
+        const userIds = owned.filter((entry) => entry.modelName === 'User').map((entry) => entry.id);
+        if (!resourceIds.size && !userIds.length) return;
+        const baseline = baselineIds.get('Activity') || new Set();
+        const clauses = [];
+        if (resourceIds.size) clauses.push({ resourceId: { $in: [...resourceIds] } });
+        if (userIds.length) clauses.push({ actorId: { $in: userIds } });
+        const records = await getModels().Activity.find({ $or: clauses }).select('_id').lean();
+        for (const record of records) {
+            if (!baseline.has(String(record._id))) trackOwned('Activity', record._id);
+        }
+    };
+
+    const discoverOwnedIdentityClaims = async () => {
+        await captureBaseline();
+        await assertWritableTestDatabase(db);
+        const filter = identityClaimOwnershipFilter({
+            studentIds: owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id),
+            userIds: owned.filter((entry) => entry.modelName === 'User').map((entry) => entry.id),
+            applicationIds: owned.filter((entry) => entry.modelName === 'HostelApplication').map((entry) => entry.id)
+        });
+        if (!filter) return;
+        const claims = await getModels().IdentityClaim.find(filter).select('_id').lean();
+        const baseline = baselineIds.get('IdentityClaim') || new Set();
+        for (const claim of claims) {
+            if (!baseline.has(String(claim._id))) trackOwned('IdentityClaim', claim._id);
+        }
+    };
+
     return {
+        // Direct API/seeder writes must snapshot inventory before the first
+        // write so later exact-ID tracking can distinguish fixtures from the
+        // preserved migration baseline.
+        async captureOwnershipBaseline() {
+            await captureBaseline();
+        },
         track(modelName, id) {
             trackOwned(modelName, id);
+        },
+        trackResource(resourceId) {
+            if (resourceId === undefined || resourceId === null || String(resourceId) === '') {
+                throw safetyError('Activity ownership requires an exact resource identifier.');
+            }
+            resourceIds.add(String(resourceId));
         },
         async create(modelName, document, { session } = {}) {
             let model;
             let created;
             let input = document;
+            await captureBaseline();
+            model = getModels()[modelName];
+            if (!model) throw safetyError(`Unknown test model: ${String(modelName)}.`);
             if (modelName === 'Room' && !input.hostelId) {
                 const Hostel = getModels().Hostel;
                 const defaultHostel = await Hostel.findOne({ code: 'H01' });
                 if (!defaultHostel) throw safetyError('Create the tracked H01 fixture Hostel before creating Rooms.');
                 input = { ...input, hostelId: defaultHostel._id, archivedAt: null, allocationVersion: 0 };
             }
-            if (session) {
+            if (modelName === 'Student' || modelName === 'User') {
+                await ensureTestCollection(db, modelName);
+                const claims = require('../../../utils/identityClaims');
+                const candidate = { ...input, _id: input._id || new mongoose.Types.ObjectId() };
+                trackOwned(modelName, candidate._id);
+                const insertWithSession = async (activeSession) => {
+                    validateTransactionSession(activeSession, mongoose.connection.getClient());
+                    const [record] = await model.create([candidate], { session: activeSession });
+                    if (modelName === 'Student') {
+                        await claims.acquireStudentRegistrationClaim({ studentId: record._id, registrationNumber: record.registrationNumber, session: activeSession });
+                        await claims.acquireStudentEmailClaim({ studentId: record._id, email: record.email, session: activeSession });
+                    } else if (record.studentId) {
+                        await claims.attachStudentUserToEmailClaim({ studentId: record.studentId, userId: record._id, email: record.email, session: activeSession });
+                    } else {
+                        await claims.acquireIndependentUserEmailClaim({ userId: record._id, email: record.email, session: activeSession });
+                    }
+                    return record;
+                };
+                created = session
+                    ? await insertWithSession(session)
+                    : await withVerifiedTransaction(db, insertWithSession);
+            } else if (session) {
                 if (!verifiedTransactions.has(session) || !verifiedDatabases.has(db) || mongoose.connection.db !== db) {
                     throw safetyError('A verified transaction on the approved test database is required for transactional fixtures.');
                 }
                 validateTransactionSession(session, mongoose.connection.getClient());
-                model = getModels()[modelName];
-                if (!model) throw safetyError(`Unknown test model: ${String(modelName)}.`);
                 [created] = await model.create([input], { session });
             } else {
                 await assertWritableTestDatabase(db);
@@ -573,11 +754,15 @@ const createFixtureManager = (db) => {
             // a test assertion fails and before its local tracking callback
             // runs. Discover those exact relationship-owned IDs first.
             await discoverCanonicalHousingChildren();
+            await discoverOwnedOperationalChildren();
+            await discoverOwnedActivityChildren();
+            await discoverOwnedIdentityClaims();
             const failures = [];
             const cleanupOrder = new Map([
                 ['Activity', 0],
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
-                ['Allotment', 2], ['Bed', 3], ['User', 4], ['Room', 5], ['Student', 6], ['Hostel', 7]
+                ['HostelApplication', 2], ['IdentityClaim', 3], ['Allotment', 4], ['Bed', 5],
+                ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
             const orderedOwned = owned.map((entry, index) => ({ entry, index }))
                 .sort((left, right) => (cleanupOrder.get(left.entry.modelName) ?? 1) - (cleanupOrder.get(right.entry.modelName) ?? 1)
@@ -591,6 +776,12 @@ const createFixtureManager = (db) => {
                     failures.push(entry.modelName);
                 }
             }
+            for (const entry of orderedOwned) {
+                if (!baselineIds.get(entry.modelName)?.has(String(entry.id))) {
+                    const remaining = await getModels()[entry.modelName].collection.findOne({ _id: entry.id }, { projection: { _id: 1 } });
+                    if (remaining) failures.push(entry.modelName);
+                }
+            }
             if (failures.length) {
                 throw safetyError(`Could not remove tracked test fixtures for: ${[...new Set(failures)].join(', ')}.`);
             }
@@ -599,12 +790,14 @@ const createFixtureManager = (db) => {
 };
 
 const withTestDatabase = async (work) => {
-    const context = await connectTestDatabase();
+    const environment = captureTestEnvironment();
+    let context;
     let fixtures;
     const failures = [];
     let result;
 
     try {
+        context = await connectTestDatabase();
         fixtures = createFixtureManager(context.db);
         result = await work({ ...context, fixtures });
     } catch (error) {
@@ -617,11 +810,14 @@ const withTestDatabase = async (work) => {
             failures.push(error);
         }
     }
-    try {
-        await disconnectTestDatabase(context);
-    } catch (error) {
-        failures.push(safetyError('Could not close the integration-test database connection.'));
+    if (context) {
+        try {
+            await disconnectTestDatabase(context);
+        } catch (error) {
+            failures.push(safetyError('Could not close the integration-test database connection.'));
+        }
     }
+    restoreTestEnvironment(environment);
 
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, 'Integration test and/or fixture cleanup failed.');
@@ -631,9 +827,15 @@ const withTestDatabase = async (work) => {
 module.exports = {
     APPROVED,
     REQUIRED_TEST_INDEXES,
+    identityClaimOwnershipFilter,
+    ownedChildRecordFilters,
+    normalizeFixtureDocumentId,
     TEST_JWT_SECRET,
     assertWritableTestDatabase,
     configureIntegrationEnvironment,
+    configureApplicationIntegrationEnvironment,
+    captureTestEnvironment,
+    restoreTestEnvironment,
     connectTestDatabase,
     createFixtureManager,
     disconnectTestDatabase,

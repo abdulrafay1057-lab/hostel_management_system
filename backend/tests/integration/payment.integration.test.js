@@ -30,7 +30,9 @@ test('real HTTP payment authorization, persistence, validation, privacy, allocat
         };
 
         const makeUser = async (role, studentId) => {
-            const email = `${database.uniqueTestIdentifier(`payment-user-${role}`)}@integration.invalid`;
+            const linkedStudent = studentId ? await models.Student.findById(studentId).select('email').lean() : null;
+            if (studentId && !linkedStudent) throw new Error('The linked Student fixture must exist before its User account is created.');
+            const email = linkedStudent?.email || `${database.uniqueTestIdentifier(`payment-user-${role}`)}@integration.invalid`;
             const user = await fixtures.create('User', {
                 name: `Payment ${role} actor`,
                 email,

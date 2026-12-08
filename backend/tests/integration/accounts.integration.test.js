@@ -41,7 +41,11 @@ test('real HTTP account administration and role permission boundaries', { timeou
             }
         };
         const makeUser = async (role, { studentId, isActive = true, emailLabel = role } = {}) => {
-            const email = uniqueEmail(emailLabel);
+            const linkedStudent = studentId
+                ? await models.Student.findById(studentId).select('email').lean()
+                : null;
+            if (studentId && !linkedStudent) throw new Error('A linked integration User requires its exact Student fixture.');
+            const email = linkedStudent?.email || uniqueEmail(emailLabel);
             ownedEmails.add(email);
             const user = await fixtures.create('User', {
                 name: `Integration ${role}`,
@@ -100,10 +104,9 @@ test('real HTTP account administration and role permission boundaries', { timeou
         let raceCreatedEmail;
         let staffSnapshotBeforeDisable;
 
-        await t.test('Admin creates a secure Staff account that can authenticate', { timeout: CASE_TIMEOUT_MS }, async () => {
+        await t.test('Admin creates a secure Office Staff account that can authenticate', { timeout: CASE_TIMEOUT_MS }, async () => {
             const email = uniqueEmail('created-staff');
             ownedEmails.add(email);
-            const forgedId = new mongoose.Types.ObjectId();
             const response = await api('/api/accounts/staff', {
                 method: 'POST',
                 token: admin.token,
@@ -111,10 +114,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
                     name: '  Integration Staff  ',
                     email: `  ${email.toUpperCase()}  `,
                     password: PASSWORD,
-                    _id: String(forgedId),
-                    isActive: false,
-                    passwordHash: 'attacker-controlled-hash',
-                    createdAt: '2000-01-01T00:00:00.000Z'
+                    role: 'office_staff'
                 }
             });
 
@@ -124,23 +124,21 @@ test('real HTTP account administration and role permission boundaries', { timeou
             createdStaff = await models.User.findById(response.body.data._id).lean();
             assert.ok(createdStaff);
             fixtures.track('User', createdStaff._id);
-            assert.notEqual(String(createdStaff._id), String(forgedId));
             assert.equal(response.body.data.name, 'Integration Staff');
             assert.equal(response.body.data.email, email.toLowerCase());
-            assert.equal(response.body.data.role, 'staff');
+            assert.equal(response.body.data.role, 'office_staff');
             assert.equal(response.body.data.isActive, true);
-            assert.equal(createdStaff.role, 'staff');
+            assert.equal(createdStaff.role, 'office_staff');
             assert.equal(createdStaff.isActive, true);
             assert.equal(createdStaff.email, email.toLowerCase());
             assert.equal(createdStaff.studentId, undefined);
             assert.notEqual(createdStaff.passwordHash, PASSWORD);
-            assert.notEqual(createdStaff.passwordHash, 'attacker-controlled-hash');
             assert.equal(await verifyPassword(PASSWORD, createdStaff.passwordHash), true);
             assert.equal(JSON.stringify(response.body).includes(PASSWORD), false);
             assert.equal(JSON.stringify(response.body).includes(createdStaff.passwordHash), false);
             assert.equal(Object.hasOwn(response.body, 'token'), false);
 
-            const creationActivity = await activityFor(admin.user._id, 'staff_account.create', createdStaff._id);
+            const creationActivity = await activityFor(admin.user._id, 'institutional_account.create', createdStaff._id);
             assert.ok(creationActivity);
             assert.equal(creationActivity.actorRole, 'admin');
             assert.equal(String(creationActivity.actorId), String(admin.user._id));
@@ -154,7 +152,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
                 body: { email: ` ${email.toUpperCase()} `, password: PASSWORD }
             });
             assert.equal(login.status, 200, JSON.stringify(login.body));
-            assert.equal(login.body.user.role, 'staff');
+            assert.equal(login.body.user.role, 'office_staff');
             assert.equal(login.body.user.email, email.toLowerCase());
             assert.equal(Object.hasOwn(login.body.user, 'passwordHash'), false);
             assert.equal(JSON.stringify(login.body).includes(PASSWORD), false);
@@ -163,7 +161,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             ownedTokens.push(createdStaffToken);
             const identity = await api('/api/auth/me', { token: createdStaffToken });
             assert.equal(identity.status, 200);
-            assert.equal(identity.body.user.role, 'staff');
+            assert.equal(identity.body.user.role, 'office_staff');
             assert.equal(String(identity.body.user._id), String(createdStaff._id));
             assert.equal(Object.hasOwn(identity.body.user, 'passwordHash'), false);
         });
@@ -171,7 +169,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
         await t.test('invalid, privileged, and duplicate create requests leave existing accounts and Activity unchanged', { timeout: CASE_TIMEOUT_MS }, async () => {
             const existingBefore = await models.User.findById(createdStaff._id).lean();
             const userCountBeforeInvalid = await models.User.countDocuments({});
-            const activityBefore = await countActivity(admin.user._id, 'staff_account.create');
+            const activityBefore = await countActivity(admin.user._id, 'institutional_account.create');
             const invalidBodies = [
                 {},
                 { name: '   ', email: uniqueEmail('blank-name'), password: PASSWORD },
@@ -198,7 +196,11 @@ test('real HTTP account administration and role permission boundaries', { timeou
                 { name: 'Name', email: uniqueEmail('null-password'), password: null },
                 { name: 'Name', email: uniqueEmail('admin-role'), password: PASSWORD, role: 'admin' },
                 { name: 'Name', email: uniqueEmail('student-role'), password: PASSWORD, role: 'student' },
-                { name: 'Name', email: uniqueEmail('student-link'), password: PASSWORD, studentId: String(student._id) }
+                { name: 'Name', email: uniqueEmail('student-link'), password: PASSWORD, studentId: String(student._id) },
+                { name: 'Name', email: uniqueEmail('forged-id'), password: PASSWORD, role: 'office_staff', _id: String(new mongoose.Types.ObjectId()) },
+                { name: 'Name', email: uniqueEmail('forged-active'), password: PASSWORD, role: 'office_staff', isActive: false },
+                { name: 'Name', email: uniqueEmail('forged-hash'), password: PASSWORD, role: 'office_staff', passwordHash: 'attacker-controlled-hash' },
+                { name: 'Name', email: uniqueEmail('forged-date'), password: PASSWORD, role: 'office_staff', createdAt: '2000-01-01T00:00:00.000Z' }
             ];
 
             for (const body of invalidBodies) {
@@ -212,18 +214,18 @@ test('real HTTP account administration and role permission boundaries', { timeou
 
             const duplicate = await api('/api/accounts/staff', {
                 method: 'POST', token: admin.token,
-                body: { name: 'Changed Name', email: createdStaff.email, password: PASSWORD }
+                body: { name: 'Changed Name', email: createdStaff.email, password: PASSWORD, role: 'office_staff' }
             });
             assert.equal(duplicate.status, 409);
             assert.equal(JSON.stringify(duplicate.body).includes(PASSWORD), false);
             assert.deepEqual(await models.User.findById(createdStaff._id).lean(), existingBefore);
             assert.equal(await models.User.countDocuments({}), userCountBeforeInvalid,
                 'A duplicate email request must not create or mutate an account.');
-            assert.equal(await countActivity(admin.user._id, 'staff_account.create'), activityBefore);
+            assert.equal(await countActivity(admin.user._id, 'institutional_account.create'), activityBefore);
 
             raceCreatedEmail = uniqueEmail('duplicate-race');
             ownedEmails.add(raceCreatedEmail);
-            const raceBody = { name: 'Concurrent Staff', email: raceCreatedEmail, password: PASSWORD };
+            const raceBody = { name: 'Concurrent Staff', email: raceCreatedEmail, password: PASSWORD, role: 'office_staff' };
             const concurrent = await Promise.all([
                 api('/api/accounts/staff', { method: 'POST', token: admin.token, body: raceBody }),
                 api('/api/accounts/staff', { method: 'POST', token: admin.token, body: raceBody })
@@ -231,12 +233,12 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.deepEqual(concurrent.map((item) => item.status).sort(), [201, 409]);
             const racedUsers = await models.User.find({ email: raceCreatedEmail }).select('_id role isActive passwordHash').lean();
             assert.equal(racedUsers.length, 1);
-            assert.equal(racedUsers[0].role, 'staff');
+            assert.equal(racedUsers[0].role, 'office_staff');
             assert.equal(racedUsers[0].isActive, true);
             assert.equal(await verifyPassword(PASSWORD, racedUsers[0].passwordHash), true);
             const raceActivities = await models.Activity.find({
                 actorId: admin.user._id,
-                action: 'staff_account.create',
+                action: 'institutional_account.create',
                 resourceId: String(racedUsers[0]._id)
             }).select('_id').lean();
             assert.equal(raceActivities.length, 1);
@@ -254,7 +256,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(listed.some((account) => String(account._id) === String(admin.user._id)), false);
             assert.equal(listed.some((account) => String(account._id) === String(otherAdmin.user._id)), false);
             assert.equal(listed.some((account) => String(account._id) === String(linkedStudent.user._id)), false);
-            assert.ok(listed.every((account) => account.role === 'staff'));
+            assert.ok(listed.every((account) => ['staff', 'warden', 'office_staff', 'security_staff', 'university_management'].includes(account.role)));
             for (const account of listed) {
                 assert.deepEqual(Object.keys(account).sort(), ['_id', 'name', 'email', 'role', 'isActive', 'createdAt'].sort());
                 assert.equal(JSON.stringify(account).includes(PASSWORD), false);
@@ -274,7 +276,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             const beforeOtherStaff = await models.User.findById(staff.user._id).lean();
             const beforeOtherAdmin = await models.User.findById(otherAdmin.user._id).lean();
             const beforeStudent = await models.User.findById(linkedStudent.user._id).lean();
-            const activityBefore = await countActivity(admin.user._id, 'staff_account.disable');
+            const activityBefore = await countActivity(admin.user._id, 'institutional_account.disable');
             const malformed = await api('/api/accounts/staff/not-an-object-id/disable', { method: 'PATCH', token: admin.token });
             const missing = await api(`/api/accounts/staff/${new mongoose.Types.ObjectId()}/disable`, { method: 'PATCH', token: admin.token });
             const adminTarget = await api(`/api/accounts/staff/${otherAdmin.user._id}/disable`, { method: 'PATCH', token: admin.token });
@@ -289,12 +291,12 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.deepEqual(await models.User.findById(linkedStudent.user._id).lean(), beforeStudent);
             assert.deepEqual(await models.User.findById(createdStaff._id).lean(), beforeTarget);
             assert.deepEqual(await models.User.findById(staff.user._id).lean(), beforeOtherStaff);
-            assert.equal(await countActivity(admin.user._id, 'staff_account.disable'), activityBefore);
+            assert.equal(await countActivity(admin.user._id, 'institutional_account.disable'), activityBefore);
 
             const disabled = await api(`/api/accounts/staff/${createdStaff._id}/disable`, { method: 'PATCH', token: admin.token });
             assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
             assert.deepEqual(Object.keys(disabled.body.data).sort(), ['_id', 'createdAt', 'email', 'isActive', 'name', 'role'].sort());
-            assert.equal(disabled.body.data.role, 'staff');
+            assert.equal(disabled.body.data.role, 'office_staff');
             assert.equal(disabled.body.data.isActive, false);
             const afterTarget = await models.User.findById(createdStaff._id).lean();
             assert.equal(afterTarget.isActive, false);
@@ -302,8 +304,8 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.deepEqual(protectedFields(afterTarget), protectedFields(beforeTarget), 'Identity and authentication fields remain unchanged.');
             staffSnapshotBeforeDisable = afterTarget;
             assert.equal((await models.User.findById(staff.user._id).lean()).isActive, beforeOtherStaff.isActive);
-            assert.ok(await activityFor(admin.user._id, 'staff_account.disable', createdStaff._id));
-            assert.equal(await countActivity(admin.user._id, 'staff_account.disable'), activityBefore + 1);
+            assert.ok(await activityFor(admin.user._id, 'institutional_account.disable', createdStaff._id));
+            assert.equal(await countActivity(admin.user._id, 'institutional_account.disable'), activityBefore + 1);
 
             const oldToken = await api('/api/auth/me', { token: createdStaffToken });
             const disabledLogin = await api('/api/auth/login', {
@@ -314,13 +316,11 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(disabledLogin.body.token, undefined);
 
             const repeated = await api(`/api/accounts/staff/${createdStaff._id}/disable`, { method: 'PATCH', token: admin.token });
-            assert.equal(repeated.status, 200, 'The current controller treats repeated disable as a successful idempotent update.');
-            assert.deepEqual(Object.keys(repeated.body.data).sort(), ['_id', 'createdAt', 'email', 'isActive', 'name', 'role'].sort());
-            assert.equal(repeated.body.data.isActive, false);
+            assert.equal(repeated.status, 404, 'An already-disabled account is no longer an eligible disable target.');
             const afterRepeated = await models.User.findById(createdStaff._id).lean();
             assert.equal(afterRepeated.isActive, false);
             assert.deepEqual(protectedFields(afterRepeated), protectedFields(staffSnapshotBeforeDisable));
-            assert.equal(await countActivity(admin.user._id, 'staff_account.disable'), activityBefore + 2);
+            assert.equal(await countActivity(admin.user._id, 'institutional_account.disable'), activityBefore + 1);
 
             const listingAfterDisable = await api('/api/accounts/staff', { token: admin.token });
             const disabledListed = listingAfterDisable.body.data.find((account) => String(account._id) === String(createdStaff._id));
@@ -334,7 +334,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             ownedEmails.add(blockedAccountEmail);
             const accountRequests = [
                 ['/api/accounts/staff', { method: 'GET' }],
-                ['/api/accounts/staff', { method: 'POST', body: { name: 'Blocked', email: blockedAccountEmail, password: PASSWORD } }],
+                ['/api/accounts/staff', { method: 'POST', body: { name: 'Blocked', email: blockedAccountEmail, password: PASSWORD, role: 'office_staff' } }],
                 [`/api/accounts/staff/${staff.user._id}/disable`, { method: 'PATCH' }]
             ];
             for (const [path, options] of accountRequests) {
@@ -348,12 +348,12 @@ test('real HTTP account administration and role permission boundaries', { timeou
             const studentActivity = await api('/api/activity', { token: linkedStudent.token });
             const anonymousActivity = await api('/api/activity');
             assert.equal(adminActivity.status, 200);
-            assert.ok(adminActivity.body.data.some((item) => item.action === 'staff_account.create'));
-            assert.ok(adminActivity.body.data.some((item) => item.action === 'staff_account.disable'));
+            assert.ok(adminActivity.body.data.some((item) => item.action === 'institutional_account.create'));
+            assert.ok(adminActivity.body.data.some((item) => item.action === 'institutional_account.disable'));
             assert.equal(staffActivity.status, 403);
             assert.equal(studentActivity.status, 403);
             assert.equal(anonymousActivity.status, 401);
-            const safeActivityFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorName', 'actorRole', 'action', 'resourceType', 'resourceId', 'createdAt']);
+            const safeActivityFields = new Set(['_id', 'text', 'tone', 'actorId', 'actorType', 'actorName', 'actorRole', 'action', 'resourceType', 'resourceId', 'createdAt']);
             const testUsers = await models.User.find({ email: { $in: [...ownedEmails] } }).select('passwordHash').lean();
             for (const item of adminActivity.body.data) {
                 assert.deepEqual(Object.keys(item).filter((key) => !safeActivityFields.has(key)), []);
@@ -375,8 +375,8 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(studentDeleteDenied.status, 403);
             assert.equal(studentRoomCreateDenied.status, 403);
             assert.equal(await models.User.countDocuments({ email: blockedAccountEmail }), 0);
-            assert.equal(await countActivity(staff.user._id, 'staff_account.create'), 0);
-            assert.equal(await countActivity(linkedStudent.user._id, 'staff_account.create'), 0);
+            assert.equal(await countActivity(staff.user._id, 'institutional_account.create'), 0);
+            assert.equal(await countActivity(linkedStudent.user._id, 'institutional_account.create'), 0);
             assert.ok(await models.Student.findById(deletionStudent._id));
 
             const adminDelete = await api(`/api/students/${deletionStudent._id}`, { method: 'DELETE', token: admin.token });
