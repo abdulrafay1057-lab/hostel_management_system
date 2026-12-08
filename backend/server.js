@@ -22,6 +22,8 @@ const hostelRoutes = require('./routes/hostelRoutes');
 const bedRoutes = require('./routes/bedRoutes');
 const allotmentRoutes = require('./routes/allotmentRoutes');
 const applicationRoutes = require('./routes/applicationRoutes');
+const renewalRoutes = require('./routes/renewalRoutes');
+const transferRoutes = require('./routes/transferRoutes');
 const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
@@ -47,6 +49,8 @@ app.use('/api/hostels', hostelRoutes);
 app.use('/api/beds', bedRoutes);
 app.use('/api/allotments', allotmentRoutes);
 app.use('/api/applications', applicationRoutes);
+app.use('/api/renewals', renewalRoutes);
+app.use('/api/transfers', transferRoutes);
 
 // Test route
 app.get('/', (req, res) => {
