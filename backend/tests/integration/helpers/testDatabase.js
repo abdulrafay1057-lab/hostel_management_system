@@ -100,6 +100,7 @@ const getModels = () => {
             Bed: require('../../../models/Bed'),
             Allotment: require('../../../models/Allotment'),
             RenewalRequest: require('../../../models/RenewalRequest'),
+            TransferRequest: require('../../../models/TransferRequest'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -121,7 +122,8 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
     { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
-    { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
+    { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
+    { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {
@@ -259,6 +261,14 @@ const verifyIdentityTestReadiness = async (db) => {
     }
 };
 
+const runTestDatabaseReadiness = async ({ db, prepareIndexes = () => prepareRequiredIndexes(db), verifyIdentity = () => verifyIdentityTestReadiness(db) }) => {
+    // Request partial indexes are part of housing readiness indexes.
+    // Prepare guarded additive test indexes after topology approval, then verify
+    // identity readiness before exposing a test context.
+    await prepareIndexes();
+    return verifyIdentity();
+};
+
 const validateTransactionSession = (session, client, requireActiveTransaction = true) => {
     if (!session || session.client !== client || session.hasEnded
         || (requireActiveTransaction && (typeof session.inTransaction !== 'function' || !session.inTransaction()))) {
@@ -320,14 +330,19 @@ const connectTestDatabase = async () => {
         let topology;
         try {
             topology = await verifyTopologyFailClosed(current.db);
-            await verifyIdentityTestReadiness(current.db);
+            verifiedDatabases.add(current.db);
+            await runTestDatabaseReadiness({ db: current.db });
         } catch (error) {
+            verifiedDatabases.delete(current.db);
+            if (mongoose.connection.db === current.db && mongoose.connection.readyState !== 0) {
+                try { await mongoose.disconnect(); } catch { /* preserve the original setup failure */ }
+            }
             throw error;
         }
-        verifiedDatabases.add(current.db);
         return { mongoose, db: current.db, models: getModels(), topology };
     }
 
+    let connectedDb;
     try {
         await mongoose.connect(config.uri, {
             autoIndex: false,
@@ -338,11 +353,13 @@ const connectTestDatabase = async () => {
             readPreference: 'primary'
         });
         const db = mongoose.connection.db;
+        connectedDb = db;
         const topology = await verifyTopologyFailClosed(db);
-        await verifyIdentityTestReadiness(db);
         verifiedDatabases.add(db);
+        await runTestDatabaseReadiness({ db });
         return { mongoose, db, models: getModels(), topology };
     } catch (error) {
+        if (connectedDb) verifiedDatabases.delete(connectedDb);
         try {
             if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
         } catch {
@@ -647,6 +664,24 @@ const createFixtureManager = (db) => {
         }
     };
 
+    const discoverOwnedTransferRequests = async () => {
+        await captureBaseline();
+        await assertWritableTestDatabase(db);
+        const studentIds = owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id);
+        const allotmentIds = owned.filter((entry) => entry.modelName === 'Allotment').map((entry) => entry.id);
+        const bedIds = owned.filter((entry) => entry.modelName === 'Bed').map((entry) => entry.id);
+        const ownership = [];
+        if (studentIds.length) ownership.push({ studentId: { $in: studentIds } });
+        if (allotmentIds.length) ownership.push({ sourceAllotmentId: { $in: allotmentIds } });
+        if (bedIds.length) ownership.push({ destinationBedId: { $in: bedIds } });
+        if (!ownership.length) return;
+        const baseline = baselineIds.get('TransferRequest') || new Set();
+        const requests = await getModels().TransferRequest.find({ $or: ownership }).select('_id').lean();
+        for (const request of requests) {
+            if (!baseline.has(String(request._id))) trackOwned('TransferRequest', request._id);
+        }
+    };
+
     return {
         // Direct API/seeder writes must snapshot inventory before the first
         // write so later exact-ID tracking can distinguish fixtures from the
@@ -757,13 +792,14 @@ const createFixtureManager = (db) => {
             // runs. Discover those exact relationship-owned IDs first.
             await discoverCanonicalHousingChildren();
             await discoverOwnedOperationalChildren();
+            await discoverOwnedTransferRequests();
             await discoverOwnedActivityChildren();
             await discoverOwnedIdentityClaims();
             const failures = [];
             const cleanupOrder = new Map([
                 ['Activity', 0],
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
-                ['HostelApplication', 2], ['IdentityClaim', 3], ['Allotment', 4], ['Bed', 5],
+                ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['Allotment', 4], ['Bed', 5],
                 ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
             const orderedOwned = owned.map((entry, index) => ({ entry, index }))
@@ -843,6 +879,7 @@ module.exports = {
     disconnectTestDatabase,
     ensureTestCollection,
     performAfterVerification,
+    runTestDatabaseReadiness,
     validateTransactionSession,
     withVerifiedTransaction,
     getModels,
