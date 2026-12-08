@@ -99,6 +99,7 @@ const getModels = () => {
             Hostel: require('../../../models/Hostel'),
             Bed: require('../../../models/Bed'),
             Allotment: require('../../../models/Allotment'),
+            RenewalRequest: require('../../../models/RenewalRequest'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -119,7 +120,8 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
     { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
-    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false }
+    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
+    { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {

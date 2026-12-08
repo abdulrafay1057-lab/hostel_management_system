@@ -18,7 +18,7 @@ const TARGETS = Object.freeze({
 });
 const IDENTITY_MIGRATION_ID = 'canonical-identity-v1';
 const MAX_TRANSACTION_WRITES = 10_000;
-const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments' });
+const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests' });
 const APPLICATION_COLLECTION = 'hostelapplications';
 const CLAIM_COLLECTION = 'identityclaims';
 const METADATA_COLLECTION = 'identitymigrationmetadata';

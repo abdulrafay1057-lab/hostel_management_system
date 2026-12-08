@@ -126,6 +126,7 @@ const completeIndexCollections = () => ({
         { key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'active' } },
         { key: { bedId: 1 }, unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }
     ]),
+    RenewalRequest: indexCollection([{ key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'Pending' } }]),
     Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -702,14 +703,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all thirteen required index definitions without creating indexes', async () => {
+test('index readiness accepts all fourteen required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 13);
+    assert.equal(REQUIRED_INDEXES.length, 14);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });

@@ -3,7 +3,7 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 13 unique indexes are ready.
+records and all 14 required unique indexes are ready.
 
 ## Approved targets
 
@@ -57,11 +57,13 @@ Before the first migration write, the utility:
    integers and not behind the highest valid numeric payment (`TX-`) and
    maintenance (`MR-`) suffixes. It never initializes or changes counters.
 5. Verifies all eight original unique indexes, including global unique
-   `Room.number`. It plans only the five additive housing indexes:
+   `Room.number`. It plans the five additive housing indexes plus the pending
+   renewal-request index:
    `Hostel.code`, `Room(hostelId, number)`, `Bed(roomId, label)`, and the two
-   active-Allotment partial unique indexes. Existing compatible indexes are
-   preserved. Missing housing collections/indexes may be added; no index is
-   dropped, replaced, or synchronized.
+   active-Allotment partial unique indexes, plus unique
+   `RenewalRequest.studentId` where `status` is `Pending`. Existing compatible
+   indexes are preserved. Missing canonical/renewal collections and indexes may
+   be added; no index is dropped, replaced, or synchronized.
 6. Validates all legacy Student-to-Room and Room occupant/count/status
    projections. Duplicate Room numbers, archived assigned Students/Rooms,
    inconsistent snapshots, unavailable Beds whose physical identities are
@@ -184,9 +186,10 @@ Its `finally` cleanup deletes only those `_id` values in dependency order and
 verifies they are gone. It never uses broad deletion. Fixture counter documents
 are removed because they were created by this run in an initially empty
 database; no counter allocation or reset occurs. Collections and compatible
-indexes intentionally persist, including the five new housing indexes after
-successful migration. The next run may reuse those indexes but requires the
-business inventory to be empty again. If a process is interrupted before
+indexes intentionally persist, including the five canonical housing indexes
+and pending-renewal index after successful migration. The next run may reuse
+those indexes but requires the business inventory to be empty again. If a
+process is interrupted before
 `finally` executes, the next run fails its empty-inventory guard; inspect and
 clean only the documented fixture IDs under a separately approved procedure.
 
@@ -206,10 +209,51 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 13 indexes, counters, and housing
+normal read-only startup checks for all 14 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
 Activity entry. If the utility reports an uncertain commit, partial state, or
 post-commit readiness failure, preserve the backup and investigate read-only;
 do not retry, repair, or restart HMS until the state is understood.
+
+## Renewal domain foundation
+
+`RenewalRequest` is a separate accommodation workflow and is not an admission
+`HostelApplication`. Each request references its Student and the active
+canonical Allotment, records a requested academic session and proposed
+accommodation end date, and has a `Pending`, `Approved`, `Rejected`, or
+`Cancelled` lifecycle. Mongoose timestamps record creation/update time;
+decision and cancellation actors/times are stored separately. Rejections
+require a reason. The domain transition validator permits only Admin/Warden
+decisions and cancellation by the Student who owns the pending request. Office
+Staff may view future requests but cannot decide them. Submission validation
+binds the request to the authenticated, non-archived Student and that Student's
+active allotment. Database APIs and frontends are deliberately a later task.
+
+At most one `Pending` renewal may exist per Student. The physical unique index
+is `{ studentId: 1 }` with `unique: true` and partial filter
+`{ status: 'Pending' }`. It is included in the existing guarded housing
+migration's additive index preparation and in startup readiness; automatic
+Mongoose index creation remains disabled. This means an already initialized
+database will remain closed at startup until the index is explicitly prepared.
+For an already canonical database, first dry-run the documented migration and
+confirm the only new plan is the renewal index (or review any other reported
+work). Then, during the existing approved maintenance window with the required
+verified backup and target confirmations, run the documented `apply` command.
+The apply path prepares this index additively and the completed housing state
+then returns a no-op without business-record changes. If index creation finds
+duplicate pending requests, it fails without dropping/replacing indexes;
+investigate those requests and resolve them only under an approved policy before
+retrying. Do not manually remove indexes or records to force readiness.
+
+Allotment gains optional `accommodationEndDate`. It has no default and is not
+required, so existing allotments with unknown or untracked end dates remain
+valid and are not backfilled. Renewal approval will use the approved workflow
+to extend this field without changing the Bed; the controller, Activity
+transactions, concurrency handling, and UI are not part of this foundation
+task. The future decision transaction must re-read and verify the same active
+Allotment while applying the end-date change, so a concurrent transfer or
+release cannot cause the renewal to extend a stale or different placement.
+Request creation, cancellation, and decisions must each record required
+Activity in the same transaction as their state change.

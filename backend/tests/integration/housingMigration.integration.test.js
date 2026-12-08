@@ -20,6 +20,7 @@ const models = {
     Hostel: require('../../models/Hostel'),
     Bed: require('../../models/Bed'),
     Allotment: require('../../models/Allotment'),
+    RenewalRequest: require('../../models/RenewalRequest'),
     IdentifierCounter: require('../../models/IdentifierCounter')
 };
 

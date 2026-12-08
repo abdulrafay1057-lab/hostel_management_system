@@ -7,6 +7,7 @@ const MaintenanceTicket = require('../models/MaintenanceTicket');
 const Hostel = require('../models/Hostel');
 const Bed = require('../models/Bed');
 const Allotment = require('../models/Allotment');
+const RenewalRequest = require('../models/RenewalRequest');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -21,7 +22,8 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
     { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
-    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false }
+    { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
+    { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -33,7 +35,8 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     MaintenanceTicket: MaintenanceTicket.collection,
     Hostel: Hostel.collection,
     Bed: Bed.collection,
-    Allotment: Allotment.collection
+    Allotment: Allotment.collection,
+    RenewalRequest: RenewalRequest.collection
 });
 
 const sameOrderedObject = (left, right) => {

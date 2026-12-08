@@ -48,7 +48,7 @@ const compatibleIndex = (requirement) => ({
 });
 
 const makeDryRunHarness = ({ complete = false } = {}) => {
-    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'IdentifierCounter'];
+    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'IdentifierCounter'];
     const models = Object.fromEntries(modelNames.map((name) => [name, {
         schema: { options: { autoIndex: true, autoCreate: true } },
         collection: { collectionName: `test_${name.toLowerCase()}` }
@@ -136,10 +136,10 @@ test('migration target guard accepts only explicit development or rehearsal iden
     assert.throws(() => validateTarget({ targetName: 'rehearsal', mode: 'apply', uri: rehearsalUri, env, confirmations: {} }), MigrationSafetyError);
 });
 
-test('migration requires all original indexes and only plans the five additive housing indexes', () => {
-    assert.equal(REQUIRED_INDEXES.length, 13);
+test('migration requires original indexes and plans additive housing and renewal indexes', () => {
+    assert.equal(REQUIRED_INDEXES.length, 14);
     assert.equal(ORIGINAL_INDEXES.length, 8);
-    assert.equal(HOUSING_INDEXES.length, 5);
+    assert.equal(HOUSING_INDEXES.length, 6);
     const all = Object.fromEntries([...new Set(REQUIRED_INDEXES.map((item) => item.model))].map((model) => [model, []]));
     for (const requirement of ORIGINAL_INDEXES) all[requirement.model].push(compatibleIndex(requirement));
     const plan = inspectRequiredIndexPlan(all);
@@ -149,7 +149,8 @@ test('migration requires all original indexes and only plans the five additive h
         ['Room', { hostelId: 1, number: 1 }, { unique: true }],
         ['Bed', { roomId: 1, label: 1 }, { unique: true }],
         ['Allotment', { studentId: 1 }, { unique: true, partialFilterExpression: { status: 'active' } }],
-        ['Allotment', { bedId: 1 }, { unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }]
+        ['Allotment', { bedId: 1 }, { unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }],
+        ['RenewalRequest', { studentId: 1 }, { unique: true, partialFilterExpression: { status: 'Pending' } }]
     ];
     assert.deepEqual(HOUSING_INDEXES.map((item) => [item.model, item.keys, indexOptions(item)]), expectedHousingIndexes);
     assert.deepEqual(indexOptions(HOUSING_INDEXES.find((item) => item.model === 'Allotment' && item.keys.studentId)), {
@@ -173,24 +174,24 @@ test('dry-run performs only reads and reports planned migration work', async () 
     });
     assert.equal(result.writesPerformed, false);
     assert.equal(result.preflight.state, 'legacy');
-    assert.equal(result.preflight.housingIndexesToCreate.length, 5);
+    assert.equal(result.preflight.housingIndexesToCreate.length, 6);
     assert.deepEqual(writeAttempts, []);
 });
 
-test('housing index preparation is additive and creates only missing housing indexes', async () => {
+test('housing migration index preparation additively creates missing housing and renewal indexes', async () => {
     const { models, db, writeAttempts } = makeDryRunHarness();
     const preflight = await inspectPreflight(db, { models });
     const added = await prepareHousingIndexes(db, preflight);
-    assert.equal(added.length, 5);
-    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 5);
+    assert.equal(added.length, 6);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 6);
     assert.deepEqual(writeAttempts.filter((item) => item.kind === 'index').map((item) => item.keys), HOUSING_INDEXES.map((item) => item.keys));
-    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 3);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 4);
     const after = await inspectPreflight(db, { models });
     assert.equal(after.indexPlan.create.length, 0);
     assert.equal(after.classification.state, 'legacy');
 });
 
-test('fully migrated state returns a no-op without business writes', async () => {
+test('fully migrated state prepares the additive renewal index and returns a no-op without business writes', async () => {
     const { models, connection, writeAttempts } = makeDryRunHarness({ complete: true });
     const result = await runMigration({
         connection, models, targetName: 'rehearsal', mode: 'apply',
@@ -199,7 +200,13 @@ test('fully migrated state returns a no-op without business writes', async () =>
     });
     assert.equal(result.state, 'no-op');
     assert.equal(result.businessRecordWrites, 0);
-    assert.deepEqual(writeAttempts, []);
+    assert.deepEqual(writeAttempts, [
+        { kind: 'collection', collection: 'test_renewalrequest' },
+        {
+            kind: 'index', collection: 'test_renewalrequest', keys: { studentId: 1 },
+            options: { unique: true, partialFilterExpression: { status: 'Pending' } }
+        }
+    ]);
 });
 
 test('legacy preflight accepts consistent inventory and rejects ambiguous or contradictory states', () => {

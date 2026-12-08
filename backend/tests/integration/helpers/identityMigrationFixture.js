@@ -13,10 +13,10 @@ const APPROVED_URI = 'mongodb://127.0.0.1:27018/hms_test_identity_migration?repl
 const SYNTHETIC_COUNTER_SEQUENCES = Object.freeze({ payment: 12, maintenance: 19 });
 const MODEL_NAMES = Object.freeze([
     'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'IdentifierCounter',
-    'Activity', 'Hostel', 'Bed', 'Allotment', 'CheckInRecord', 'HostelApplication', 'IdentityClaim'
+    'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'CheckInRecord', 'HostelApplication', 'IdentityClaim'
 ]);
 const cleanupOrder = Object.freeze([
-    'Activity', 'CheckInRecord', 'Payment', 'MaintenanceTicket', 'RegistrationCode', 'HostelApplication',
+    'Activity', 'CheckInRecord', 'Payment', 'MaintenanceTicket', 'RegistrationCode', 'RenewalRequest', 'HostelApplication',
     'IdentityClaim', 'Allotment', 'Bed', 'User', 'Room', 'Student', 'Hostel', 'IdentifierCounter'
 ]);
 const err = (message) => Object.assign(new Error(message), { name: 'IdentityMigrationFixtureSafetyError' });

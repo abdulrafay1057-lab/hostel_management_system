@@ -11,6 +11,8 @@ const allotmentSchema = new mongoose.Schema({
     status: { type: String, enum: ['active', 'released', 'transferred', 'cancelled'], required: true, default: 'active' },
     assignmentResolution: { type: String, enum: ['verified', 'legacy-unresolved'], required: true, default: 'verified' },
     assignedAt: { type: Date },
+    // Optional for legacy/current allotments until an approved renewal extends it.
+    accommodationEndDate: { type: Date, default: undefined },
     resolvedAt: { type: Date },
     releasedAt: { type: Date, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
