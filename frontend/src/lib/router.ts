@@ -37,6 +37,8 @@ export const routeRules: Record<string, AuthUserRole[]> = {
   '/accounts': ['admin'],
   '/activity': ['admin'],
   '/applications': ['admin', 'warden', 'office_staff'],
+  '/renewals': ['admin', 'warden', 'office_staff', 'student'],
+  '/transfers': ['admin', 'warden', 'office_staff', 'student'],
 }
 
 export const ROLE_NAVIGATION = {
@@ -51,6 +53,8 @@ export const ROLE_NAVIGATION = {
     { to: '/accounts', label: 'Institutional Accounts', icon: 'users' },
     { to: '/activity', label: 'Activity', icon: 'info' },
     { to: '/applications', label: 'Applications', icon: 'users' },
+    { to: '/renewals', label: 'Renewals', icon: 'info' },
+    { to: '/transfers', label: 'Transfers', icon: 'refresh' },
   ],
   warden: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -60,6 +64,8 @@ export const ROLE_NAVIGATION = {
     { to: '/payments', label: 'Payments', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
     { to: '/applications', label: 'Applications', icon: 'users' },
+    { to: '/renewals', label: 'Renewals', icon: 'info' },
+    { to: '/transfers', label: 'Transfers', icon: 'refresh' },
   ],
   office_staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -69,6 +75,8 @@ export const ROLE_NAVIGATION = {
     { to: '/payments', label: 'Payments', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
     { to: '/applications', label: 'Applications', icon: 'users' },
+    { to: '/renewals', label: 'Renewals', icon: 'info' },
+    { to: '/transfers', label: 'Transfers', icon: 'refresh' },
   ],
   staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -85,6 +93,8 @@ export const ROLE_NAVIGATION = {
     { to: '/checkin', label: 'My Check-in History', icon: 'door' },
     { to: '/payments', label: 'My Payments', icon: 'card' },
     { to: '/maintenance', label: 'My Maintenance', icon: 'wrench' },
+    { to: '/renewals', label: 'My Renewals', icon: 'info' },
+    { to: '/transfers', label: 'My Transfers', icon: 'refresh' },
   ],
   security_staff: [],
   university_management: [],
