@@ -3,7 +3,7 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 14 required unique indexes are ready.
+records and all 15 required unique indexes are ready.
 
 ## Approved targets
 
@@ -57,12 +57,13 @@ Before the first migration write, the utility:
    integers and not behind the highest valid numeric payment (`TX-`) and
    maintenance (`MR-`) suffixes. It never initializes or changes counters.
 5. Verifies all eight original unique indexes, including global unique
-   `Room.number`. It plans the five additive housing indexes plus the pending
-   renewal-request index:
+   `Room.number`. It plans the five additive housing indexes plus pending
+   renewal and transfer request indexes:
    `Hostel.code`, `Room(hostelId, number)`, `Bed(roomId, label)`, and the two
    active-Allotment partial unique indexes, plus unique
-   `RenewalRequest.studentId` where `status` is `Pending`. Existing compatible
-   indexes are preserved. Missing canonical/renewal collections and indexes may
+   `RenewalRequest.studentId` and `TransferRequest.studentId` where `status` is
+   `Pending`. Existing compatible indexes are preserved. Missing
+   canonical/request collections and indexes may
    be added; no index is dropped, replaced, or synchronized.
 6. Validates all legacy Student-to-Room and Room occupant/count/status
    projections. Duplicate Room numbers, archived assigned Students/Rooms,
@@ -187,7 +188,7 @@ verifies they are gone. It never uses broad deletion. Fixture counter documents
 are removed because they were created by this run in an initially empty
 database; no counter allocation or reset occurs. Collections and compatible
 indexes intentionally persist, including the five canonical housing indexes
-and pending-renewal index after successful migration. The next run may reuse
+and pending renewal/transfer indexes after successful migration. The next run may reuse
 those indexes but requires the business inventory to be empty again. If a
 process is interrupted before
 `finally` executes, the next run fails its empty-inventory guard; inspect and
@@ -209,7 +210,7 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 14 indexes, counters, and housing
+normal read-only startup checks for all 15 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
@@ -227,9 +228,11 @@ accommodation end date, and has a `Pending`, `Approved`, `Rejected`, or
 decision and cancellation actors/times are stored separately. Rejections
 require a reason. The domain transition validator permits only Admin/Warden
 decisions and cancellation by the Student who owns the pending request. Office
-Staff may view future requests but cannot decide them. Submission validation
-binds the request to the authenticated, non-archived Student and that Student's
-active allotment. Database APIs and frontends are deliberately a later task.
+Staff may view requests but cannot decide them. Submission binds the request to
+the authenticated, non-archived Student and that Student's active allotment.
+The `/api/renewals` API and role-aware frontend support Student submission,
+history and pending cancellation, plus Admin/Warden decisions and read-only
+Admin/Warden/Office Staff review.
 
 At most one `Pending` renewal may exist per Student. The physical unique index
 is `{ studentId: 1 }` with `unique: true` and partial filter
@@ -238,22 +241,67 @@ migration's additive index preparation and in startup readiness; automatic
 Mongoose index creation remains disabled. This means an already initialized
 database will remain closed at startup until the index is explicitly prepared.
 For an already canonical database, first dry-run the documented migration and
-confirm the only new plan is the renewal index (or review any other reported
-work). Then, during the existing approved maintenance window with the required
+confirm the only new plan consists of the request indexes (or review any other
+reported work). Then, during the existing approved maintenance window with the required
 verified backup and target confirmations, run the documented `apply` command.
-The apply path prepares this index additively and the completed housing state
-then returns a no-op without business-record changes. If index creation finds
+The apply path prepares missing request indexes additively and the completed
+housing state then returns a no-op without business-record changes. If index creation finds
 duplicate pending requests, it fails without dropping/replacing indexes;
 investigate those requests and resolve them only under an approved policy before
 retrying. Do not manually remove indexes or records to force readiness.
 
-Allotment gains optional `accommodationEndDate`. It has no default and is not
+Allotment has optional `accommodationEndDate`. It has no default and is not
 required, so existing allotments with unknown or untracked end dates remain
-valid and are not backfilled. Renewal approval will use the approved workflow
-to extend this field without changing the Bed; the controller, Activity
-transactions, concurrency handling, and UI are not part of this foundation
-task. The future decision transaction must re-read and verify the same active
-Allotment while applying the end-date change, so a concurrent transfer or
-release cannot cause the renewal to extend a stale or different placement.
-Request creation, cancellation, and decisions must each record required
-Activity in the same transaction as their state change.
+valid and are not backfilled. Renewal approval extends the existing active
+Allotment without changing its Bed. The decision transaction revalidates the
+same Student-owned active Allotment, and serializes against competing release
+or transfer changes; required Activity writes share the workflow transaction.
+Request submission, cancellation, approval and rejection are logged.
+
+## Transfer request domain foundation
+
+`TransferRequest` is separate from admissions applications and renewal
+requests. It immutably references the requesting Student, source canonical
+Allotment, and requested destination Bed. Requests use the `Pending`,
+`Approved`, `Rejected`, and `Cancelled` lifecycle, with creation/update
+timestamps and separate decision or cancellation actor/time metadata.
+Students may request transfers only from their own active verified allotment
+and may cancel only their own pending request. Admin and Warden may approve or
+reject; Office Staff may view but cannot decide. Rejection requires a reason.
+At most one pending transfer request is permitted per Student. Destination Bed
+availability and eligibility must be rechecked at approval time; the domain
+validator intentionally does not treat request-time availability as a
+reservation.
+
+The physical uniqueness constraint is `{ studentId: 1 }`, `unique: true`,
+with partial filter `{ status: 'Pending' }`. It is included in startup index
+readiness and the existing guarded additive housing index preparation. For an
+already initialized database, follow the same maintenance-window, backup,
+dry-run, and explicit apply procedure described for the renewal pending
+index. The apply/no-op path adds the missing compatible index without dropping
+or replacing existing indexes. Startup remains closed until all 15 required
+unique indexes pass readiness. The `/api/transfers` API and role-aware
+frontend support Student requests/history/cancellation and Admin/Warden
+approval or rejection; Admin, Warden and Office Staff can review, with Office
+Staff read-only. Rejection requires a reason.
+
+Approval revalidates the pending request, source active Allotment and
+destination Bed inside the transaction and reuses
+`transferStudentAllotment`. Source release, destination allocation,
+relationship projections and required Activity writes are atomic. The new
+Allotment preserves the source's optional `accommodationEndDate`; no request
+reserves a destination Bed before approval. Concurrent approvals, cancellation,
+release, renewal and operational transfer are covered by the real integration
+suite; the Pending-only partial unique indexes are verified physically there.
+
+## Renewal and transfer deployment status
+
+The two pending-request indexes must be prepared through the existing guarded,
+additive housing migration procedure before application startup. It validates
+the intended database and never drops or replaces an incompatible index;
+startup readiness fails closed until all 15 required unique indexes pass.
+For a previously initialized database, follow the documented backup,
+maintenance-window, dry-run and explicit apply safeguards in this runbook.
+Do not use Mongoose automatic index creation as a substitute. The isolated
+renewal and transfer integration suites verify physical uniqueness,
+transaction rollback, ownership, lifecycle transitions and concurrency.
