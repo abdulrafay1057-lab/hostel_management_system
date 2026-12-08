@@ -14,7 +14,7 @@ const TARGETS = Object.freeze({
     development: Object.freeze({ host: '127.0.0.1', port: 27017, database: 'hostel_management_system', replicaSet: 'hmsDevRs', nodeEnv: 'development' }),
     integration: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_test_integration', replicaSet: 'hmsTestRs', nodeEnv: 'test' }),
     rehearsal: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_test_identity_migration', replicaSet: 'hmsTestRs', nodeEnv: 'test' }),
-
+    demo: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_demo', replicaSet: 'hmsTestRs', nodeEnv: 'test' })
 });
 const IDENTITY_MIGRATION_ID = 'canonical-identity-v1';
 const MAX_TRANSACTION_WRITES = 10_000;
@@ -31,7 +31,7 @@ const fail = (message, code) => { throw new IdentityMigrationError(message, code
 
 const validateTarget = ({ targetName, mode, uri, env = process.env, confirmations = {}, initializeEmpty = false }) => {
     const target = TARGETS[targetName];
-    if (!target) fail('Select the explicitly approved development, integration, or rehearsal target.');
+    if (!target) fail('Select the explicitly approved development, integration, rehearsal, or demo target.');
     if (!['dry-run', 'apply'].includes(mode)) fail('Select an explicit dry-run or apply mode.');
     if (env.NODE_ENV !== target.nodeEnv) fail(`The selected target requires NODE_ENV=${target.nodeEnv}.`);
     if (typeof uri !== 'string' || !uri || uri.trim() !== uri) fail('Supply an explicit target URI with HMS_IDENTITY_MIGRATION_URI; MONGO_URI is never used as a fallback.');
@@ -46,7 +46,13 @@ const validateTarget = ({ targetName, mode, uri, env = process.env, confirmation
     if (initializeEmpty && mode !== 'apply') fail('Empty identity bootstrap is available only with explicit apply mode.');
     if (mode === 'apply') {
         const expected = `${targetName.toUpperCase()}:${target.database}`;
-        if (confirmations.target !== expected || confirmations.backup !== true || confirmations.quiescent !== true || confirmations.applicationTrafficDisabled !== true) {
+        if (targetName === 'demo') {
+            if (confirmations.target !== expected || confirmations.demoBootstrap !== true || !initializeEmpty
+                || confirmations.empty !== `${expected}:EMPTY` || confirmations.quiescent !== true
+                || confirmations.applicationTrafficDisabled !== true || env.APPLICATIONS_ENABLED !== 'false') {
+                fail('Demo bootstrap requires its exact target, empty-inventory confirmation, explicit demo confirmation, and APPLICATIONS_ENABLED=false.');
+            }
+        } else if (confirmations.target !== expected || confirmations.backup !== true || confirmations.quiescent !== true || confirmations.applicationTrafficDisabled !== true) {
             fail(`Apply requires --confirm-target=${expected}, --verified-backup-confirmed, --maintenance-window-confirmed, and --application-traffic-disabled-confirmed.`);
         }
         if (env.APPLICATIONS_ENABLED === 'true') fail('Identity migration is blocked while APPLICATIONS_ENABLED=true. Disable application traffic before any apply operation.');
@@ -66,12 +72,12 @@ const parseCliArguments = (argv) => {
         else if (arg === '--maintenance-window-confirmed') result.confirmations.quiescent = true;
         else if (arg === '--application-traffic-disabled-confirmed') result.confirmations.applicationTrafficDisabled = true;
         else if (arg === '--development-target-confirmed') result.confirmations.developmentAcknowledged = true;
-
+        else if (arg === '--demo-bootstrap-confirmed') result.confirmations.demoBootstrap = true;
         else if (arg === '--initialize-empty') result.initializeEmpty = true;
         else if (arg.startsWith('--confirm-empty=')) result.confirmations.empty = arg.slice(16);
         else fail('Unknown identity migration command-line option.');
     }
-    if (!result.targetName || !result.mode) fail('Both --target=<development|integration|rehearsal> and --mode=<dry-run|apply> are required.');
+    if (!result.targetName || !result.mode) fail('Both --target=<development|integration|rehearsal|demo> and --mode=<dry-run|apply> are required.');
     return result;
 };
 

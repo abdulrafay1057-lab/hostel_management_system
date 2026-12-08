@@ -11,8 +11,69 @@ The utility accepts only these local, single-member replica-set targets. It requ
 | development | `development` | `127.0.0.1` | 27017 | `hostel_management_system` | `hmsDevRs` |
 | integration | `test` | `127.0.0.1` | 27018 | `hms_test_integration` | `hmsTestRs` |
 | rehearsal | `test` | `127.0.0.1` | 27018 | `hms_test_identity_migration` | `hmsTestRs` |
+| demo | `test` | `127.0.0.1` | 27018 | `hms_demo` | `hmsTestRs` |
 
 Credentials, alternate hosts, extra URI options, standalone servers, secondaries and other databases are rejected. The utility independently checks the connected database identity, one-member writable primary, replica-set name and read-only transaction capability. It prints no URI or credential value.
+
+### Empty demo initialization
+
+The demo target is only for the separately approved, isolated `hms_demo`
+database. It requires an empty business inventory, `NODE_ENV=test`,
+`APPLICATIONS_ENABLED=false`, the exact URI in
+`HMS_IDENTITY_MIGRATION_URI`, and explicit `--initialize-empty`,
+`--confirm-empty=DEMO:hms_demo:EMPTY`, `--confirm-target=DEMO:hms_demo`,
+`--demo-bootstrap-confirmed`, and
+`--application-traffic-disabled-confirmed` confirmations. Identity migration
+prepares identity/application indexes and completion metadata; it does not
+create identifier counters, housing inventory, an administrator, or sample
+records. Follow the separate demo counter initialization and housing migration
+procedures only after identity initialization succeeds. Those procedures also
+require the exact demo target and keep application traffic disabled. Never use
+the demo procedure for `hms_test_integration` or a populated database.
+
+The approved empty-demo sequence is identity bootstrap, counter initialization,
+then housing initialization. Run it from the repository root with application
+traffic disabled and restore the process variables after the operation:
+
+```powershell
+$hmsNames = @('NODE_ENV', 'APPLICATIONS_ENABLED', 'HMS_IDENTITY_MIGRATION_URI', 'HMS_DEMO_COUNTER_URI', 'HMS_HOUSING_MIGRATION_URI')
+$hmsSaved = @{}
+foreach ($name in $hmsNames) { $hmsSaved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    $env:NODE_ENV = 'test'
+    $env:APPLICATIONS_ENABLED = 'false'
+    $env:HMS_IDENTITY_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs'
+    npm run migrate:identity -- --target=demo --mode=apply `
+      --confirm-target=DEMO:hms_demo --demo-bootstrap-confirmed `
+      --initialize-empty --confirm-empty=DEMO:hms_demo:EMPTY `
+      --maintenance-window-confirmed --application-traffic-disabled-confirmed
+    if ($LASTEXITCODE -ne 0) { throw 'Demo identity initialization failed; inspect hms_demo read-only before retrying.' }
+
+    $env:HMS_DEMO_COUNTER_URI = 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs'
+    node backend/scripts/initializeDemoCounters.js
+    if ($LASTEXITCODE -ne 0) { throw 'Demo counter initialization failed; inspect hms_demo read-only before retrying.' }
+
+    $env:HMS_HOUSING_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs'
+    npm run migrate:housing -- --target=demo --mode=apply `
+      --confirm-target=DEMO:hms_demo --demo-bootstrap-confirmed `
+      --application-traffic-disabled-confirmed
+    if ($LASTEXITCODE -ne 0) { throw 'Demo housing initialization failed; inspect hms_demo read-only before retrying.' }
+}
+finally {
+    foreach ($name in $hmsNames) {
+        if ($null -eq $hmsSaved[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$name" -Value $hmsSaved[$name] }
+    }
+    Remove-Variable hmsNames, hmsSaved -ErrorAction SilentlyContinue
+}
+```
+
+Identity bootstrap creates the identity/application indexes and completion
+metadata only. The counter utility inserts or verifies the two counters only
+when the exact demo database has an empty business inventory. Housing
+initialization then creates the canonical H01 record. These commands do not
+create a user or sample records. Never rerun bootstrap commands over a populated
+demo; inspect the target read-only and use the approved operational workflow.
 
 ## Read-only dry run
 

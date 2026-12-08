@@ -31,6 +31,10 @@ const TARGETS = Object.freeze({
     rehearsal: Object.freeze({
         label: 'REHEARSAL', host: '127.0.0.1', port: 27018,
         database: 'hms_test_housing_migration', replicaSet: 'hmsTestRs', nodeEnv: 'test'
+    }),
+    demo: Object.freeze({
+        label: 'DEMO', host: '127.0.0.1', port: 27018,
+        database: 'hms_demo', replicaSet: 'hmsTestRs', nodeEnv: 'test'
     })
 });
 
@@ -72,7 +76,7 @@ const isNamespaceExists = (error) => error?.code === 48 || error?.codeName === '
 
 const validateTarget = ({ targetName, mode, uri, env = process.env, confirmations = {} }) => {
     const target = TARGETS[targetName];
-    if (!target) throw safetyError('Select only the explicitly approved development or rehearsal database target.');
+    if (!target) throw safetyError('Select only the explicitly approved development, rehearsal, or demo database target.');
     if (!['dry-run', 'apply'].includes(mode)) throw safetyError('Select an explicit dry-run or apply mode.');
     if (env.NODE_ENV !== target.nodeEnv) throw safetyError(`The ${target.label.toLowerCase()} migration target requires NODE_ENV=${target.nodeEnv}.`);
     if (typeof uri !== 'string' || !uri || uri !== uri.trim()) {
@@ -99,6 +103,10 @@ const validateTarget = ({ targetName, mode, uri, env = process.env, confirmation
         if (confirmations.target !== expectedConfirmation) {
             throw safetyError(`Apply mode requires --confirm-target=${expectedConfirmation}.`);
         }
+        if (targetName === 'demo' && (confirmations.demoBootstrap !== true || confirmations.applicationTrafficDisabled !== true
+            || env.APPLICATIONS_ENABLED !== 'false')) {
+            throw safetyError('Demo housing initialization requires explicit demo and traffic-disabled confirmations, and APPLICATIONS_ENABLED=false.');
+        }
         if (targetName === 'development' && (!confirmations.maintenanceWindow || !confirmations.verifiedBackup)) {
             throw safetyError('Development apply requires explicit maintenance-window and verified-backup confirmations.');
         }
@@ -110,11 +118,13 @@ const parseCliArguments = (argv) => {
     const parsed = { targetName: null, mode: null, confirmations: {} };
     for (const argument of argv) {
         if (argument.startsWith('--target=')) parsed.targetName = argument.slice('--target='.length);
-        else if (argument === '--target' || argument === '--mode') throw safetyError('Use --target=<development|rehearsal> and --mode=<dry-run|apply>.');
+        else if (argument === '--target' || argument === '--mode') throw safetyError('Use --target=<development|rehearsal|demo> and --mode=<dry-run|apply>.');
         else if (argument.startsWith('--mode=')) parsed.mode = argument.slice('--mode='.length);
         else if (argument.startsWith('--confirm-target=')) parsed.confirmations.target = argument.slice('--confirm-target='.length);
         else if (argument === '--maintenance-window-confirmed') parsed.confirmations.maintenanceWindow = true;
         else if (argument === '--verified-backup-confirmed') parsed.confirmations.verifiedBackup = true;
+        else if (argument === '--application-traffic-disabled-confirmed') parsed.confirmations.applicationTrafficDisabled = true;
+        else if (argument === '--demo-bootstrap-confirmed') parsed.confirmations.demoBootstrap = true;
         else throw safetyError('Unknown migration command-line option.');
     }
     if (!parsed.targetName || !parsed.mode) throw safetyError('Both --target and --mode are required.');

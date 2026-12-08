@@ -15,6 +15,7 @@ back to `MONGO_URI`.
 | --- | --- | --- | --- |
 | Development | `development` | `mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs` | Single writable member in `hmsDevRs` |
 | Rehearsal | `test` | `mongodb://127.0.0.1:27018/hms_test_housing_migration?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
+| Demo | `test` | `mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
 
 Credentials, alternate hosts/ports/databases, URI options, and standalone
 MongoDB are rejected. The utility independently verifies the connected
@@ -22,6 +23,25 @@ database identity, replica-set name, sole healthy primary member, and a
 read-only transaction probe. It closes no unrelated connection and never
 attempts topology reconfiguration. The migration transaction uses snapshot
 reads, majority writes, primary preference, and a bounded commit time.
+
+The demo target is a separately guarded empty-database bootstrap, not a way to
+reinitialize a populated demo. It requires `NODE_ENV=test`, the exact demo URI
+in `HMS_HOUSING_MIGRATION_URI`, `APPLICATIONS_ENABLED=false`, and explicit
+`--confirm-target=DEMO:hms_demo`, `--demo-bootstrap-confirmed`, and
+`--application-traffic-disabled-confirmed` flags for apply. Identity bootstrap
+must already be complete and the approved demo counter initializer must have
+created or verified both counters. The migration refuses nonempty or
+inconsistent inventory. It does not seed sample records or provision an
+administrator. See `IDENTITY_MIGRATION.md` for the preceding identity
+initialization procedure. Do not use this target as a substitute for the
+development or integration database.
+
+For an empty demo, follow the documented identity initialization, demo counter,
+and housing initialization sequence in `IDENTITY_MIGRATION.md` in that order.
+The housing apply is refused unless application traffic is disabled and the
+demo target is explicitly confirmed. It creates H01 after the preceding
+identity and counter prerequisites succeed; it does not provision an
+administrator or sample inventory.
 
 ## Preflight and migration behavior
 
