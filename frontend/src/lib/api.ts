@@ -475,7 +475,55 @@ export type Allotment = {
   resolvedAt?: string | null
   releasedAt?: string | null
   academicSession?: string | null
+  accommodationEndDate?: string | null
 }
+
+export type RenewalRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled'
+export type RenewalRequest = {
+  _id: string
+  studentId: string
+  allotmentId: string
+  requestedSession: string
+  proposedAccommodationEndDate: string
+  status: RenewalRequestStatus
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionReason: string | null
+  cancelledBy: string | null
+  cancelledAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+export type RenewalListResult = { page: number; limit: number; total: number; data: RenewalRequest[] }
+export type RenewalListQuery = { page: number; limit: number; status?: RenewalRequestStatus }
+export type RenewalSubmission = { requestedSession: string; proposedAccommodationEndDate: string }
+
+export type TransferRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled'
+export type TransferRequest = {
+  _id: string
+  studentId: string
+  sourceAllotmentId: string
+  destinationBedId: string
+  status: TransferRequestStatus
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionReason: string | null
+  cancelledBy: string | null
+  cancelledAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+export type TransferListResult = { page: number; limit: number; total: number; data: TransferRequest[] }
+export type TransferListQuery = { page: number; limit: number; status?: TransferRequestStatus }
+export type TransferDestination = {
+  bedId: string
+  bedLabel: string
+  roomId: string
+  roomNumber: string
+  hostelId: string
+  hostelName: string
+}
+export type TransferDestinationPage = { page: number; limit: number; total: number; data: TransferDestination[] }
 
 export type Payment = {
   _id?: string
@@ -566,6 +614,99 @@ function normalizeTicket(t: any): Ticket {
     status: t.status ?? 'Open',
     notes: t.notes ?? '',
   }
+}
+
+const RENEWAL_STATUSES: ReadonlySet<string> = new Set(['Pending', 'Approved', 'Rejected', 'Cancelled'])
+const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i
+const validNullableDate = (value: unknown): value is string | null => value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
+
+function assertRenewalId(id: string): void {
+  if (!OBJECT_ID_PATTERN.test(id)) throw new ApiError('A valid renewal request ID is required.', { status: 400 })
+}
+
+function parseRenewalRequest(value: unknown): RenewalRequest {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.studentId !== 'string' || !OBJECT_ID_PATTERN.test(value.studentId)
+    || typeof value.allotmentId !== 'string' || !OBJECT_ID_PATTERN.test(value.allotmentId)
+    || typeof value.requestedSession !== 'string' || !value.requestedSession.trim()
+    || typeof value.proposedAccommodationEndDate !== 'string' || !Number.isFinite(Date.parse(value.proposedAccommodationEndDate))
+    || typeof value.status !== 'string' || !RENEWAL_STATUSES.has(value.status)
+    || !nullableString(value.decidedBy) || !validNullableDate(value.decidedAt) || !nullableString(value.decisionReason)
+    || !nullableString(value.cancelledBy) || !validNullableDate(value.cancelledAt)
+    || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
+    || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    throw new ApiError('The renewal service returned an invalid request record.', { status: 502 })
+  }
+  return value as RenewalRequest
+}
+
+function parseRenewalMutation(value: unknown): RenewalRequest {
+  if (!isRecord(value) || value.success !== true) throw new ApiError('The renewal service returned an invalid response.', { status: 502 })
+  return parseRenewalRequest(value.data)
+}
+
+function parseRenewalList(value: unknown): RenewalListResult {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The renewal request list response is invalid.', { status: 502 })
+  }
+  return { page: value.page, limit: value.limit, total: value.total, data: value.data.map(parseRenewalRequest) }
+}
+
+const TRANSFER_STATUSES: ReadonlySet<string> = new Set(['Pending', 'Approved', 'Rejected', 'Cancelled'])
+
+function assertTransferId(id: string): void {
+  if (!OBJECT_ID_PATTERN.test(id)) throw new ApiError('A valid transfer request ID is required.', { status: 400 })
+}
+
+function parseTransferRequest(value: unknown): TransferRequest {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.studentId !== 'string' || !OBJECT_ID_PATTERN.test(value.studentId)
+    || typeof value.sourceAllotmentId !== 'string' || !OBJECT_ID_PATTERN.test(value.sourceAllotmentId)
+    || typeof value.destinationBedId !== 'string' || !OBJECT_ID_PATTERN.test(value.destinationBedId)
+    || typeof value.status !== 'string' || !TRANSFER_STATUSES.has(value.status)
+    || !nullableString(value.decidedBy) || !validNullableDate(value.decidedAt) || !nullableString(value.decisionReason)
+    || !nullableString(value.cancelledBy) || !validNullableDate(value.cancelledAt)
+    || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
+    || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    throw new ApiError('The transfer service returned an invalid request record.', { status: 502 })
+  }
+  return value as TransferRequest
+}
+
+function parseTransferMutation(value: unknown): TransferRequest {
+  if (!isRecord(value) || value.success !== true) throw new ApiError('The transfer service returned an invalid response.', { status: 502 })
+  return parseTransferRequest(value.data)
+}
+
+function parseTransferList(value: unknown): TransferListResult {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The transfer request list response is invalid.', { status: 502 })
+  }
+  return { page: value.page, limit: value.limit, total: value.total, data: value.data.map(parseTransferRequest) }
+}
+
+function parseTransferDestinationPage(value: unknown): TransferDestinationPage {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The transfer destination response is invalid.', { status: 502 })
+  }
+  const data = value.data.map((item): TransferDestination => {
+    if (!isRecord(item) || typeof item.bedId !== 'string' || !OBJECT_ID_PATTERN.test(item.bedId)
+      || typeof item.roomId !== 'string' || !OBJECT_ID_PATTERN.test(item.roomId)
+      || typeof item.hostelId !== 'string' || !OBJECT_ID_PATTERN.test(item.hostelId)
+      || typeof item.bedLabel !== 'string' || !item.bedLabel.trim()
+      || typeof item.roomNumber !== 'string' || !item.roomNumber.trim()
+      || typeof item.hostelName !== 'string' || !item.hostelName.trim()) {
+      throw new ApiError('The transfer destination response contains an invalid Bed record.', { status: 502 })
+    }
+    return item as TransferDestination
+  })
+  return { page: value.page, limit: value.limit, total: value.total, data }
 }
 
 async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
@@ -897,6 +1038,97 @@ export const accountsApi = {
   async disableStaff(id: string): Promise<InstitutionalAccount> {
     assertInstitutionalAccountId(id)
     return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE))
+  },
+}
+
+export const renewalsApi = {
+  async listMine(): Promise<RenewalRequest[]> {
+    const body = await request('/renewals/me', undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true || !Array.isArray(body.data)) {
+      throw new ApiError('The Student renewal history response is invalid.', { status: 502 })
+    }
+    return body.data.map(parseRenewalRequest)
+  },
+  async list(query: RenewalListQuery): Promise<RenewalListResult> {
+    const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+    if (query.status) params.set('status', query.status)
+    return parseRenewalList(await request(`/renewals?${params.toString()}`, undefined, API_BASE))
+  },
+  async get(id: string): Promise<RenewalRequest> {
+    assertRenewalId(id)
+    const body = await request(`/renewals/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The renewal request detail response is invalid.', { status: 502 })
+    return parseRenewalRequest(body.data)
+  },
+  async submit(input: RenewalSubmission): Promise<RenewalRequest> {
+    return parseRenewalMutation(await request('/renewals', {
+      method: 'POST',
+      body: JSON.stringify({ requestedSession: input.requestedSession, proposedAccommodationEndDate: input.proposedAccommodationEndDate }),
+    }, API_BASE))
+  },
+  async approve(id: string): Promise<RenewalRequest> {
+    assertRenewalId(id)
+    return parseRenewalMutation(await request(`/renewals/${encodeURIComponent(id)}/approve`, { method: 'POST' }, API_BASE))
+  },
+  async reject(id: string, reason: string): Promise<RenewalRequest> {
+    assertRenewalId(id)
+    if (typeof reason !== 'string' || !reason.trim()) throw new ApiError('A rejection reason is required.', { status: 400 })
+    return parseRenewalMutation(await request(`/renewals/${encodeURIComponent(id)}/reject`, {
+      method: 'POST', body: JSON.stringify({ reason: reason.trim() }),
+    }, API_BASE))
+  },
+  async cancel(id: string): Promise<RenewalRequest> {
+    assertRenewalId(id)
+    return parseRenewalMutation(await request(`/renewals/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, API_BASE))
+  },
+}
+
+export const transfersApi = {
+  async listMine(): Promise<TransferRequest[]> {
+    const body = await request('/transfers/me', undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true || !Array.isArray(body.data)) {
+      throw new ApiError('The Student transfer history response is invalid.', { status: 502 })
+    }
+    return body.data.map(parseTransferRequest)
+  },
+  async list(query: TransferListQuery): Promise<TransferListResult> {
+    const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+    if (query.status) params.set('status', query.status)
+    return parseTransferList(await request(`/transfers?${params.toString()}`, undefined, API_BASE))
+  },
+  async get(id: string): Promise<TransferRequest> {
+    assertTransferId(id)
+    const body = await request(`/transfers/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The transfer request detail response is invalid.', { status: 502 })
+    return parseTransferRequest(body.data)
+  },
+  async availableBeds(query: { page: number; limit: number }): Promise<TransferDestinationPage> {
+    if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) {
+      throw new ApiError('Transfer destination page must be positive and limit must be between 1 and 100.', { status: 400 })
+    }
+    const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+    return parseTransferDestinationPage(await request(`/transfers/available-beds?${params.toString()}`, undefined, API_BASE))
+  },
+  async submit(destinationBedId: string): Promise<TransferRequest> {
+    if (!OBJECT_ID_PATTERN.test(destinationBedId)) throw new ApiError('A valid destination Bed ID is required.', { status: 400 })
+    return parseTransferMutation(await request('/transfers', {
+      method: 'POST', body: JSON.stringify({ destinationBedId }),
+    }, API_BASE))
+  },
+  async approve(id: string): Promise<TransferRequest> {
+    assertTransferId(id)
+    return parseTransferMutation(await request(`/transfers/${encodeURIComponent(id)}/approve`, { method: 'POST' }, API_BASE))
+  },
+  async reject(id: string, reason: string): Promise<TransferRequest> {
+    assertTransferId(id)
+    if (typeof reason !== 'string' || !reason.trim()) throw new ApiError('A rejection reason is required.', { status: 400 })
+    return parseTransferMutation(await request(`/transfers/${encodeURIComponent(id)}/reject`, {
+      method: 'POST', body: JSON.stringify({ reason: reason.trim() }),
+    }, API_BASE))
+  },
+  async cancel(id: string): Promise<TransferRequest> {
+    assertTransferId(id)
+    return parseTransferMutation(await request(`/transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, API_BASE))
   },
 }
 
