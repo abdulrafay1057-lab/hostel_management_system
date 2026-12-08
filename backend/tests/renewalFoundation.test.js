@@ -66,6 +66,9 @@ test('renewal submission binds an active allotment to the authenticated non-arch
     assert.throws(() => validateRenewalSubmission({
         authenticatedStudentId: student._id, student, allotment, requestedSession: 'Spring 2027', proposedAccommodationEndDate: 'not-a-date'
     }), { status: 400 });
+    assert.throws(() => validateRenewalSubmission({
+        authenticatedStudentId: student._id, student, allotment, requestedSession: 'Spring 2027', proposedAccommodationEndDate: null
+    }), { status: 400 });
 });
 
 test('renewal lifecycle permits only own pending Student cancellation and Admin/Warden decisions', () => {
