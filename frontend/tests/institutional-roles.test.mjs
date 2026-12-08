@@ -61,14 +61,30 @@ test('role navigation and direct route guards match institutional permissions', 
   const nav = (role) => navigationForRole(role).map((item) => item.to)
   assert.ok(nav('admin').includes('/accounts') && nav('admin').includes('/activity') && nav('admin').includes('/reports'))
   assert.ok(nav('admin').includes('/applications'))
+  assert.ok(nav('admin').includes('/renewals'))
+  assert.ok(nav('admin').includes('/transfers'))
   assert.ok(nav('warden').includes('/') && nav('warden').includes('/students') && nav('warden').includes('/rooms'))
   assert.ok(nav('warden').includes('/applications'))
+  assert.ok(nav('warden').includes('/renewals'))
+  assert.ok(nav('warden').includes('/transfers'))
   assert.ok(nav('office_staff').includes('/') && nav('office_staff').includes('/payments') && !nav('office_staff').includes('/accounts'))
   assert.ok(nav('office_staff').includes('/applications'))
+  assert.ok(nav('office_staff').includes('/renewals'))
+  assert.ok(nav('office_staff').includes('/transfers'))
   assert.deepEqual(nav('staff'), ['/', '/students', '/rooms', '/checkin', '/payments', '/maintenance'])
   assert.deepEqual(nav('security_staff'), [])
   assert.deepEqual(nav('university_management'), [])
-  assert.deepEqual(nav('student'), ['/', '/profile', '/rooms', '/checkin', '/payments', '/maintenance'])
+  assert.deepEqual(nav('student'), ['/', '/profile', '/rooms', '/checkin', '/payments', '/maintenance', '/renewals', '/transfers'])
+  for (const role of ['admin', 'warden', 'office_staff', 'student']) assert.equal(routeAccess('/renewals', role), 'allowed')
+  for (const role of ['staff', 'security_staff', 'university_management', undefined]) {
+    assert.equal(routeAccess('/renewals', role), 'forbidden')
+    assert.equal(nav(role).includes('/renewals'), false)
+  }
+  for (const role of ['admin', 'warden', 'office_staff', 'student']) assert.equal(routeAccess('/transfers', role), 'allowed')
+  for (const role of ['staff', 'security_staff', 'university_management', undefined]) {
+    assert.equal(routeAccess('/transfers', role), 'forbidden')
+    assert.equal(nav(role).includes('/transfers'), false)
+  }
 
   for (const role of ['warden', 'office_staff', 'staff']) {
     assert.equal(routeAccess('/students/abc', role), 'allowed')
