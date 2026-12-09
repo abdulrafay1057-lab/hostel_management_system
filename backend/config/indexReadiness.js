@@ -11,6 +11,7 @@ const RenewalRequest = require('../models/RenewalRequest');
 const TransferRequest = require('../models/TransferRequest');
 const VisitorVisit = require('../models/VisitorVisit');
 const Notice = require('../models/Notice');
+const Complaint = require('../models/Complaint');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -32,7 +33,10 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'VisitorVisit', keys: { status: 1, expectedArrivalAt: 1, createdAt: 1 }, unique: false, sparse: false },
     { model: 'VisitorVisit', keys: { createdAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'Notice', keys: { status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
-    { model: 'Notice', keys: { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, unique: false, sparse: false }
+    { model: 'Notice', keys: { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'Complaint', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'Complaint', keys: { status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'Complaint', keys: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -48,7 +52,8 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     RenewalRequest: RenewalRequest.collection,
     TransferRequest: TransferRequest.collection,
     VisitorVisit: VisitorVisit.collection,
-    Notice: Notice.collection
+    Notice: Notice.collection,
+    Complaint: Complaint.collection
 });
 
 const sameOrderedObject = (left, right) => {
