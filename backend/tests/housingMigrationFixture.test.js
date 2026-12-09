@@ -9,7 +9,7 @@ const fixtureApi = require('./integration/helpers/housingMigrationFixture');
 const makeModels = () => Object.fromEntries([
     'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket',
     'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest',
-    'TransferRequest', 'VisitorVisit', 'IdentifierCounter'
+    'TransferRequest', 'VisitorVisit', 'Notice', 'IdentifierCounter'
 ].map((name) => [name, { collection: { collectionName: `fixture_${name.toLowerCase()}` } }]));
 
 const compatibleIndex = (requirement) => ({
