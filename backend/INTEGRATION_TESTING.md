@@ -25,7 +25,7 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all 18 required indexes (15 unique and
+read-only transaction probe, verifies all 20 required indexes (15 unique and
 three non-unique VisitorVisit history/queue indexes), and
 checks both identifier counters against existing Payment and MaintenanceTicket
 IDs before listening. Startup readiness creates, changes, or drops neither
@@ -1325,8 +1325,10 @@ host selector searches eligible Students by name or registration number and
 returns a minimal host projection; registration and check-in recheck verified
 housing eligibility. Conditional lifecycle updates, Bed fencing for concurrent
 eligibility changes, and required Activity records share transactions.
-VisitorVisit's three non-unique history/queue indexes are among the 18 startup
-indexes and are prepared only through the existing guarded additive procedure.
+At the visitor milestone, VisitorVisit's three non-unique history/queue
+indexes were among the 18 required startup indexes. Notice added two more, for
+the current total of 20. The VisitorVisit indexes are prepared only through the
+existing guarded additive procedure.
 
 The final serial integration run passed **104/104** tests, including visitor
 host lookup/privacy, competing transitions, eligibility races, transaction
@@ -1350,3 +1352,64 @@ See [`DEPLOYMENT.md`](../DEPLOYMENT.md) for this status and the remaining
 backend network-binding concern: `server.js` does not currently specify a host,
 so deployments must verify listener ownership and restrict direct API access
 at the firewall/reverse proxy.
+
+## Notice management and reader interface
+
+All authenticated roles can read only active Published Notices whose audience
+matches the reader. An audience is either all authenticated users or selected
+institutional roles. Admin and Warden can create and edit Drafts, publish
+Drafts, and archive Draft or Published notices; other roles have no management
+controls. Notices use bounded plain-text titles and bodies, the General,
+Academic, Maintenance, Fees, or Emergency categories, and Normal or Important
+priority. Expiry is evaluated from `expiresAt`; expired notices are hidden from
+ordinary readers and are not given a stored Expired status. Only Drafts and
+active Published notices can be edited; Archived notices are terminal. There is
+no scheduler, permanent deletion, attachment, read tracking, or external
+notification.
+
+Creation, editing, publication, and archival use conditional lifecycle updates
+and required Activity logging in the same transaction. An Activity failure
+rolls back the corresponding Notice operation. Reader list and detail routes
+apply the same audience and expiry rules, bounded pagination, and safe response
+projections. The dedicated Notices page is available to authenticated roles;
+the Student dashboard displays up to three recent notices and links to the full
+page. Admin and Warden receive management controls on that page.
+
+The two non-unique Notice indexes are included in guarded additive housing
+preparation and startup readiness. They are also checked by the demo-only
+`prepare:demo-v2:notice-indexes` procedure described below. Focused offline and
+real integration tests cover role permissions, audience and expiry filtering,
+lifecycle transitions, concurrency, Activity rollback, pagination, and privacy.
+
+## Final Notice verification — F.4.3
+
+The project owner reported successful manual browser acceptance; browser
+acceptance was not independently repeated for this verification. The final
+backend offline suite passed **360/360**, the serial real MongoDB integration
+suite passed **104/104**, and frontend tests passed **86/86**. TypeScript
+verification and the production build passed. The build emitted Vite warnings
+about its native config loader compatibility and a bundle chunk over 500 kB.
+
+The integration run used only
+`mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs`. Its
+post-run read-only verification found all **20/20** required indexes,
+transaction and identity readiness, valid payment and maintenance counters
+(payment 432, maintenance 323), and completed canonical identity migration
+metadata. All test-owned business fixture collections were empty; the single
+identity-migration completion Activity remained. The counters advanced from
+411/307 during legitimate test allocations and were not reset.
+
+## Narrow hms_demo_v2 Notice-index exception
+
+The separate `prepare:demo-v2:notice-indexes` command is an operator-confirmed,
+exact-target exception for the two predefined non-unique Notice indexes only.
+It requires `NODE_ENV=test`, the exact `HMS_NOTICE_INDEX_URI`,
+`HMS_NOTICE_WRITES_QUIESCED=true`, `--confirm-target=DEMO_V2:hms_demo_v2`, and
+`--writes-quiesced-confirmed`. It accepts only hms_demo_v2 on 127.0.0.1:27018
+in hmsTestRs and only when `notices` is absent or empty. It creates only missing
+compatible indexes; it never replaces indexes or writes business documents.
+It requires demo application writers to be quiesced. The authorized use was
+limited to the empty `hms_demo_v2.notices` collection. This exception does not
+change backup requirements for any other target, collection, migration,
+counter, or data operation, and it does not grant permission to access other
+demo or operational databases.
