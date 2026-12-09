@@ -128,6 +128,11 @@ const completeIndexCollections = () => ({
     ]),
     RenewalRequest: indexCollection([{ key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'Pending' } }]),
     TransferRequest: indexCollection([{ key: { studentId: 1 }, unique: true, partialFilterExpression: { status: 'Pending' } }]),
+    VisitorVisit: indexCollection([
+        { key: { studentId: 1, createdAt: -1, _id: -1 } },
+        { key: { status: 1, expectedArrivalAt: 1, createdAt: 1 } },
+        { key: { createdAt: -1, _id: -1 } }
+    ]),
     Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -704,14 +709,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all fifteen required index definitions without creating indexes', async () => {
+test('index readiness accepts all eighteen required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 15);
+    assert.equal(REQUIRED_INDEXES.length, 18);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -733,6 +738,7 @@ test('index readiness rejects missing and incompatible required indexes', async 
     collections.Allotment = indexCollection([]);
     collections.Payment = indexCollection([]);
     collections.MaintenanceTicket = indexCollection([]);
+    collections.VisitorVisit = indexCollection([{ key: { studentId: 1, createdAt: -1, _id: -1 }, unique: true }]);
 
     await assert.rejects(verifyIndexReadiness(collections), (error) => {
         assert.equal(error.name, 'IndexReadinessError');
@@ -749,9 +755,22 @@ test('index readiness rejects missing and incompatible required indexes', async 
         assert.match(error.message, /Allotment\.bedId/);
         assert.match(error.message, /Payment\.transactionId/);
         assert.match(error.message, /MaintenanceTicket\.ticketId/);
+        assert.match(error.message, /VisitorVisit\.studentId\+createdAt\+_id/);
+        assert.match(error.message, /VisitorVisit\.status\+expectedArrivalAt\+createdAt/);
         assert.match(error.message, /will not create, replace, or drop indexes/);
         return true;
     });
+});
+
+test('index readiness accepts MongoDB metadata that omits unique=false and rejects unique visitor indexes', async () => {
+    const collections = completeIndexCollections();
+    assert.equal(await verifyIndexReadiness(collections), true);
+    collections.VisitorVisit = indexCollection([
+        { key: { studentId: 1, createdAt: -1, _id: -1 }, unique: true },
+        { key: { status: 1, expectedArrivalAt: 1, createdAt: 1 } },
+        { key: { createdAt: -1, _id: -1 } }
+    ]);
+    await assert.rejects(verifyIndexReadiness(collections), /VisitorVisit\.studentId\+createdAt\+_id/);
 });
 
 test('server does not listen or accept registration traffic when index readiness fails', async () => {
