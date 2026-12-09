@@ -82,6 +82,12 @@ subdomains support HTTPS. The API port must not be publicly reachable around
 the proxy. These requirements support accurate client IP rate limiting and
 prevent clients from forging trusted forwarding metadata.
 
+The current CLI startup calls `app.listen(port)` without an explicit host in
+`backend/server.js`. Node may therefore bind the API to a wildcard interface;
+loopback-only binding is not currently configurable. Until that is addressed,
+verify the actual listener and enforce the firewall/reverse-proxy restriction
+above so port 5000 is not reachable directly from untrusted networks.
+
 Authentication endpoints retain the in-memory limit of ten attempts per
 15-minute window, with expired-entry cleanup and a 10,000-address cap. This
 state is local to one backend process: a restart clears it, and it is not
@@ -103,6 +109,18 @@ That policy allows the configured API origin, the current Google Fonts
 resources, and the Dashboard's inline style attribute; it does not allow
 inline scripts or `unsafe-eval`. Actual hosting behavior must be verified
 after deployment.
+
+## Demonstration database status
+
+The guarded initialization procedures support the exact `hms_demo_v2` target
+(`--target=demo_v2`) for a separate, empty demonstration database. The original
+`hms_demo` has a previously diagnosed legacy Student room projection
+inconsistency and remains unchanged; its recovery is deferred until the
+required encrypted backup storage is available. Do not point application
+traffic at `hms_demo` as a workaround. Follow
+[`backend/IDENTITY_MIGRATION.md`](backend/IDENTITY_MIGRATION.md) and
+[`backend/HOUSING_MIGRATION.md`](backend/HOUSING_MIGRATION.md) for the guarded
+`hms_demo_v2` initialization sequence.
 
 ## MongoDB and startup readiness
 
