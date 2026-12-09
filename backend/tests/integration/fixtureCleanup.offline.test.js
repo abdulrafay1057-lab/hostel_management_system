@@ -57,6 +57,15 @@ test('operational fixture cleanup filters are restricted to tracked Student, Use
         MaintenanceTicket: { $or: [{ studentId: { $in: [studentId] } }, { room: { $in: [roomNumber] } }] },
         RegistrationCode: { $or: [{ studentId: { $in: [studentId] } }, { createdBy: { $in: [userId] } }] },
         HostelApplication: { studentId: { $in: [studentId] } },
-        VisitorVisit: { studentId: { $in: [studentId] } }
+        VisitorVisit: { studentId: { $in: [studentId] } },
+        Complaint: { studentId: { $in: [studentId] } }
     });
+});
+
+test('Complaint API-created fixtures are tracked by exact response IDs and their Activity resource IDs', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'helpers', 'testServer.js'), 'utf8');
+    const fixtureSource = fs.readFileSync(path.join(__dirname, 'helpers', 'testDatabase.js'), 'utf8');
+    assert.ok(source.includes("pathname === '/api/complaints') track('Complaint', responseData?._id);"));
+    assert.ok(source.includes('const complaintMutation = pathname.match('));
+    assert.ok(fixtureSource.includes("['VisitorVisit', 3], ['Complaint', 3], ['Allotment', 4]"));
 });
