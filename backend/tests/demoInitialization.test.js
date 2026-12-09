@@ -7,6 +7,7 @@ const { validateTarget: validateHousingTarget, parseCliArguments: parseHousingAr
 const { DEMO_URI, validateDemoCounterConfiguration } = require('../scripts/initializeDemoCounters');
 
 const uri = 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs';
+const v2Uri = 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs';
 const env = { NODE_ENV: 'test', APPLICATIONS_ENABLED: 'false' };
 const identityConfirmations = {
     target: 'DEMO:hms_demo',
@@ -66,4 +67,41 @@ test('demo counter initializer accepts only the exact isolated URI and disabled 
     assert.throws(() => validateDemoCounterConfiguration({
         ...env, APPLICATIONS_ENABLED: 'true', HMS_DEMO_COUNTER_URI: uri
     }), /APPLICATIONS_ENABLED=false/i);
+});
+
+test('hms_demo_v2 is a separately exact, empty-only target in every guarded bootstrap procedure', () => {
+    const identityV2 = {
+        target: 'DEMO_V2:hms_demo_v2', empty: 'DEMO_V2:hms_demo_v2:EMPTY',
+        demoBootstrap: true, quiescent: true, applicationTrafficDisabled: true
+    };
+    assert.equal(validateIdentityTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri, env,
+        confirmations: identityV2, initializeEmpty: true
+    }).database, 'hms_demo_v2');
+    assert.throws(() => validateIdentityTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri.replace('hms_demo_v2', 'hms_demo_v3'),
+        env, confirmations: identityV2, initializeEmpty: true
+    }), /does not match the approved demo_v2/i);
+    assert.throws(() => validateIdentityTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri, env: { ...env, APPLICATIONS_ENABLED: 'true' },
+        confirmations: identityV2, initializeEmpty: true
+    }), /Demo bootstrap requires/i);
+
+    const housingV2 = { target: 'DEMO_V2:hms_demo_v2', demoBootstrap: true, applicationTrafficDisabled: true };
+    assert.equal(validateHousingTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri, env, confirmations: housingV2
+    }).database, 'hms_demo_v2');
+    assert.throws(() => validateHousingTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri.replace('hms_demo_v2', 'hms_demo_v3'), env,
+        confirmations: housingV2
+    }), /does not match the approved demo_v2/i);
+    assert.throws(() => validateHousingTarget({
+        targetName: 'demo_v2', mode: 'apply', uri: v2Uri, env: { ...env, APPLICATIONS_ENABLED: 'true' },
+        confirmations: housingV2
+    }), /Demo housing initialization requires/i);
+
+    assert.equal(validateDemoCounterConfiguration({ ...env, HMS_DEMO_COUNTER_URI: v2Uri }).database, 'hms_demo_v2');
+    assert.throws(() => validateDemoCounterConfiguration({
+        ...env, HMS_DEMO_COUNTER_URI: v2Uri.replace('hms_demo_v2', 'hms_demo_v3')
+    }), /exactly identify/i);
 });
