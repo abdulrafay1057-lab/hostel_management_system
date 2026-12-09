@@ -12,13 +12,15 @@ The utility accepts only these local, single-member replica-set targets. It requ
 | integration | `test` | `127.0.0.1` | 27018 | `hms_test_integration` | `hmsTestRs` |
 | rehearsal | `test` | `127.0.0.1` | 27018 | `hms_test_identity_migration` | `hmsTestRs` |
 | demo | `test` | `127.0.0.1` | 27018 | `hms_demo` | `hmsTestRs` |
+| demo_v2 | `test` | `127.0.0.1` | 27018 | `hms_demo_v2` | `hmsTestRs` |
 
 Credentials, alternate hosts, extra URI options, standalone servers, secondaries and other databases are rejected. The utility independently checks the connected database identity, one-member writable primary, replica-set name and read-only transaction capability. It prints no URI or credential value.
 
 ### Empty demo initialization
 
-The demo target is only for the separately approved, isolated `hms_demo`
-database. It requires an empty business inventory, `NODE_ENV=test`,
+The `demo` and `demo_v2` targets are exact, separately approved allowlist
+entries for their corresponding isolated databases; other demo names are
+rejected. Empty bootstrap requires an empty business inventory, `NODE_ENV=test`,
 `APPLICATIONS_ENABLED=false`, the exact URI in
 `HMS_IDENTITY_MIGRATION_URI`, and explicit `--initialize-empty`,
 `--confirm-empty=DEMO:hms_demo:EMPTY`, `--confirm-target=DEMO:hms_demo`,
@@ -32,8 +34,19 @@ require the exact demo target and keep application traffic disabled. Never use
 the demo procedure for `hms_test_integration` or a populated database.
 
 The approved empty-demo sequence is identity bootstrap, counter initialization,
-then housing initialization. Run it from the repository root with application
+then housing initialization. For `hms_demo_v2`, use `--target=demo_v2`,
+`--confirm-target=DEMO_V2:hms_demo_v2`, and
+`--confirm-empty=DEMO_V2:hms_demo_v2:EMPTY`, with the exact URI from the target
+table for each step. The same empty-inventory, traffic-off, and startup
+readiness safeguards apply. Run from the repository root with application
 traffic disabled and restore the process variables after the operation:
+
+`hms_demo_v2` is the supported separate visitor-acceptance demo target. The
+original `hms_demo` remains untouched and is deferred: a previously identified
+Student room projection inconsistency still needs a separately authorized
+correction, and the documented encrypted-backup prerequisite was unavailable
+for that recovery. Do not use the `hms_demo_v2` initialization procedure to
+repair or replace `hms_demo`.
 
 ```powershell
 $hmsNames = @('NODE_ENV', 'APPLICATIONS_ENABLED', 'HMS_IDENTITY_MIGRATION_URI', 'HMS_DEMO_COUNTER_URI', 'HMS_HOUSING_MIGRATION_URI')
