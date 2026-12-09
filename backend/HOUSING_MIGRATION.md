@@ -3,7 +3,7 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 18 required indexes (15 unique constraints and three
+records and all 20 required indexes (15 unique constraints and three
 non-unique visitor-history/queue indexes) are ready.
 
 ## Approved targets
@@ -214,7 +214,7 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 18 indexes, counters, and housing
+normal read-only startup checks for all 20 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
@@ -303,7 +303,7 @@ suite; the Pending-only partial unique indexes are verified physically there.
 The two pending-request indexes must be prepared through the existing guarded,
 additive housing migration procedure before application startup. It validates
 the intended database and never drops or replaces an incompatible index;
-startup readiness fails closed until all 18 required indexes pass.
+startup readiness fails closed until all 20 required indexes pass.
 For a previously initialized database, follow the documented backup,
 maintenance-window, dry-run and explicit apply safeguards in this runbook.
 Do not use Mongoose automatic index creation as a substitute. The isolated
@@ -350,3 +350,21 @@ housing index preparation and startup readiness. Prepare them through the
 existing guarded additive procedure before startup; startup itself does not
 automatically create, replace or drop indexes. Existing VisitorVisit rows are
 included in migration preservation checks.
+
+## Notice domain indexes
+
+Notices are stored in `notices` with Draft, Published, and Archived states.
+Expiry is evaluated from `expiresAt`; expired Published notices are hidden from
+ordinary readers without a scheduler or stored Expired state. Audiences are all
+authenticated roles or an explicit non-empty list of institutional roles.
+Titles and bodies are bounded plain text; categories are General, Academic,
+Maintenance, Fees, or Emergency and priority is Normal or Important. The domain
+does not include attachments, scheduled publishing, read tracking, permanent
+deletion, or external notifications. Existing operational header alerts remain
+unchanged.
+
+Two non-unique indexes support management listings and audience-filtered
+published listings. They are part of startup readiness and must be prepared by
+the guarded additive housing migration procedure; startup does not create or
+replace indexes. Notice records are included in migration inventory and
+preservation checks.
