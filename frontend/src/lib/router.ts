@@ -41,6 +41,7 @@ export const routeRules: Record<string, AuthUserRole[]> = {
   '/transfers': ['admin', 'warden', 'office_staff', 'student'],
   '/visitors': ['admin', 'warden', 'office_staff', 'security_staff', 'student'],
   '/notices': [...AUTH_USER_ROLES],
+  '/complaints': ['admin', 'warden', 'student'],
 }
 
 export const ROLE_NAVIGATION = {
@@ -59,6 +60,7 @@ export const ROLE_NAVIGATION = {
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'Visitors', icon: 'users' },
     { to: '/notices', label: 'Notices', icon: 'info' },
+    { to: '/complaints', label: 'Complaints', icon: 'info' },
   ],
   warden: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -72,6 +74,7 @@ export const ROLE_NAVIGATION = {
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'Visitors', icon: 'users' },
     { to: '/notices', label: 'Notices', icon: 'info' },
+    { to: '/complaints', label: 'Complaints', icon: 'info' },
   ],
   office_staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -106,6 +109,7 @@ export const ROLE_NAVIGATION = {
     { to: '/transfers', label: 'My Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'My Visitors', icon: 'users' },
     { to: '/notices', label: 'Notices', icon: 'info' },
+    { to: '/complaints', label: 'My Complaints', icon: 'info' },
   ],
   security_staff: [
     { to: '/visitors', label: 'Visitors', icon: 'users' },
