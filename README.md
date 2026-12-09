@@ -174,6 +174,19 @@ Completed and reviewed changes can be merged into the `main` branch to maintain 
 
 The repository serves as the central location for project documentation, diagrams, source code, and testing materials as they become available.
 
+## Complaint Management
+
+Students can submit and follow their own complaints when linked to a non-archived
+Student record; an active housing allotment is not required. Admin and Warden
+manage assignment, investigation, information requests, internal notes,
+resolution, rejection, reopening, and closure. Office Staff and other roles do
+not have complaint access. Student-visible communication and resolution history
+are separate from management-only internal notes. Complaints preserve their
+history and are not hard-deleted. Routine repair requests remain in the separate
+Maintenance workflow. See [INTEGRATION_TESTING.md](backend/INTEGRATION_TESTING.md)
+for lifecycle safeguards, indexes, verification evidence, and the guarded demo
+index procedure.
+
 ## 10. Future Enhancements
 
 Potential future improvements include:
@@ -181,9 +194,7 @@ Potential future improvements include:
 * Automated room allocation.
 * Online hostel admission requests.
 * Fee and payment management.
-* Complaint and maintenance management.
 * Reports for hostel occupancy and student records.
-* Role-based access for administrators and students.
 
 ## 11. License
 
