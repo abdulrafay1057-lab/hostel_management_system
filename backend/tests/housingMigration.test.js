@@ -48,12 +48,12 @@ const compatibleIndex = (requirement) => ({
 });
 
 const makeDryRunHarness = ({ complete = false } = {}) => {
-    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'IdentifierCounter'];
+    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'IdentifierCounter'];
     const models = Object.fromEntries(modelNames.map((name) => [name, {
         schema: { options: { autoIndex: true, autoCreate: true } },
         collection: { collectionName: `test_${name.toLowerCase()}` }
     }]));
-    const legacyNames = new Set(['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'IdentifierCounter'].map((name) => models[name].collection.collectionName));
+    const legacyNames = new Set(['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'IdentifierCounter', 'Complaint'].map((name) => models[name].collection.collectionName));
     const docs = new Map([...legacyNames].map((name) => [name, []]));
     docs.set(models.IdentifierCounter.collection.collectionName, [
         { _id: 'payment', sequence: 0 }, { _id: 'maintenance', sequence: 0 }
@@ -78,6 +78,7 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
         docs.set(models.Allotment.collection.collectionName, []);
         docs.set(models.VisitorVisit.collection.collectionName, []);
         docs.set(models.Notice.collection.collectionName, []);
+        docs.set(models.Complaint.collection.collectionName, []);
         for (const requirement of HOUSING_INDEXES) {
             const name = models[requirement.model].collection.collectionName;
             if (!indexes.has(name)) indexes.set(name, []);
@@ -140,10 +141,10 @@ test('migration target guard accepts only explicit development or rehearsal iden
     assert.throws(() => validateTarget({ targetName: 'rehearsal', mode: 'apply', uri: rehearsalUri, env, confirmations: {} }), MigrationSafetyError);
 });
 
-test('migration requires original indexes and plans additive housing, renewal, and transfer indexes', () => {
-    assert.equal(REQUIRED_INDEXES.length, 20);
+test('migration requires original indexes and plans additive housing, renewal, transfer, and complaint indexes', () => {
+    assert.equal(REQUIRED_INDEXES.length, 23);
     assert.equal(ORIGINAL_INDEXES.length, 8);
-    assert.equal(HOUSING_INDEXES.length, 12);
+    assert.equal(HOUSING_INDEXES.length, 15);
     const all = Object.fromEntries([...new Set(REQUIRED_INDEXES.map((item) => item.model))].map((model) => [model, []]));
     for (const requirement of ORIGINAL_INDEXES) all[requirement.model].push(compatibleIndex(requirement));
     const plan = inspectRequiredIndexPlan(all);
@@ -160,7 +161,10 @@ test('migration requires original indexes and plans additive housing, renewal, a
         ['VisitorVisit', { status: 1, expectedArrivalAt: 1, createdAt: 1 }, {}],
         ['VisitorVisit', { createdAt: -1, _id: -1 }, {}],
         ['Notice', { status: 1, createdAt: -1, _id: -1 }, {}],
-        ['Notice', { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, {}]
+        ['Notice', { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, {}],
+        ['Complaint', { studentId: 1, createdAt: -1, _id: -1 }, {}],
+        ['Complaint', { status: 1, createdAt: -1, _id: -1 }, {}],
+        ['Complaint', { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, {}]
     ];
     assert.deepEqual(HOUSING_INDEXES.map((item) => [item.model, item.keys, indexOptions(item)]), expectedHousingIndexes);
     assert.deepEqual(indexOptions(HOUSING_INDEXES.find((item) => item.model === 'Allotment' && item.keys.studentId)), {
@@ -184,7 +188,7 @@ test('dry-run performs only reads and reports planned migration work', async () 
     });
     assert.equal(result.writesPerformed, false);
     assert.equal(result.preflight.state, 'legacy');
-    assert.equal(result.preflight.housingIndexesToCreate.length, 12);
+    assert.equal(result.preflight.housingIndexesToCreate.length, 15);
     assert.deepEqual(writeAttempts, []);
 });
 
@@ -192,8 +196,8 @@ test('housing migration index preparation additively creates missing housing, re
     const { models, db, writeAttempts } = makeDryRunHarness();
     const preflight = await inspectPreflight(db, { models });
     const added = await prepareHousingIndexes(db, preflight);
-    assert.equal(added.length, 12);
-    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 12);
+    assert.equal(added.length, 15);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 15);
     assert.deepEqual(writeAttempts.filter((item) => item.kind === 'index').map((item) => item.keys), HOUSING_INDEXES.map((item) => item.keys));
     assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 7);
     const after = await inspectPreflight(db, { models });
