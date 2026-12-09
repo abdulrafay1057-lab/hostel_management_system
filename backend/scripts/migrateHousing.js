@@ -16,6 +16,7 @@ const Allotment = require('../models/Allotment');
 const RenewalRequest = require('../models/RenewalRequest');
 const TransferRequest = require('../models/TransferRequest');
 const VisitorVisit = require('../models/VisitorVisit');
+const Notice = require('../models/Notice');
 const IdentifierCounter = require('../models/IdentifierCounter');
 const { REQUIRED_INDEXES, hasRequiredIndex } = require('../config/indexReadiness');
 const { numericSuffixSequence } = require('../config/databaseReadiness');
@@ -48,7 +49,7 @@ const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2']);
 
 const DEFAULT_MODELS = Object.freeze({
     User, RegistrationCode, Student, Room, Payment, MaintenanceTicket, CheckInRecord, Activity,
-    Hostel, Bed, Allotment, RenewalRequest, TransferRequest, VisitorVisit, IdentifierCounter
+    Hostel, Bed, Allotment, RenewalRequest, TransferRequest, VisitorVisit, Notice, IdentifierCounter
 });
 
 const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
@@ -60,10 +61,11 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
     || requirement.model === 'RenewalRequest' && requirement.keys.studentId === 1
     || requirement.model === 'TransferRequest' && requirement.keys.studentId === 1
     || requirement.model === 'VisitorVisit'
+    || requirement.model === 'Notice'
 )));
 const ORIGINAL_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => !HOUSING_INDEXES.includes(requirement)));
 const COLLECTION_NAMES = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_MODELS).map(([name, model]) => [name, model.collection.collectionName])));
-const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit']);
+const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit', 'Notice']);
 
 class MigrationSafetyError extends Error {
     constructor(message, name = 'HousingMigrationError') {
