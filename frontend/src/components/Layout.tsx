@@ -22,7 +22,7 @@ function titleFor(path: string, role?: string) {
 function Nav({ path, role, onNavigate }: { path: string; role?: string; onNavigate?: () => void }) {
   const nav = navFor(role)
   return (
-    <nav aria-label="Main" className="flex flex-col gap-1">
+    <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-1">
       {nav.map((n) => {
         const on = active(path, n.to)
         return (
