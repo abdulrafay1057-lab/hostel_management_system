@@ -540,6 +540,12 @@ export type VisitorVisit = {
   updatedAt: string
 }
 export type VisitorListResult = { page: number; limit: number; total: number; data: VisitorVisit[] }
+export type NoticeCategory = 'General' | 'Academic' | 'Maintenance' | 'Fees' | 'Emergency'
+export type NoticePriority = 'Normal' | 'Important'
+export type NoticeStatus = 'Draft' | 'Published' | 'Archived'
+export type Notice = { _id: string; title: string; body: string; category: NoticeCategory; priority: NoticePriority; audienceType: 'all' | 'roles'; audienceRoles: AuthUserRole[]; status: NoticeStatus; publishedAt: string | null; expiresAt: string | null; createdAt: string; updatedAt: string }
+export type NoticePage = { page: number; limit: number; total: number; data: Notice[] }
+export type NoticeInput = Pick<Notice, 'title' | 'body' | 'category'> & Partial<Pick<Notice, 'priority' | 'audienceType' | 'audienceRoles' | 'expiresAt'>>
 export type VisitorHostStudent = {
   studentId: string
   name: string
@@ -1255,6 +1261,25 @@ export const transfersApi = {
     assertTransferId(id)
     return parseTransferMutation(await request(`/transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, API_BASE))
   },
+}
+
+const parseNoticePage = (value: unknown): NoticePage => {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || !isSafeInteger(value.limit) || value.limit > 100 || !isSafeInteger(value.total) || !Array.isArray(value.data)) throw new ApiError('The notice list response is invalid.', { status: 502 })
+  const data = value.data.map((item): Notice => {
+    if (!isRecord(item) || typeof item._id !== 'string' || !OBJECT_ID_PATTERN.test(item._id) || typeof item.title !== 'string' || typeof item.body !== 'string' || !['General','Academic','Maintenance','Fees','Emergency'].includes(String(item.category)) || !['Normal','Important'].includes(String(item.priority)) || !['Draft','Published','Archived'].includes(String(item.status)) || !['all','roles'].includes(String(item.audienceType)) || !Array.isArray(item.audienceRoles) || !validNullableDate(item.publishedAt) || !validNullableDate(item.expiresAt) || typeof item.createdAt !== 'string' || typeof item.updatedAt !== 'string') throw new ApiError('The notice service returned an invalid record.', { status: 502 })
+    return item as unknown as Notice
+  })
+  return { page: value.page, limit: value.limit, total: value.total, data }
+}
+const parseNoticeRecord = (value: unknown): Notice => parseNoticePage({ success: true, page: 1, limit: 1, total: 1, data: [value] }).data[0]
+
+export const noticesApi = {
+  async list(page = 1, limit = 20): Promise<NoticePage> { return parseNoticePage(await request(`/notices?page=${page}&limit=${limit}`, undefined, API_BASE)) },
+  async manage(page = 1, limit = 25, status?: NoticeStatus): Promise<NoticePage> { const q = new URLSearchParams({ page: String(page), limit: String(limit) }); if (status) q.set('status', status); return parseNoticePage(await request(`/notices/manage?${q}`, undefined, API_BASE)) },
+  async create(input: NoticeInput): Promise<Notice> { const body = await request('/notices', { method: 'POST', body: JSON.stringify(input) }, API_BASE); return parseNoticeRecord(body.data) },
+  async edit(id: string, input: NoticeInput): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, API_BASE); return parseNoticeRecord(body.data) },
+  async publish(id: string): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}/publish`, { method: 'POST' }, API_BASE); return parseNoticeRecord(body.data) },
+  async archive(id: string): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}/archive`, { method: 'POST' }, API_BASE); return parseNoticeRecord(body.data) },
 }
 
 export const visitorsApi = {
