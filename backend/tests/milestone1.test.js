@@ -137,6 +137,11 @@ const completeIndexCollections = () => ({
         { key: { status: 1, createdAt: -1, _id: -1 } },
         { key: { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 } }
     ]),
+    Complaint: indexCollection([
+        { key: { studentId: 1, createdAt: -1, _id: -1 } },
+        { key: { status: 1, createdAt: -1, _id: -1 } },
+        { key: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 } }
+    ]),
     Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -713,14 +718,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all twenty required index definitions without creating indexes', async () => {
+test('index readiness accepts all twenty-three required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 20);
+    assert.equal(REQUIRED_INDEXES.length, 23);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -744,6 +749,7 @@ test('index readiness rejects missing and incompatible required indexes', async 
     collections.MaintenanceTicket = indexCollection([]);
     collections.VisitorVisit = indexCollection([{ key: { studentId: 1, createdAt: -1, _id: -1 }, unique: true }]);
     collections.Notice = indexCollection([]);
+    collections.Complaint = indexCollection([]);
 
     await assert.rejects(verifyIndexReadiness(collections), (error) => {
         assert.equal(error.name, 'IndexReadinessError');
@@ -764,6 +770,9 @@ test('index readiness rejects missing and incompatible required indexes', async 
         assert.match(error.message, /VisitorVisit\.status\+expectedArrivalAt\+createdAt/);
         assert.match(error.message, /Notice\.status\+createdAt\+_id/);
         assert.match(error.message, /Notice\.status\+audienceType\+audienceRoles\+publishedAt\+_id/);
+        assert.match(error.message, /Complaint\.studentId\+createdAt\+_id/);
+        assert.match(error.message, /Complaint\.status\+createdAt\+_id/);
+        assert.match(error.message, /Complaint\.assignedTo\+status\+createdAt\+_id/);
         assert.match(error.message, /will not create, replace, or drop indexes/);
         return true;
     });
