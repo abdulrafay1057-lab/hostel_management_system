@@ -513,6 +513,62 @@ export type TransferRequest = {
   createdAt: string
   updatedAt: string
 }
+
+export type VisitorStatus = 'Pending' | 'Checked In' | 'Checked Out' | 'Denied' | 'Cancelled'
+export type VisitorVisit = {
+  _id: string
+  studentId: string
+  hostStudent?: { name: string; registrationNumber: string } | null
+  visitorName: string
+  visitorPhone?: string
+  purpose: string
+  registrationType: 'pre_registered' | 'walk_in'
+  status: VisitorStatus
+  expectedArrivalAt: string | null
+  expectedDepartureAt: string | null
+  registeredBy?: string
+  checkedInAt: string | null
+  checkedInBy?: string | null
+  checkedOutAt: string | null
+  checkedOutBy?: string | null
+  deniedAt: string | null
+  deniedBy?: string | null
+  denialReason: string | null
+  cancelledAt: string | null
+  cancelledBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+export type VisitorListResult = { page: number; limit: number; total: number; data: VisitorVisit[] }
+export type VisitorHostStudent = {
+  studentId: string
+  name: string
+  registrationNumber: string
+  accommodation: { hostelName: string; hostelCode: string; roomNumber: string; bedLabel: string }
+}
+export type VisitorListQuery = {
+  page: number
+  limit: number
+  status?: VisitorStatus
+  studentId?: string
+  from?: string
+  to?: string
+}
+export type StudentVisitorRegistration = {
+  visitorName: string
+  visitorPhone?: string
+  purpose: string
+  expectedArrivalAt: string
+  expectedDepartureAt?: string
+}
+export type WalkInVisitorRegistration = {
+  studentId: string
+  visitorName: string
+  visitorPhone?: string
+  purpose: string
+  expectedArrivalAt?: string
+  expectedDepartureAt?: string
+}
 export type TransferListResult = { page: number; limit: number; total: number; data: TransferRequest[] }
 export type TransferListQuery = { page: number; limit: number; status?: TransferRequestStatus }
 export type TransferDestination = {
@@ -707,6 +763,75 @@ function parseTransferDestinationPage(value: unknown): TransferDestinationPage {
     return item as TransferDestination
   })
   return { page: value.page, limit: value.limit, total: value.total, data }
+}
+
+const VISITOR_STATUSES: ReadonlySet<string> = new Set(['Pending', 'Checked In', 'Checked Out', 'Denied', 'Cancelled'])
+const VISITOR_REGISTRATION_TYPES: ReadonlySet<string> = new Set(['pre_registered', 'walk_in'])
+
+function assertVisitorId(id: string): void {
+  if (!OBJECT_ID_PATTERN.test(id)) throw new ApiError('A valid visitor visit ID is required.', { status: 400 })
+}
+
+function parseVisitorVisit(value: unknown): VisitorVisit {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.studentId !== 'string' || !OBJECT_ID_PATTERN.test(value.studentId)
+    || typeof value.visitorName !== 'string' || !value.visitorName.trim()
+    || (value.visitorPhone !== undefined && typeof value.visitorPhone !== 'string')
+    || typeof value.purpose !== 'string' || !value.purpose.trim()
+    || typeof value.registrationType !== 'string' || !VISITOR_REGISTRATION_TYPES.has(value.registrationType)
+    || typeof value.status !== 'string' || !VISITOR_STATUSES.has(value.status)
+    || !validNullableDate(value.expectedArrivalAt) || !validNullableDate(value.expectedDepartureAt)
+    || !validNullableDate(value.checkedInAt) || !validNullableDate(value.checkedOutAt)
+    || !validNullableDate(value.deniedAt) || !validNullableDate(value.cancelledAt)
+    || (value.registeredBy !== undefined && !nullableString(value.registeredBy))
+    || (value.checkedInBy !== undefined && !nullableString(value.checkedInBy))
+    || (value.checkedOutBy !== undefined && !nullableString(value.checkedOutBy))
+    || (value.deniedBy !== undefined && !nullableString(value.deniedBy))
+    || (value.cancelledBy !== undefined && !nullableString(value.cancelledBy))
+    || !nullableString(value.denialReason)
+    || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
+    || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    throw new ApiError('The visitor service returned an invalid visit record.', { status: 502 })
+  }
+  if (value.hostStudent !== undefined && value.hostStudent !== null
+    && (!isRecord(value.hostStudent) || typeof value.hostStudent.name !== 'string' || !value.hostStudent.name.trim()
+      || typeof value.hostStudent.registrationNumber !== 'string' || !value.hostStudent.registrationNumber.trim())) {
+    throw new ApiError('The visitor queue contains invalid host Student details.', { status: 502 })
+  }
+  return value as VisitorVisit
+}
+
+function parseVisitorMutation(value: unknown): VisitorVisit {
+  if (!isRecord(value) || value.success !== true) throw new ApiError('The visitor service returned an invalid response.', { status: 502 })
+  return parseVisitorVisit(value.data)
+}
+
+function parseVisitorList(value: unknown): VisitorListResult {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The visitor queue response is invalid.', { status: 502 })
+  }
+  return { page: value.page, limit: value.limit, total: value.total, data: value.data.map(parseVisitorVisit) }
+}
+
+function parseVisitorHostStudents(value: unknown): VisitorHostStudent[] {
+  if (!isRecord(value) || value.success !== true || !Array.isArray(value.data) || value.data.length > 20) {
+    throw new ApiError('The eligible host search response is invalid.', { status: 502 })
+  }
+  return value.data.map((item) => {
+    if (!isRecord(item) || typeof item.studentId !== 'string' || !OBJECT_ID_PATTERN.test(item.studentId)
+      || typeof item.name !== 'string' || !item.name.trim()
+      || typeof item.registrationNumber !== 'string' || !item.registrationNumber.trim()
+      || !isRecord(item.accommodation)) {
+      throw new ApiError('The eligible host search contains an invalid Student record.', { status: 502 })
+    }
+    const accommodation = item.accommodation
+    if (['hostelName', 'hostelCode', 'roomNumber', 'bedLabel'].some((key) => typeof accommodation[key] !== 'string' || !(accommodation[key] as string).trim())) {
+      throw new ApiError('The eligible host search contains incomplete accommodation details.', { status: 502 })
+    }
+    return item as unknown as VisitorHostStudent
+  })
 }
 
 async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
@@ -1129,6 +1254,89 @@ export const transfersApi = {
   async cancel(id: string): Promise<TransferRequest> {
     assertTransferId(id)
     return parseTransferMutation(await request(`/transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, API_BASE))
+  },
+}
+
+export const visitorsApi = {
+  async searchEligibleHosts(query: string): Promise<VisitorHostStudent[]> {
+    const search = query.trim()
+    if ([...search].length < 2 || [...search].length > 80) throw new ApiError('Search using 2 to 80 characters.', { status: 400 })
+    return parseVisitorHostStudents(await request(`/visitors/eligible-hosts?q=${encodeURIComponent(search)}`, undefined, API_BASE))
+  },
+  async listMine(): Promise<VisitorVisit[]> {
+    const body = await request('/visitors/me', undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true || !Array.isArray(body.data) || body.data.length > 100) {
+      throw new ApiError('The Student visitor history response is invalid.', { status: 502 })
+    }
+    return body.data.map(parseVisitorVisit)
+  },
+  async list(query: VisitorListQuery): Promise<VisitorListResult> {
+    if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) {
+      throw new ApiError('Visitor page must be positive and limit must be between 1 and 100.', { status: 400 })
+    }
+    const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+    if (query.status) params.set('status', query.status)
+    if (query.studentId) {
+      if (!OBJECT_ID_PATTERN.test(query.studentId)) throw new ApiError('A canonical Student ID is required.', { status: 400 })
+      params.set('studentId', query.studentId)
+    }
+    for (const key of ['from', 'to'] as const) {
+      const date = query[key]
+      if (date !== undefined) {
+        if (!date || !Number.isFinite(Date.parse(date))) throw new ApiError(`The ${key} visitor date filter is invalid.`, { status: 400 })
+        params.set(key, date)
+      }
+    }
+    return parseVisitorList(await request(`/visitors?${params.toString()}`, undefined, API_BASE))
+  },
+  async get(id: string): Promise<VisitorVisit> {
+    assertVisitorId(id)
+    const body = await request(`/visitors/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The visitor detail response is invalid.', { status: 502 })
+    return parseVisitorVisit(body.data)
+  },
+  async registerStudent(input: StudentVisitorRegistration): Promise<VisitorVisit> {
+    return parseVisitorMutation(await request('/visitors', {
+      method: 'POST', body: JSON.stringify({
+        visitorName: input.visitorName,
+        ...(input.visitorPhone?.trim() ? { visitorPhone: input.visitorPhone.trim() } : {}),
+        purpose: input.purpose,
+        expectedArrivalAt: input.expectedArrivalAt,
+        ...(input.expectedDepartureAt ? { expectedDepartureAt: input.expectedDepartureAt } : {}),
+      }),
+    }, API_BASE))
+  },
+  async registerWalkIn(input: WalkInVisitorRegistration): Promise<VisitorVisit> {
+    if (!OBJECT_ID_PATTERN.test(input.studentId)) throw new ApiError('A canonical Student ID is required for walk-in registration.', { status: 400 })
+    return parseVisitorMutation(await request('/visitors', {
+      method: 'POST', body: JSON.stringify({
+        studentId: input.studentId,
+        visitorName: input.visitorName,
+        ...(input.visitorPhone?.trim() ? { visitorPhone: input.visitorPhone.trim() } : {}),
+        purpose: input.purpose,
+        ...(input.expectedArrivalAt ? { expectedArrivalAt: input.expectedArrivalAt } : {}),
+        ...(input.expectedDepartureAt ? { expectedDepartureAt: input.expectedDepartureAt } : {}),
+      }),
+    }, API_BASE))
+  },
+  async checkIn(id: string): Promise<VisitorVisit> {
+    assertVisitorId(id)
+    return parseVisitorMutation(await request(`/visitors/${encodeURIComponent(id)}/check-in`, { method: 'POST' }, API_BASE))
+  },
+  async checkOut(id: string): Promise<VisitorVisit> {
+    assertVisitorId(id)
+    return parseVisitorMutation(await request(`/visitors/${encodeURIComponent(id)}/check-out`, { method: 'POST' }, API_BASE))
+  },
+  async deny(id: string, reason: string): Promise<VisitorVisit> {
+    assertVisitorId(id)
+    if (typeof reason !== 'string' || !reason.trim()) throw new ApiError('A denial reason is required.', { status: 400 })
+    return parseVisitorMutation(await request(`/visitors/${encodeURIComponent(id)}/deny`, {
+      method: 'POST', body: JSON.stringify({ reason: reason.trim() }),
+    }, API_BASE))
+  },
+  async cancel(id: string): Promise<VisitorVisit> {
+    assertVisitorId(id)
+    return parseVisitorMutation(await request(`/visitors/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, API_BASE))
   },
 }
 
