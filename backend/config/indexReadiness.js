@@ -9,6 +9,7 @@ const Bed = require('../models/Bed');
 const Allotment = require('../models/Allotment');
 const RenewalRequest = require('../models/RenewalRequest');
 const TransferRequest = require('../models/TransferRequest');
+const VisitorVisit = require('../models/VisitorVisit');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -25,7 +26,10 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
     { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
     { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
-    { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
+    { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
+    { model: 'VisitorVisit', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'VisitorVisit', keys: { status: 1, expectedArrivalAt: 1, createdAt: 1 }, unique: false, sparse: false },
+    { model: 'VisitorVisit', keys: { createdAt: -1, _id: -1 }, unique: false, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -39,7 +43,8 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     Bed: Bed.collection,
     Allotment: Allotment.collection,
     RenewalRequest: RenewalRequest.collection,
-    TransferRequest: TransferRequest.collection
+    TransferRequest: TransferRequest.collection,
+    VisitorVisit: VisitorVisit.collection
 });
 
 const sameOrderedObject = (left, right) => {
@@ -54,7 +59,7 @@ const hasRequiredIndex = (indexes, requirement) => indexes.some((index) => {
         ? sameOrderedObject(index.partialFilterExpression, requirement.partialFilterExpression)
         : index.partialFilterExpression === undefined;
     return sameOrderedObject(index.key, requirement.keys)
-        && index.unique === requirement.unique
+        && (index.unique === true) === requirement.unique
         && (index.sparse === true) === requirement.sparse
         && partialMatches
         && index.expireAfterSeconds === undefined
@@ -93,7 +98,7 @@ const verifyIndexReadiness = async (collections = DEFAULT_COLLECTIONS) => {
 
     if (missing.length) {
         const descriptions = missing.map(({ model, keys, unique, sparse, partialFilterExpression }) =>
-            `${model}.${Object.keys(keys).join('+')} (unique${sparse ? ', sparse' : ''}${partialFilterExpression ? ', partial' : ''})`
+            `${model}.${Object.keys(keys).join('+')} (${unique ? 'unique' : 'non-unique'}${sparse ? ', sparse' : ''}${partialFilterExpression ? ', partial' : ''})`
         );
         throw readinessError(
             `Database index readiness failed: ${descriptions.join('; ')}. Resolve duplicate data and apply the required indexes through the deployment procedure; HMS will not create, replace, or drop indexes.`
