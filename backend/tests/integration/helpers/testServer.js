@@ -142,6 +142,7 @@ const withTestServer = async (work) => {
                 if (methodUpper === 'POST' && pathname === '/api/renewals') track('RenewalRequest', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/transfers') track('TransferRequest', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/visitors') track('VisitorVisit', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/notices') track('Notice', responseData?._id);
                 if (methodUpper === 'POST' && /^\/api\/renewals\/[a-f\d]{24}\/(?:approve|reject|cancel)$/i.test(pathname)) fixtures.trackResource(pathname.split('/')[3]);
                 for (const resourceId of [responseData?.transactionId, responseData?.ticketId, responseData?.applicationReference]) {
                     if (resourceId !== undefined && resourceId !== null) fixtures.trackResource(resourceId);
