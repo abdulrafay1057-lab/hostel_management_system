@@ -3,8 +3,8 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 20 required indexes (15 unique constraints and three
-non-unique visitor-history/queue indexes) are ready.
+records and all 23 required indexes (15 unique constraints and eight
+non-unique Visitor, Notice and Complaint history/queue indexes) are ready.
 
 ## Approved targets
 
@@ -214,7 +214,7 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 20 indexes, counters, and housing
+normal read-only startup checks for all 23 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
@@ -283,7 +283,7 @@ readiness and the existing guarded additive housing index preparation. For an
 already initialized database, follow the same maintenance-window, backup,
 dry-run, and explicit apply procedure described for the renewal pending
 index. The apply/no-op path adds the missing compatible index without dropping
-or replacing existing indexes. Startup remains closed until all 18 required
+or replacing existing indexes. Startup remains closed until all 23 required
 indexes pass readiness. The `/api/transfers` API and role-aware
 frontend support Student requests/history/cancellation and Admin/Warden
 approval or rejection; Admin, Warden and Office Staff can review, with Office
@@ -303,12 +303,32 @@ suite; the Pending-only partial unique indexes are verified physically there.
 The two pending-request indexes must be prepared through the existing guarded,
 additive housing migration procedure before application startup. It validates
 the intended database and never drops or replaces an incompatible index;
-startup readiness fails closed until all 20 required indexes pass.
+startup readiness fails closed until all required indexes pass. The inventory
+currently contains 23 requirements, including three non-unique Complaint
+history and queue indexes.
 For a previously initialized database, follow the documented backup,
 maintenance-window, dry-run and explicit apply safeguards in this runbook.
 Do not use Mongoose automatic index creation as a substitute. The isolated
 renewal and transfer integration suites verify physical uniqueness,
 transaction rollback, ownership, lifecycle transitions and concurrency.
+
+## Complaint domain
+
+Complaints link to canonical, non-archived Students; submission does not
+require an active allotment. Only Admin and Warden manage complaints and
+assignments. Student-visible responses are separate from confidential
+internal notes. Complaint and resolution histories are retained; bounded
+histories reject new entries at capacity rather than truncating prior data.
+The domain supports Submitted, In Progress, Awaiting Student, Resolved,
+Closed, Cancelled and Rejected states. The authenticated backend API now
+enforces role-scoped access, linked non-archived Student ownership, and active
+Admin/Warden assignees. Successful mutations write required Activity records
+within their complaint transactions. Student, Admin, and Warden interfaces are
+implemented in the frontend; other roles have no Complaint route. The Student
+view never renders internal notes. Three non-unique indexes support Student
+history, status queues, and assigned-handler queues. Complaint documents are
+included in migration inventory and are not rewritten or deleted by housing
+migration.
 
 ## Visitor management domain
 
