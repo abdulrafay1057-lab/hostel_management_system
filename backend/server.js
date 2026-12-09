@@ -26,6 +26,7 @@ const renewalRoutes = require('./routes/renewalRoutes');
 const transferRoutes = require('./routes/transferRoutes');
 const visitorRoutes = require('./routes/visitorRoutes');
 const noticeRoutes = require('./routes/noticeRoutes');
+const complaintRoutes = require('./routes/complaintRoutes');
 const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
@@ -55,6 +56,7 @@ app.use('/api/renewals', renewalRoutes);
 app.use('/api/transfers', transferRoutes);
 app.use('/api/visitors', visitorRoutes);
 app.use('/api/notices', noticeRoutes);
+app.use('/api/complaints', complaintRoutes);
 
 // Test route
 app.get('/', (req, res) => {
