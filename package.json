@@ -17,7 +17,9 @@
     "test:integration:renewal": "node --test --test-concurrency=1 backend/tests/integration/renewal.integration.test.js",
     "test:integration:transfer": "node --test --test-concurrency=1 backend/tests/integration/transfer.integration.test.js",
     "test:integration:visitor": "node --test --test-concurrency=1 backend/tests/integration/visitor.integration.test.js",
+    "test:integration:notice": "node --test --test-concurrency=1 backend/tests/integration/notice.integration.test.js",
     "migrate:housing": "node backend/scripts/migrateHousing.js",
+    "prepare:demo-v2:notice-indexes": "node backend/scripts/prepareDemoNoticeIndexes.js",
     "migrate:identity": "node backend/scripts/migrateIdentity.js",
     "seed:dev": "node backend/seed.js",
     "provision:admin": "node backend/provisionAdmin.js"
