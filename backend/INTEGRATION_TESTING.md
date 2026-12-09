@@ -25,7 +25,8 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all fifteen required unique indexes, and
+read-only transaction probe, verifies all 18 required indexes (15 unique and
+three non-unique VisitorVisit history/queue indexes), and
 checks both identifier counters against existing Payment and MaintenanceTicket
 IDs before listening. Startup readiness creates, changes, or drops neither
 indexes nor counter documents. Standalone MongoDB, missing/incompatible
@@ -1314,3 +1315,38 @@ availability is not reserved. Both workflows log state changes in their
 transactions. The Pending-only partial unique indexes must be added through
 the guarded additive housing index preparation procedure before startup; do
 not drop or replace existing indexes or enable automatic index creation.
+
+### Milestone E visitor management verification
+
+The visitor workflow supports Student-owned pre-registration/history and
+cancellation, Admin/Warden queue and lifecycle management, Security Staff's
+limited operational queue, and Office Staff's read-only queue. The bounded
+host selector searches eligible Students by name or registration number and
+returns a minimal host projection; registration and check-in recheck verified
+housing eligibility. Conditional lifecycle updates, Bed fencing for concurrent
+eligibility changes, and required Activity records share transactions.
+VisitorVisit's three non-unique history/queue indexes are among the 18 startup
+indexes and are prepared only through the existing guarded additive procedure.
+
+The final serial integration run passed **104/104** tests, including visitor
+host lookup/privacy, competing transitions, eligibility races, transaction
+rollback, and fixture cleanup. The complete backend offline suite passed
+**348/348**; frontend tests passed **83/83**, TypeScript checking passed, and
+the production build passed. The post-run read-only check confirmed all 18
+indexes, transaction and identity readiness, completed identity metadata with
+its single linked completion Activity, and valid counters (payment 411,
+maintenance 307). All business fixture collections were empty. As expected
+for the disposable integration database after fixture cleanup, housing startup
+readiness reports that H01 is absent; do not seed H01 into this test database.
+
+The project owner reported successful manual visitor browser acceptance; it
+was not independently repeated as part of this run. A prior targeted transfer
+regression was also reported successful, and the current full integration run
+passed its transfer workflow suite. The separate supported `hms_demo_v2`
+initialization is documented in the migration runbooks. The original
+`hms_demo` remains unchanged because its legacy Student room projection
+correction is deferred pending the required encrypted-backup prerequisite.
+See [`DEPLOYMENT.md`](../DEPLOYMENT.md) for this status and the remaining
+backend network-binding concern: `server.js` does not currently specify a host,
+so deployments must verify listener ownership and restrict direct API access
+at the firewall/reverse proxy.
