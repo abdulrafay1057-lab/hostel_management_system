@@ -101,6 +101,7 @@ const getModels = () => {
             Allotment: require('../../../models/Allotment'),
             RenewalRequest: require('../../../models/RenewalRequest'),
             TransferRequest: require('../../../models/TransferRequest'),
+            VisitorVisit: require('../../../models/VisitorVisit'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -123,7 +124,10 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
     { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
     { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
-    { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } }
+    { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
+    { model: 'VisitorVisit', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'VisitorVisit', keys: { status: 1, expectedArrivalAt: 1, createdAt: 1 }, unique: false, sparse: false },
+    { model: 'VisitorVisit', keys: { createdAt: -1, _id: -1 }, unique: false, sparse: false }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {
@@ -135,7 +139,7 @@ const sameOrderedObject = (left, right) => {
 const indexKeyMatches = (actual, requirement) => sameOrderedObject(actual.key, requirement.keys);
 
 const indexIsCompatible = (actual, requirement) => indexKeyMatches(actual, requirement)
-    && actual.unique === requirement.unique
+    && (actual.unique === true) === requirement.unique
     && (actual.sparse === true) === requirement.sparse
     && (requirement.partialFilterExpression
         ? sameOrderedObject(actual.partialFilterExpression, requirement.partialFilterExpression)
@@ -186,7 +190,8 @@ const ownedChildRecordFilters = ({ studentIds = [], userIds = [], roomNumbers = 
             ...(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
             ...(userIds.length ? [{ createdBy: { $in: userIds } }] : [])
         ]),
-        HostelApplication: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : [])
+        HostelApplication: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        VisitorVisit: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : [])
     }).filter(([, filter]) => filter));
 };
 
@@ -461,11 +466,11 @@ const prepareRequiredIndexes = async (db) => {
                     unique: requirement.unique,
                     ...(requirement.sparse ? { sparse: true } : {}),
                     ...(requirement.partialFilterExpression ? { partialFilterExpression: requirement.partialFilterExpression } : {}),
-                    name: `${requirement.model.toLowerCase()}_${Object.keys(requirement.keys).join('_')}_unique`
+                    name: `${requirement.model.toLowerCase()}_${Object.keys(requirement.keys).join('_')}_${requirement.unique ? 'unique' : 'lookup'}`
                 }
             );
         } catch {
-            throw safetyError(`Could not create the expected test-only unique index for ${requirement.model}.${Object.keys(requirement.keys).join('+')}. Check for duplicate fixture data; no existing index was dropped or replaced.`);
+            throw safetyError(`Could not create the expected test-only index for ${requirement.model}.${Object.keys(requirement.keys).join('+')}. Check database and fixture state; no existing index was dropped or replaced.`);
         }
     }
 
@@ -799,7 +804,7 @@ const createFixtureManager = (db) => {
             const cleanupOrder = new Map([
                 ['Activity', 0],
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
-                ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['Allotment', 4], ['Bed', 5],
+                ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['VisitorVisit', 3], ['Allotment', 4], ['Bed', 5],
                 ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
             const orderedOwned = owned.map((entry, index) => ({ entry, index }))
