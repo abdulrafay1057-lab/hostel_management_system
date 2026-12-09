@@ -9,7 +9,7 @@ const fixtureApi = require('./integration/helpers/housingMigrationFixture');
 const makeModels = () => Object.fromEntries([
     'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket',
     'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest',
-    'TransferRequest', 'VisitorVisit', 'Notice', 'IdentifierCounter'
+    'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'IdentifierCounter'
 ].map((name) => [name, { collection: { collectionName: `fixture_${name.toLowerCase()}` } }]));
 
 const compatibleIndex = (requirement) => ({
@@ -75,6 +75,7 @@ test('synthetic fixtures match approved inventory counts and satisfy legacy proj
     assert.equal(fixtures.Hostel.length + fixtures.Bed.length + fixtures.Allotment.length, 0);
     assert.equal(fixtures.RenewalRequest.length, 0);
     assert.equal(fixtures.TransferRequest.length, 0);
+    assert.equal(fixtures.Complaint.length, 0);
     for (const doc of [...fixtures.Student, ...fixtures.User, ...fixtures.Room, ...fixtures.Payment,
         ...fixtures.MaintenanceTicket, ...fixtures.CheckInRecord, ...fixtures.RegistrationCode,
         ...fixtures.Activity]) assert.ok(doc._id instanceof mongoose.Types.ObjectId);
