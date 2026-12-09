@@ -3,7 +3,8 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 15 required unique indexes are ready.
+records and all 18 required indexes (15 unique constraints and three
+non-unique visitor-history/queue indexes) are ready.
 
 ## Approved targets
 
@@ -16,6 +17,7 @@ back to `MONGO_URI`.
 | Development | `development` | `mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs` | Single writable member in `hmsDevRs` |
 | Rehearsal | `test` | `mongodb://127.0.0.1:27018/hms_test_housing_migration?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
 | Demo | `test` | `mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
+| Demo v2 | `test` | `mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs` | Single writable member in `hmsTestRs` |
 
 Credentials, alternate hosts/ports/databases, URI options, and standalone
 MongoDB are rejected. The utility independently verifies the connected
@@ -24,8 +26,9 @@ read-only transaction probe. It closes no unrelated connection and never
 attempts topology reconfiguration. The migration transaction uses snapshot
 reads, majority writes, primary preference, and a bounded commit time.
 
-The demo target is a separately guarded empty-database bootstrap, not a way to
-reinitialize a populated demo. It requires `NODE_ENV=test`, the exact demo URI
+The `demo` and `demo_v2` targets are separately guarded, exact-name
+empty-database bootstraps, not a way to reinitialize a populated demo. They
+require `NODE_ENV=test`, the exact target URI
 in `HMS_HOUSING_MIGRATION_URI`, `APPLICATIONS_ENABLED=false`, and explicit
 `--confirm-target=DEMO:hms_demo`, `--demo-bootstrap-confirmed`, and
 `--application-traffic-disabled-confirmed` flags for apply. Identity bootstrap
@@ -39,7 +42,8 @@ development or integration database.
 For an empty demo, follow the documented identity initialization, demo counter,
 and housing initialization sequence in `IDENTITY_MIGRATION.md` in that order.
 The housing apply is refused unless application traffic is disabled and the
-demo target is explicitly confirmed. It creates H01 after the preceding
+exact demo target is explicitly confirmed (for `hms_demo_v2`, use
+`--target=demo_v2` and `--confirm-target=DEMO_V2:hms_demo_v2`). It creates H01 after the preceding
 identity and counter prerequisites succeed; it does not provision an
 administrator or sample inventory.
 
@@ -210,7 +214,7 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 15 indexes, counters, and housing
+normal read-only startup checks for all 18 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
@@ -279,8 +283,8 @@ readiness and the existing guarded additive housing index preparation. For an
 already initialized database, follow the same maintenance-window, backup,
 dry-run, and explicit apply procedure described for the renewal pending
 index. The apply/no-op path adds the missing compatible index without dropping
-or replacing existing indexes. Startup remains closed until all 15 required
-unique indexes pass readiness. The `/api/transfers` API and role-aware
+or replacing existing indexes. Startup remains closed until all 18 required
+indexes pass readiness. The `/api/transfers` API and role-aware
 frontend support Student requests/history/cancellation and Admin/Warden
 approval or rejection; Admin, Warden and Office Staff can review, with Office
 Staff read-only. Rejection requires a reason.
@@ -299,9 +303,50 @@ suite; the Pending-only partial unique indexes are verified physically there.
 The two pending-request indexes must be prepared through the existing guarded,
 additive housing migration procedure before application startup. It validates
 the intended database and never drops or replaces an incompatible index;
-startup readiness fails closed until all 15 required unique indexes pass.
+startup readiness fails closed until all 18 required indexes pass.
 For a previously initialized database, follow the documented backup,
 maintenance-window, dry-run and explicit apply safeguards in this runbook.
 Do not use Mongoose automatic index creation as a substitute. The isolated
 renewal and transfer integration suites verify physical uniqueness,
 transaction rollback, ownership, lifecycle transitions and concurrency.
+
+## Visitor management domain
+
+`VisitorVisit` is a historical visit record linked to one canonical Student;
+it does not create visitor accounts. Multiple visits per Student are allowed.
+Visitor name and purpose are required, phone is optional, and government ID
+numbers and document uploads are outside the approved scope. Pre-registration
+requires an expected arrival; expected departure is optional and, when present,
+must follow arrival. Walk-ins may omit expected arrival. No visiting hours are
+hardcoded, and visitor records are not ordinarily deleted or automatically
+purged.
+
+The domain lifecycle is Pending to Checked In, Checked Out, Denied, or
+Cancelled as allowed by `visitorLifecycle`; Denied and Cancelled are available
+only from Pending, while Checked Out follows Checked In. Denial requires a
+reason. Terminal states cannot transition again. Students can pre-register,
+view their own history, and cancel their own Pending visits. Admin and Warden
+can manage the queue and visit lifecycle; Security Staff is limited to
+operational Pending/Checked In records and walk-in/check-in/check-out/deny
+actions; Office Staff is read-only. General Staff and University Management
+have no visitor access.
+
+The walk-in host selector is the visitor-specific eligible-host lookup. It
+searches by name or registration number, is bounded to 20 results, and returns
+only canonical Student ID, name, registration number, and verified
+accommodation labels. It does not grant Security Staff access to the general
+Student collection. Registration and check-in independently revalidate the
+host's active verified allotment; check-in also fences the Bed to prevent a
+stale eligibility race. Queue responses select only host name and registration
+number. Office Staff does not receive visitor phone numbers or actor details.
+Lifecycle updates use atomic conditional transitions, and required Activity
+events share the transaction so logging failures roll back the operation.
+Checkout remains permitted after the host loses accommodation eligibility.
+
+VisitorVisit has three non-unique indexes for Student history, operational
+arrival queues and bounded newest-first chronology. It deliberately has no
+per-Student unique constraint. These indexes are included in guarded additive
+housing index preparation and startup readiness. Prepare them through the
+existing guarded additive procedure before startup; startup itself does not
+automatically create, replace or drop indexes. Existing VisitorVisit rows are
+included in migration preservation checks.
