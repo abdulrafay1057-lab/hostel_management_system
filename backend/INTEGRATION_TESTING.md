@@ -25,8 +25,8 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all 20 required indexes (15 unique and
-three non-unique VisitorVisit history/queue indexes), and
+read-only transaction probe, verifies all 23 required indexes (15 unique and
+eight non-unique VisitorVisit, Notice, and Complaint history/queue indexes), and
 checks both identifier counters against existing Payment and MaintenanceTicket
 IDs before listening. Startup readiness creates, changes, or drops neither
 indexes nor counter documents. Standalone MongoDB, missing/incompatible
@@ -1413,3 +1413,88 @@ limited to the empty `hms_demo_v2.notices` collection. This exception does not
 change backup requirements for any other target, collection, migration,
 counter, or data operation, and it does not grant permission to access other
 demo or operational databases.
+
+## Narrow hms_demo_v2 Complaint-index exception
+
+`prepare:demo-v2:complaint-indexes` is a separate operator-confirmed exception
+for the three predefined non-unique Complaint indexes. It requires
+`NODE_ENV=test`, `HMS_COMPLAINT_INDEX_URI` to exactly equal
+`mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs`,
+`HMS_COMPLAINT_WRITES_QUIESCED=true`,
+`--confirm-target=DEMO_V2_COMPLAINTS:hms_demo_v2`, and
+`--writes-quiesced-confirmed`. It verifies the exact database and the writable
+`hmsTestRs` primary at `127.0.0.1:27018`. The `complaints` collection must be
+absent or empty. The procedure creates only missing compatible Complaint
+history/queue indexes; it does not replace indexes or write business documents.
+It requires all application writers to be quiesced. This exception is limited
+to these indexes and this fictional demo database. Ordinary migration, backup,
+data, counter, and other index safeguards remain unchanged.
+
+After the owner separately authorizes index creation and confirms writes are
+quiesced, the guarded command is:
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:HMS_COMPLAINT_INDEX_URI = 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs'
+$env:HMS_COMPLAINT_WRITES_QUIESCED = 'true'
+npm.cmd run prepare:demo-v2:complaint-indexes -- --confirm-target=DEMO_V2_COMPLAINTS:hms_demo_v2 --writes-quiesced-confirmed
+```
+
+Restore the process environment variables after execution. Do not run the
+command while application writes are active.
+
+## Complaint lifecycle and final verification — G.4.3
+
+Complaints are available only to linked, non-archived Students and to Admin
+and Warden managers. Student submission does not require an active allotment;
+Students can view or mutate only their own records. The manager queue supports
+bounded pagination and status/category filters, assignment to active Admin or
+Warden accounts, investigation, information requests, resolution, rejection,
+and confidential notes. Students can respond to information requests, cancel
+Submitted complaints, accept a resolution, or reopen a Resolved complaint with
+a reason. Resolution history is retained when a complaint is reopened. Closed,
+Cancelled, and Rejected complaints are terminal.
+
+Student-visible responses and resolution history are returned separately from
+management-only internal notes. The Student response projection omits internal
+notes and management actor identifiers. Complaint content is not copied into
+Activity descriptions. Successful mutations use atomic conditional updates and
+write the required Activity event in the same transaction; Activity failure
+rolls the operation back. Routine repairs remain in Maintenance and are not
+duplicated as Complaints.
+
+The three Complaint history/queue indexes are part of the 23 required indexes.
+The narrowly scoped `prepare:demo-v2:complaint-indexes` command and its
+operator/writer-quiescence guards are documented above. It is limited to the
+empty or absent Complaint collection in hms_demo_v2 and does not change ordinary
+backup or migration safeguards.
+
+The owner reported successful completion of all seven Complaint browser
+acceptance stages; browser behavior was not independently re-tested here. The
+owner also reported inconsistent frontend connectivity when using `localhost`
+versus `127.0.0.1`. That observation is recorded without an independently
+verified cause.
+
+G.4.3 verification results: backend offline **388/388**; frontend **92/92**;
+TypeScript check passed; production build passed with the existing Vite native
+config-loader and large-chunk warnings. During G.4.3.1, one controlled serial
+integration rerun reported **106 tests, 106 passed, 0 failed**, with empty
+stderr and native `cmd.exe` exit code **0**. The earlier report had only the
+test reporter summary and enclosing PowerShell command exit code **1**; its
+stdout, stderr, and immediate child-process exit code were not retained.
+Consequently, that earlier discrepancy's precise cause cannot be established
+from the saved evidence. It did not recur in the controlled run, and no test
+failure or teardown error was observed. Capture both streams and the immediate
+native exit code separately if the discrepancy recurs.
+
+Read-only post-run verification of only
+`mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs` found
+23/23 required indexes, transaction/counter/identity readiness, all test-owned
+business fixture collections empty, the one migration-completion Activity and
+completed identity migration metadata preserved. Before the controlled run,
+payment and maintenance counters were 453/339; afterward they were 474/355.
+The increases reflect legitimate test allocations; neither counter was reset.
+The integration database is intentionally at rest without H01; the
+HTTP test harness creates a fixture-owned H01 before housing checks and removes
+it during cleanup. Application startup outside that harness still requires the
+documented canonical housing prerequisites.
