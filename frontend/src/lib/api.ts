@@ -546,6 +546,53 @@ export type NoticeStatus = 'Draft' | 'Published' | 'Archived'
 export type Notice = { _id: string; title: string; body: string; category: NoticeCategory; priority: NoticePriority; audienceType: 'all' | 'roles'; audienceRoles: AuthUserRole[]; status: NoticeStatus; publishedAt: string | null; expiresAt: string | null; createdAt: string; updatedAt: string }
 export type NoticePage = { page: number; limit: number; total: number; data: Notice[] }
 export type NoticeInput = Pick<Notice, 'title' | 'body' | 'category'> & Partial<Pick<Notice, 'priority' | 'audienceType' | 'audienceRoles' | 'expiresAt'>>
+export type ComplaintCategory = 'Safety and Security' | 'Conduct and Interpersonal' | 'Student Welfare' | 'Hostel Administration' | 'Other'
+export type ComplaintStatus = 'Submitted' | 'In Progress' | 'Awaiting Student' | 'Resolved' | 'Closed' | 'Cancelled' | 'Rejected'
+export type ComplaintHistoryEntry = { fromStatus?: ComplaintStatus | null; toStatus?: ComplaintStatus; actorRole?: AuthUserRole; at?: string; reason?: string; content?: string; resolutionNotes?: string }
+export type ComplaintResponseEntry = { authorId?: string; authorRole?: AuthUserRole; content: string; createdAt: string }
+export type ComplaintInternalNote = { authorId: string; authorRole: 'admin' | 'warden'; content: string; createdAt: string }
+export type ComplaintAssignmentEntry = { assigneeId: string; assignedBy: string; assignedAt: string }
+export type ComplaintResolutionEntry = { notes: string; resolvedBy?: string; resolvedAt: string }
+export type Complaint = {
+  _id: string
+  studentId?: string
+  subject: string
+  description: string
+  category: ComplaintCategory
+  location?: string
+  status: ComplaintStatus
+  createdAt: string
+  updatedAt: string
+  createdBy?: string
+  updatedBy?: string
+  assignedTo?: string | null
+  assignedBy?: string | null
+  assignedAt?: string | null
+  assignmentHistory?: ComplaintAssignmentEntry[]
+  responses: ComplaintResponseEntry[]
+  internalNotes?: ComplaintInternalNote[]
+  statusHistory: ComplaintHistoryEntry[]
+  resolutionHistory: ComplaintResolutionEntry[]
+  informationRequest?: string | null
+  informationRequestedBy?: string | null
+  informationRequestedAt?: string | null
+  resolutionNotes?: string | null
+  resolvedBy?: string | null
+  resolvedAt?: string | null
+  rejectionReason?: string | null
+  rejectedBy?: string | null
+  rejectedAt?: string | null
+  cancellationReason?: string
+  cancelledBy?: string | null
+  cancelledAt?: string | null
+  reopeningReason?: string | null
+  closedBy?: string | null
+  closedAt?: string | null
+}
+export type ComplaintPage = { page: number; limit: number; total: number; count: number; data: Complaint[] }
+export type ComplaintListQuery = { page: number; limit: number; status?: ComplaintStatus; category?: ComplaintCategory }
+export type ComplaintSubmission = { subject: string; description: string; category: ComplaintCategory; location?: string }
+export type ComplaintAssignee = { _id: string; name: string; email: string; role: 'admin' | 'warden' }
 export type VisitorHostStudent = {
   studentId: string
   name: string
@@ -1280,6 +1327,119 @@ export const noticesApi = {
   async edit(id: string, input: NoticeInput): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, API_BASE); return parseNoticeRecord(body.data) },
   async publish(id: string): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}/publish`, { method: 'POST' }, API_BASE); return parseNoticeRecord(body.data) },
   async archive(id: string): Promise<Notice> { assertVisitorId(id); const body = await request(`/notices/${encodeURIComponent(id)}/archive`, { method: 'POST' }, API_BASE); return parseNoticeRecord(body.data) },
+}
+
+const COMPLAINT_CATEGORIES: ReadonlySet<string> = new Set(['Safety and Security', 'Conduct and Interpersonal', 'Student Welfare', 'Hostel Administration', 'Other'])
+const COMPLAINT_STATUSES: ReadonlySet<string> = new Set(['Submitted', 'In Progress', 'Awaiting Student', 'Resolved', 'Closed', 'Cancelled', 'Rejected'])
+const assertComplaintId = (id: string) => {
+  if (typeof id !== 'string' || !OBJECT_ID_PATTERN.test(id)) throw new ApiError('A valid complaint ID is required.', { status: 400 })
+}
+const validOptionalDate = (value: unknown): boolean => value === undefined || value === null || validDateString(value)
+const validOptionalText = (value: unknown): boolean => value === undefined || value === null || typeof value === 'string'
+
+function parseComplaintRecord(value: unknown): Complaint {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.subject !== 'string' || typeof value.description !== 'string'
+    || typeof value.category !== 'string' || !COMPLAINT_CATEGORIES.has(value.category)
+    || typeof value.status !== 'string' || !COMPLAINT_STATUSES.has(value.status)
+    || !validDateString(value.createdAt) || !validDateString(value.updatedAt)
+    || !validOptionalText(value.location)) {
+    throw new ApiError('The complaint service returned an invalid complaint record.', { status: 502 })
+  }
+  const optionalIds = ['studentId', 'createdBy', 'updatedBy', 'assignedTo', 'assignedBy', 'informationRequestedBy', 'resolvedBy', 'rejectedBy', 'cancelledBy', 'closedBy'] as const
+  if (optionalIds.some((key) => value[key] !== undefined && !nullableString(value[key]))) throw new ApiError('The complaint service returned invalid complaint metadata.', { status: 502 })
+  const optionalDates = ['assignedAt', 'informationRequestedAt', 'resolvedAt', 'rejectedAt', 'cancelledAt', 'closedAt'] as const
+  if (optionalDates.some((key) => !validOptionalDate(value[key]))) throw new ApiError('The complaint service returned invalid complaint dates.', { status: 502 })
+  const nullableTextFields = ['informationRequest', 'resolutionNotes', 'rejectionReason', 'reopeningReason'] as const
+  if (nullableTextFields.some((key) => !validOptionalText(value[key]))) throw new ApiError('The complaint service returned invalid complaint communication.', { status: 502 })
+    if (!Array.isArray(value.responses) || !Array.isArray(value.statusHistory) || !Array.isArray(value.resolutionHistory)) {
+      throw new ApiError('The complaint service returned invalid complaint history.', { status: 502 })
+    }
+    const responses = (value.responses as unknown[]).map((item): ComplaintResponseEntry => {
+    if (!isRecord(item) || typeof item.content !== 'string' || !validDateString(item.createdAt)
+      || !validOptionalText(item.authorRole) || !validOptionalText(item.authorId)) throw new ApiError('The complaint response history is invalid.', { status: 502 })
+    return { content: item.content, createdAt: item.createdAt, ...(typeof item.authorId === 'string' ? { authorId: item.authorId } : {}), ...(typeof item.authorRole === 'string' ? { authorRole: item.authorRole as AuthUserRole } : {}) }
+  })
+    const statusHistory = (value.statusHistory as unknown[]).map((item): ComplaintHistoryEntry => {
+    if (!isRecord(item) || !COMPLAINT_STATUSES.has(String(item.toStatus))
+      || (item.fromStatus !== null && item.fromStatus !== undefined && !COMPLAINT_STATUSES.has(String(item.fromStatus)))
+      || !validOptionalText(item.actorRole) || !validDateString(item.at)
+      || !validOptionalText(item.reason) || !validOptionalText(item.content) || !validOptionalText(item.resolutionNotes)) {
+      throw new ApiError('The complaint status history is invalid.', { status: 502 })
+    }
+    return { fromStatus: (item.fromStatus ?? null) as ComplaintStatus | null, toStatus: item.toStatus as ComplaintStatus, actorRole: item.actorRole as AuthUserRole, at: item.at, ...(typeof item.reason === 'string' ? { reason: item.reason } : {}), ...(typeof item.content === 'string' ? { content: item.content } : {}), ...(typeof item.resolutionNotes === 'string' ? { resolutionNotes: item.resolutionNotes } : {}) }
+  })
+    const resolutionHistory = (value.resolutionHistory as unknown[]).map((item): ComplaintResolutionEntry => {
+    if (!isRecord(item) || typeof item.notes !== 'string' || !validDateString(item.resolvedAt) || !validOptionalText(item.resolvedBy)) throw new ApiError('The complaint resolution history is invalid.', { status: 502 })
+    return { notes: item.notes, resolvedAt: item.resolvedAt, ...(typeof item.resolvedBy === 'string' ? { resolvedBy: item.resolvedBy } : {}) }
+  })
+  if (value.internalNotes !== undefined && (!Array.isArray(value.internalNotes) || value.internalNotes.some((item) => !isRecord(item)
+    || typeof item.content !== 'string' || typeof item.authorId !== 'string' || !['admin', 'warden'].includes(String(item.authorRole)) || !validDateString(item.createdAt)))) {
+    throw new ApiError('The complaint internal-note history is invalid.', { status: 502 })
+  }
+  if (value.assignmentHistory !== undefined && (!Array.isArray(value.assignmentHistory) || value.assignmentHistory.some((item) => !isRecord(item)
+    || typeof item.assigneeId !== 'string' || typeof item.assignedBy !== 'string' || !validDateString(item.assignedAt)))) {
+    throw new ApiError('The complaint assignment history is invalid.', { status: 502 })
+  }
+  return {
+    ...value as unknown as Complaint,
+    responses,
+    statusHistory,
+    resolutionHistory,
+    ...(Array.isArray(value.internalNotes) ? { internalNotes: value.internalNotes as ComplaintInternalNote[] } : {}),
+    ...(Array.isArray(value.assignmentHistory) ? { assignmentHistory: value.assignmentHistory as ComplaintAssignmentEntry[] } : {}),
+  }
+}
+
+function parseComplaintPage(value: unknown): ComplaintPage {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100
+    || !isSafeInteger(value.total) || value.total < 0 || !isSafeInteger(value.count) || value.count < 0
+    || !Array.isArray(value.data) || value.data.length > value.limit) {
+    throw new ApiError('The complaint list response is invalid.', { status: 502 })
+  }
+  return { page: value.page, limit: value.limit, total: value.total, count: value.count, data: value.data.map(parseComplaintRecord) }
+}
+
+function parseComplaintMutation(value: unknown): Complaint {
+  if (!isRecord(value) || value.success !== true) throw new ApiError('The complaint service returned an invalid response.', { status: 502 })
+  return parseComplaintRecord(value.data)
+}
+
+const complaintPageQuery = (query: ComplaintListQuery) => {
+  if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) {
+    throw new ApiError('Complaint page must be positive and limit must be between 1 and 100.', { status: 400 })
+  }
+  const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+  if (query.status) params.set('status', query.status)
+  if (query.category) params.set('category', query.category)
+  return params.toString()
+}
+
+export const complaintsApi = {
+  async listMine(page = 1, limit = 25): Promise<ComplaintPage> { return parseComplaintPage(await request(`/complaints/me?page=${page}&limit=${limit}`, undefined, API_BASE)) },
+  async listManaged(query: ComplaintListQuery): Promise<ComplaintPage> { return parseComplaintPage(await request(`/complaints/manage?${complaintPageQuery(query)}`, undefined, API_BASE)) },
+  async get(id: string): Promise<Complaint> { assertComplaintId(id); const body = await request(`/complaints/${encodeURIComponent(id)}`, undefined, API_BASE); if (!isRecord(body) || body.success !== true) throw new ApiError('The complaint detail response is invalid.', { status: 502 }); return parseComplaintRecord(body.data) },
+  async eligibleAssignees(): Promise<ComplaintAssignee[]> {
+    const body = await request('/complaints/manage/assignees', undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true || !Array.isArray(body.data) || body.data.length > 100) throw new ApiError('The complaint assignee response is invalid.', { status: 502 })
+    return body.data.map((item) => {
+      if (!isRecord(item) || typeof item._id !== 'string' || !OBJECT_ID_PATTERN.test(item._id) || typeof item.name !== 'string'
+        || typeof item.email !== 'string' || !['admin', 'warden'].includes(String(item.role))) throw new ApiError('The complaint assignee response is invalid.', { status: 502 })
+      return item as unknown as ComplaintAssignee
+    })
+  },
+  async submit(input: ComplaintSubmission): Promise<Complaint> { return parseComplaintMutation(await request('/complaints', { method: 'POST', body: JSON.stringify({ subject: input.subject, description: input.description, category: input.category, ...(input.location ? { location: input.location } : {}) }) }, API_BASE)) },
+  async respond(id: string, content: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/respond`, { method: 'POST', body: JSON.stringify({ content }) }, API_BASE)) },
+  async cancel(id: string, reason?: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify(reason?.trim() ? { reason: reason.trim() } : {}) }, API_BASE)) },
+  async acceptResolution(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/accept-resolution`, { method: 'POST' }, API_BASE)) },
+  async reopen(id: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim()) throw new ApiError('A reopening reason is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/reopen`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }, API_BASE)) },
+  async assign(id: string, assigneeId: string): Promise<Complaint> { assertComplaintId(id); if (!OBJECT_ID_PATTERN.test(assigneeId)) throw new ApiError('Choose an eligible Admin or Warden assignee.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/assign`, { method: 'POST', body: JSON.stringify({ assigneeId }) }, API_BASE)) },
+  async start(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/start`, { method: 'POST' }, API_BASE)) },
+  async requestInformation(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Information request content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/request-information`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },
+  async addInternalNote(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Internal note content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/internal-notes`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },
+  async resolve(id: string, resolutionNotes: string): Promise<Complaint> { assertComplaintId(id); if (!resolutionNotes.trim()) throw new ApiError('Resolution notes are required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify({ resolutionNotes: resolutionNotes.trim() }) }, API_BASE)) },
+  async reject(id: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim()) throw new ApiError('A rejection reason is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }, API_BASE)) },
 }
 
 export const visitorsApi = {
