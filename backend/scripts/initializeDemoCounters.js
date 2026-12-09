@@ -2,20 +2,24 @@
 
 const mongoose = require('mongoose');
 
-const DEMO_URI = 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs';
+const DEMO_URIS = Object.freeze({
+    hms_demo: 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs',
+    hms_demo_v2: 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs'
+});
+const DEMO_URI = DEMO_URIS.hms_demo;
+const DEMO_DATABASES = Object.freeze(Object.keys(DEMO_URIS));
 
 const validateDemoCounterConfiguration = (env = process.env) => {
     if (env.NODE_ENV !== 'test' || env.APPLICATIONS_ENABLED !== 'false') {
         throw new Error('Demo counter initialization requires NODE_ENV=test and APPLICATIONS_ENABLED=false.');
     }
-    if (env.HMS_DEMO_COUNTER_URI !== DEMO_URI) {
-        throw new Error('HMS_DEMO_COUNTER_URI must exactly identify the isolated hms_demo database.');
-    }
-    return Object.freeze({ uri: DEMO_URI, database: 'hms_demo', host: '127.0.0.1', port: 27018, replicaSet: 'hmsTestRs' });
+    const database = Object.keys(DEMO_URIS).find((name) => DEMO_URIS[name] === env.HMS_DEMO_COUNTER_URI);
+    if (!database) throw new Error('HMS_DEMO_COUNTER_URI must exactly identify an explicitly approved isolated demo database.');
+    return Object.freeze({ uri: DEMO_URIS[database], database, host: '127.0.0.1', port: 27018, replicaSet: 'hmsTestRs' });
 };
 
-const verifyDemoTopology = async (connection) => {
-    if (!connection?.db || connection.name !== 'hms_demo' || connection.host !== '127.0.0.1'
+const verifyDemoTopology = async (connection, database = 'hms_demo') => {
+    if (!DEMO_DATABASES.includes(database) || !connection?.db || connection.name !== database || connection.host !== '127.0.0.1'
         || Number(connection.port) !== 27018 || typeof connection.startSession !== 'function') {
         throw new Error('Connected database identity does not match the isolated demo target.');
     }
@@ -54,8 +58,8 @@ const verifyEmptyDemoBaseline = async (db) => {
     return names;
 };
 
-const initializeDemoCounters = async ({ connection = mongoose.connection } = {}) => {
-    await verifyDemoTopology(connection);
+const initializeDemoCounters = async ({ connection = mongoose.connection, database = 'hms_demo' } = {}) => {
+    await verifyDemoTopology(connection, database);
     const db = connection.db;
     await require('../utils/identityMigration').verifyIdentityDatabaseReadiness({ db });
     const names = await verifyEmptyDemoBaseline(db);
@@ -95,14 +99,14 @@ const initializeDemoCounters = async ({ connection = mongoose.connection } = {})
             if (!failure) failure = error;
             else failure.message += ' The counter transaction session also failed to close.';
         }
-        if (failure) throw new Error('Demo counter initialization failed; inspect hms_demo read-only before retrying.');
+        if (failure) throw new Error(`Demo counter initialization failed for ${database}; inspect it read-only before retrying.`);
     }
 
     const counters = await counterCollection.find({ _id: { $in: ['payment', 'maintenance'] } }, {
         projection: { _id: 1, sequence: 1 }
     }).sort({ _id: 1 }).toArray();
     if (counters.length !== 2 || !counters.every((item) => Number.isSafeInteger(item.sequence) && item.sequence >= 0)) {
-        throw new Error('Demo counter verification failed; stop and inspect hms_demo read-only.');
+        throw new Error(`Demo counter verification failed for ${database}; stop and inspect it read-only.`);
     }
     await require('../config/databaseReadiness').verifyIdentifierCounterReadiness();
     return Object.freeze({ initialized: existing.length === 0, counters });
@@ -117,7 +121,7 @@ const main = async (env = process.env) => {
         serverSelectionTimeoutMS: 10_000, connectTimeoutMS: 5_000, socketTimeoutMS: 30_000
     });
     try {
-        const result = await initializeDemoCounters({ connection: mongoose.connection });
+        const result = await initializeDemoCounters({ connection: mongoose.connection, database: target.database });
         process.stdout.write(`${JSON.stringify({ target: 'demo', database: target.database, ...result }, null, 2)}\n`);
         return result;
     } finally {
@@ -132,4 +136,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { DEMO_URI, initializeDemoCounters, main, validateDemoCounterConfiguration, verifyDemoTopology };
+module.exports = { DEMO_URI, DEMO_URIS, initializeDemoCounters, main, validateDemoCounterConfiguration, verifyDemoTopology };
