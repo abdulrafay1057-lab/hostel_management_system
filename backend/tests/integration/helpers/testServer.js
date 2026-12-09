@@ -143,6 +143,7 @@ const withTestServer = async (work) => {
                 if (methodUpper === 'POST' && pathname === '/api/transfers') track('TransferRequest', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/visitors') track('VisitorVisit', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/notices') track('Notice', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/complaints') track('Complaint', responseData?._id);
                 if (methodUpper === 'POST' && /^\/api\/renewals\/[a-f\d]{24}\/(?:approve|reject|cancel)$/i.test(pathname)) fixtures.trackResource(pathname.split('/')[3]);
                 for (const resourceId of [responseData?.transactionId, responseData?.ticketId, responseData?.applicationReference]) {
                     if (resourceId !== undefined && resourceId !== null) fixtures.trackResource(resourceId);
@@ -177,6 +178,8 @@ const withTestServer = async (work) => {
                 if (allotmentMutation) fixtures.trackResource(allotmentMutation[1]);
                 const visitorMutation = pathname.match(/^\/api\/visitors\/([a-f\d]{24})\/(?:check-in|check-out|deny|cancel)$/i);
                 if (visitorMutation) fixtures.trackResource(visitorMutation[1]);
+                const complaintMutation = pathname.match(/^\/api\/complaints\/([a-f\d]{24})\/(?:respond|cancel|accept-resolution|reopen|assign|start|request-information|internal-notes|resolve|reject)$/i);
+                if (complaintMutation) fixtures.trackResource(complaintMutation[1]);
                 const bedMutation = pathname.match(/^\/api\/beds\/([a-f\d]{24})(?:\/maintenance|\/archive)$/i);
                 if (bedMutation) fixtures.trackResource(bedMutation[1]);
                 const roomMutation = pathname.match(/^\/api\/rooms\/([a-f\d]{24})(?:\/archive)?$/i);
