@@ -39,6 +39,7 @@ export const routeRules: Record<string, AuthUserRole[]> = {
   '/applications': ['admin', 'warden', 'office_staff'],
   '/renewals': ['admin', 'warden', 'office_staff', 'student'],
   '/transfers': ['admin', 'warden', 'office_staff', 'student'],
+  '/visitors': ['admin', 'warden', 'office_staff', 'security_staff', 'student'],
 }
 
 export const ROLE_NAVIGATION = {
@@ -55,6 +56,7 @@ export const ROLE_NAVIGATION = {
     { to: '/applications', label: 'Applications', icon: 'users' },
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
+    { to: '/visitors', label: 'Visitors', icon: 'users' },
   ],
   warden: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -66,6 +68,7 @@ export const ROLE_NAVIGATION = {
     { to: '/applications', label: 'Applications', icon: 'users' },
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
+    { to: '/visitors', label: 'Visitors', icon: 'users' },
   ],
   office_staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -77,6 +80,7 @@ export const ROLE_NAVIGATION = {
     { to: '/applications', label: 'Applications', icon: 'users' },
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
+    { to: '/visitors', label: 'Visitors', icon: 'users' },
   ],
   staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -95,8 +99,11 @@ export const ROLE_NAVIGATION = {
     { to: '/maintenance', label: 'My Maintenance', icon: 'wrench' },
     { to: '/renewals', label: 'My Renewals', icon: 'info' },
     { to: '/transfers', label: 'My Transfers', icon: 'refresh' },
+    { to: '/visitors', label: 'My Visitors', icon: 'users' },
   ],
-  security_staff: [],
+  security_staff: [
+    { to: '/visitors', label: 'Visitors', icon: 'users' },
+  ],
   university_management: [],
 } satisfies Record<AuthUserRole, { to: string; label: string; icon: string }[]>
 
