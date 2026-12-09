@@ -14,11 +14,13 @@ const TARGETS = Object.freeze({
     development: Object.freeze({ host: '127.0.0.1', port: 27017, database: 'hostel_management_system', replicaSet: 'hmsDevRs', nodeEnv: 'development' }),
     integration: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_test_integration', replicaSet: 'hmsTestRs', nodeEnv: 'test' }),
     rehearsal: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_test_identity_migration', replicaSet: 'hmsTestRs', nodeEnv: 'test' }),
-    demo: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_demo', replicaSet: 'hmsTestRs', nodeEnv: 'test' })
+    demo: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_demo', replicaSet: 'hmsTestRs', nodeEnv: 'test' }),
+    demo_v2: Object.freeze({ host: '127.0.0.1', port: 27018, database: 'hms_demo_v2', replicaSet: 'hmsTestRs', nodeEnv: 'test' })
 });
+const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2']);
 const IDENTITY_MIGRATION_ID = 'canonical-identity-v1';
 const MAX_TRANSACTION_WRITES = 10_000;
-const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests' });
+const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits' });
 const APPLICATION_COLLECTION = 'hostelapplications';
 const CLAIM_COLLECTION = 'identityclaims';
 const METADATA_COLLECTION = 'identitymigrationmetadata';
@@ -46,7 +48,7 @@ const validateTarget = ({ targetName, mode, uri, env = process.env, confirmation
     if (initializeEmpty && mode !== 'apply') fail('Empty identity bootstrap is available only with explicit apply mode.');
     if (mode === 'apply') {
         const expected = `${targetName.toUpperCase()}:${target.database}`;
-        if (targetName === 'demo') {
+        if (EMPTY_DEMO_TARGETS.includes(targetName)) {
             if (confirmations.target !== expected || confirmations.demoBootstrap !== true || !initializeEmpty
                 || confirmations.empty !== `${expected}:EMPTY` || confirmations.quiescent !== true
                 || confirmations.applicationTrafficDisabled !== true || env.APPLICATIONS_ENABLED !== 'false') {
