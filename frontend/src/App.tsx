@@ -21,6 +21,7 @@ import PublicApplications from './pages/PublicApplications'
 import Applications, { ApplicationDetail } from './pages/Applications'
 import Renewals from './pages/Renewals'
 import Transfers from './pages/Transfers'
+import Visitors from './pages/Visitors'
 
 function AppContent({ raw }: { raw: string }) {
   const { user, loading } = useAuth()
@@ -65,6 +66,7 @@ function AppContent({ raw }: { raw: string }) {
   else if (parts[0] === 'activity') page = <Activity />
   else if (parts[0] === 'renewals' && parts.length === 1) page = <Renewals />
   else if (parts[0] === 'transfers' && parts.length === 1) page = <Transfers />
+  else if (parts[0] === 'visitors' && parts.length === 1) page = <Visitors />
   else if (parts[0] === 'applications') {
     if (parts.length === 1) page = <Applications key={qs} query={new URLSearchParams(qs)} />
     else if (parts.length === 2) page = <ApplicationDetail key={parts[1]} id={parts[1]} returnTo={new URLSearchParams(qs).get('return') ?? undefined} />
