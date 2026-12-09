@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, PageHeader, StatCard } from '../components/ui'
 import { useStudents } from '../lib/students-context'
-import { activityApi, checkInApi, maintenanceApi, paymentsApi, roomsApi, type ActivityItem, type CheckInRecord, type Payment, type Room, type Ticket } from '../lib/api'
+import { activityApi, checkInApi, maintenanceApi, paymentsApi, roomsApi, noticesApi, type ActivityItem, type CheckInRecord, type Payment, type Room, type Ticket, type Notice } from '../lib/api'
 import { money } from '../lib/sample'
 import { useAuth } from '../lib/auth-context'
 import { formatCampusTimestamp } from '../lib/dates'
@@ -30,6 +30,8 @@ export default function Dashboard() {
   const [activity, setActivity] = useState<ActivityItem[]>([])
   const [activityError, setActivityError] = useState('')
   const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
+  const [recentNotices, setRecentNotices] = useState<Notice[]>([])
+  const [noticesError, setNoticesError] = useState('')
   const [loadState, setLoadState] = useState({ rooms: 'loading', payments: 'loading', maintenance: 'loading', checkIns: 'loading', activity: 'loading' } as Record<string, 'loading' | 'loaded' | 'error'>)
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
 
@@ -77,6 +79,10 @@ export default function Dashboard() {
     }
   }, [user?.role])
   useEffect(() => { void loadData() }, [loadData])
+  useEffect(() => {
+    if (user?.role !== 'student') return
+    void noticesApi.list(1, 3).then((result) => setRecentNotices(result.data)).catch((e) => setNoticesError(e instanceof Error ? e.message : 'Notices could not be loaded.'))
+  }, [user?.role])
 
   const dataValue = (key: string, value: string | number) => loadState[key] === 'loading' ? '…' : loadState[key] === 'error' ? 'Unavailable' : String(value)
   const failedData = Object.entries(loadErrors).filter(([key]) => key !== 'activity')
@@ -105,6 +111,9 @@ export default function Dashboard() {
         </div>
         {failedData.length > 0 && <Alert tone="error" title="Some dashboard data could not be loaded" action={<Button size="sm" variant="secondary" onClick={() => void loadData()}>Retry</Button>}>{failedData.map(([key, message]) => <p key={key}>{key === 'checkIns' ? 'Check-in history' : key}: {message}</p>)}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2">
+          <Card title="Recent notices" action={<Button size="sm" variant="ghost" onClick={() => (location.hash = '/notices')}>View all</Button>}>
+            {noticesError ? <p role="alert" className="text-sm text-red-700">Notices could not be loaded.</p> : recentNotices.length ? <ul className="space-y-3">{recentNotices.map((notice) => <li key={notice._id}><p className="font-semibold">{notice.title}</p><p className="line-clamp-2 whitespace-pre-wrap text-sm text-muted">{notice.body}</p></li>)}</ul> : <p className="text-sm text-muted">No active notices.</p>}
+          </Card>
           <Card title="Room">
             <p className="text-sm text-muted">{loadState.rooms === 'error' ? 'Room assignment could not be loaded.' : loadState.rooms === 'loading' ? 'Loading room assignment…' : rooms[0] ? `${rooms[0].type} · Floor ${rooms[0].floor}` : 'No room is currently assigned to your account.'}</p>
             <Button className="mt-4" variant="secondary" onClick={() => (location.hash = '/rooms')}>View my room</Button>
