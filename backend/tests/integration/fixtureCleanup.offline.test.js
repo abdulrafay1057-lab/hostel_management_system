@@ -56,6 +56,7 @@ test('operational fixture cleanup filters are restricted to tracked Student, Use
         CheckInRecord: { $or: [{ studentId: { $in: [studentId] } }, { roomNumber: { $in: [roomNumber] } }] },
         MaintenanceTicket: { $or: [{ studentId: { $in: [studentId] } }, { room: { $in: [roomNumber] } }] },
         RegistrationCode: { $or: [{ studentId: { $in: [studentId] } }, { createdBy: { $in: [userId] } }] },
-        HostelApplication: { studentId: { $in: [studentId] } }
+        HostelApplication: { studentId: { $in: [studentId] } },
+        VisitorVisit: { studentId: { $in: [studentId] } }
     });
 });
