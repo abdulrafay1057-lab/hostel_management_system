@@ -246,7 +246,7 @@ test('fixture cleanup discovers API-style canonical Beds and Allotments after an
     });
 });
 
-test('required unique indexes can be prepared and verified in the guarded test database', { timeout: 120_000 }, async () => {
+test('required indexes can be prepared and verified in the guarded test database', { timeout: 120_000 }, async () => {
     await database.withTestDatabase(async ({ db }) => {
         const prepared = await database.prepareRequiredIndexes(db);
         assert.equal(prepared.ready, true);
