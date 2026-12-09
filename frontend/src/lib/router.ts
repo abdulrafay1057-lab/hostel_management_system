@@ -40,6 +40,7 @@ export const routeRules: Record<string, AuthUserRole[]> = {
   '/renewals': ['admin', 'warden', 'office_staff', 'student'],
   '/transfers': ['admin', 'warden', 'office_staff', 'student'],
   '/visitors': ['admin', 'warden', 'office_staff', 'security_staff', 'student'],
+  '/notices': [...AUTH_USER_ROLES],
 }
 
 export const ROLE_NAVIGATION = {
@@ -57,6 +58,7 @@ export const ROLE_NAVIGATION = {
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'Visitors', icon: 'users' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
   warden: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -69,6 +71,7 @@ export const ROLE_NAVIGATION = {
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'Visitors', icon: 'users' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
   office_staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -81,6 +84,7 @@ export const ROLE_NAVIGATION = {
     { to: '/renewals', label: 'Renewals', icon: 'info' },
     { to: '/transfers', label: 'Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'Visitors', icon: 'users' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
   staff: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -89,6 +93,7 @@ export const ROLE_NAVIGATION = {
     { to: '/checkin', label: 'Check-in / out', icon: 'door' },
     { to: '/payments', label: 'Payments', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
   student: [
     { to: '/', label: 'Dashboard', icon: 'dashboard' },
@@ -100,11 +105,13 @@ export const ROLE_NAVIGATION = {
     { to: '/renewals', label: 'My Renewals', icon: 'info' },
     { to: '/transfers', label: 'My Transfers', icon: 'refresh' },
     { to: '/visitors', label: 'My Visitors', icon: 'users' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
   security_staff: [
     { to: '/visitors', label: 'Visitors', icon: 'users' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
   ],
-  university_management: [],
+  university_management: [{ to: '/notices', label: 'Notices', icon: 'info' }],
 } satisfies Record<AuthUserRole, { to: string; label: string; icon: string }[]>
 
 export const navigationForRole = (role: string | undefined) => isAuthUserRole(role) ? ROLE_NAVIGATION[role] : []
