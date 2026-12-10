@@ -38,7 +38,7 @@ function AppContent({ raw }: { raw: string }) {
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas text-sm font-medium text-muted">
-        Loading Harbor HMS…
+        Loading QAU HMS…
       </div>
     )
   }
