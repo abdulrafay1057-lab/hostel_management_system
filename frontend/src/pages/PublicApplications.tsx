@@ -118,7 +118,7 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
       <header className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
         <a href="#/apply" onClick={(event) => { event.preventDefault(); if (!receipt || window.confirm('Your one-time access secret is visible. Leave this page only after saving it. Continue?')) onNavigate('/apply') }} className="flex items-center gap-3 text-ink">
           <span className="grid size-12 place-items-center rounded-2xl bg-brand-700 text-white"><Icon name="home" className="size-7" /></span>
-          <span><strong className="block text-lg font-extrabold">Harbor HMS</strong><span className="text-sm text-muted">Hostel application portal</span></span>
+          <span><strong className="block text-lg font-extrabold">QAU HMS</strong><span className="text-sm text-muted">Hostel application portal</span></span>
         </a>
         <PortalNav mode={mode} hasReceipt={!!receipt} onNavigate={onNavigate} />
       </header>
@@ -184,7 +184,7 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
         {!tracking && !application && !trackingError && <p className="mt-4 text-sm text-muted">Your reference and secret are sent in a protected request body. They are not added to the page URL or saved by this portal.</p>}
         <p className="mt-4 text-sm text-muted">If you lose the access secret, contact authorized hostel administration for identity-verified recovery. There is no public reset using email or registration number alone.</p>
       </>}
-      <footer className="mt-8 text-center text-xs text-muted">Harbor HMS · Public application services may be temporarily unavailable while institutional readiness is completed.</footer>
+      <footer className="mt-8 text-center text-xs text-muted">QAU HMS · Public application services may be temporarily unavailable while institutional readiness is completed.</footer>
     </div>
   </main>
 }
