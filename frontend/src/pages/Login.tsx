@@ -56,8 +56,8 @@ export default function Login() {
           <span className="grid size-14 place-items-center rounded-2xl bg-brand-700 text-white shadow-md">
             <Icon name="home" className="size-8" />
           </span>
-          <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-ink">Harbor HMS</h1>
-          <p className="mt-1 text-sm text-muted">Hostel Management System</p>
+          <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-ink">QAU HMS</h1>
+          <p className="mt-1 text-sm text-muted">Quaid-i-Azam University Hostel Management System</p>
           <nav className="mt-3 flex gap-4 text-sm font-semibold text-brand-700" aria-label="Public application links">
             <a href="#/apply">Apply for accommodation</a>
             <a href="#/track-application">Track application</a>
