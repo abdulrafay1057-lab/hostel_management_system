@@ -150,7 +150,7 @@ export default function Payments() {
           </Field>
           <Field label="Description" required>{(p) => <Input {...p} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />}</Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Amount ($)" required>{(p) => <Input {...p} type="number" min="1" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />}</Field>
+            <Field label="Amount (Rs.)" required hint="Pakistani Rupees (PKR).">{(p) => <Input {...p} type="number" min="1" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />}</Field>
             <Field label="Date" required>{(p) => <Input {...p} type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />}</Field>
           </div>
           <Field label="Status" required>{(p) => <Select {...p} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as Payment['status'] })}><option>Paid</option><option>Upcoming</option><option>Overdue</option></Select>}</Field>
