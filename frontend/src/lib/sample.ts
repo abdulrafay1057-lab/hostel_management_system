@@ -37,14 +37,14 @@ export const sampleTickets: Ticket[] = [
 
 export const sampleActivity = [
   { text: 'Room 102 bed B assigned to a new resident', time: '12 min ago', tone: 'brand' },
-  { text: 'Payment of $450 received for Rent, June', time: '1 hr ago', tone: 'green' },
+  { text: 'Payment of Rs. 450 received for Rent, June', time: '1 hr ago', tone: 'green' },
   { text: 'Maintenance request MR-31 marked In progress', time: '3 hr ago', tone: 'amber' },
   { text: 'Check-out processed for room 201', time: 'Yesterday', tone: 'slate' },
   { text: 'Reminder sent for 2 overdue payments', time: 'Yesterday', tone: 'red' },
 ]
 
 export const departments = ['Computer Science', 'Engineering', 'Business', 'Medicine', 'Law', 'Arts & Humanities', 'Natural Sciences', 'Other']
-export const money = (n: number) => '$' + n.toLocaleString()
+export const money = (n: number) => `Rs. ${new Intl.NumberFormat('en-PK', { maximumFractionDigits: 2 }).format(n)}`
 export const fmtDate = (d: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return 'Date unavailable'
   const date = new Date(`${d}T00:00:00.000Z`)
