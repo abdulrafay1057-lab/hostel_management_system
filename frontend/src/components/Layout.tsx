@@ -42,8 +42,8 @@ function Brand() {
     <a href="#/" className="flex items-center gap-3 px-1 text-white">
       <span className="grid size-10 place-items-center rounded-xl bg-white text-brand-700"><Icon name="home" className="size-6" /></span>
       <span className="leading-tight">
-        <span className="block text-base font-extrabold">Harbor HMS</span>
-        <span className="block text-xs text-brand-200">Hostel management</span>
+        <span className="block text-base font-extrabold">QAU HMS</span>
+        <span className="block text-xs text-brand-200">Quaid-i-Azam University Hostel Management System</span>
       </span>
     </a>
   )
@@ -108,7 +108,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
         <Brand />
         <Nav path={path} role={user?.role} />
         <div className="mt-auto rounded-lg bg-white/10 p-3 text-xs text-brand-100">
-          <p className="font-semibold text-white">Harbor HMS v1.0</p>
+          <p className="font-semibold text-white">QAU HMS v1.0</p>
           <p className="mt-0.5 text-brand-200">Connected to MongoDB</p>
         </div>
       </aside>
