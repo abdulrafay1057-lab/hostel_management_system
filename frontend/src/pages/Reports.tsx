@@ -104,7 +104,7 @@ export default function Reports() {
             <Button variant="secondary" onClick={() => downloadCsv('rooms-report.csv', ['Room', 'Type', 'Floor', 'Capacity', 'Occupied', 'Unavailable', 'Status', 'Occupants'], rooms.map((r) => [r.number, r.type, r.floor, r.capacity, r.occupied, r.unavailable, r.status, r.occupants?.join('; ') ?? '']))}>
               Export rooms ({rooms.length})
             </Button>
-            <Button variant="secondary" onClick={() => downloadCsv('payments-report.csv', ['Transaction ID', 'Student', 'Reg No', 'Description', 'Amount', 'Date', 'Status'], payments.map((p) => [p.id, p.student, p.reg, p.description, p.amount, p.date, p.status]))}>
+            <Button variant="secondary" onClick={() => downloadCsv('payments-report.csv', ['Transaction ID', 'Student', 'Reg No', 'Description', 'Amount (PKR)', 'Date', 'Status'], payments.map((p) => [p.id, p.student, p.reg, p.description, p.amount, p.date, p.status]))}>
               Export payments ({payments.length})
             </Button>
             <Button variant="secondary" onClick={() => downloadCsv('maintenance-report.csv', ['Ticket ID', 'Room', 'Issue', 'Priority', 'Date', 'Status'], tickets.map((t) => [t.id, t.room, t.issue, t.priority, t.date, t.status]))}>
