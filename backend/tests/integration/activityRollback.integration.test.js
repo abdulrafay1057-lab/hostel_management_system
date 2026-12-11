@@ -12,7 +12,13 @@ const CASE_TIMEOUT_MS = 90_000;
 
 test('real HTTP Activity history, transactional rollback, and database integrity', { timeout: 900_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, db, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const { hashRegistrationCode } = require('../../utils/registrationCode');
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const ownedStudentIds = new Set();
@@ -241,7 +247,7 @@ test('real HTTP Activity history, transactional rollback, and database integrity
             }));
 
             assert.equal(observedConsumedAndCreated, true);
-            assert.equal(failed.status, 500);
+            assert.equal(failed.status, 503, 'registration fails closed when required Activity persistence is unavailable');
             assert.equal(JSON.stringify(failed.body).includes('controlled failure'), false);
             const persistedCode = await models.RegistrationCode.findById(codeRecord._id).lean();
             assert.equal(persistedCode.consumedAt, null, 'The real transaction must roll back code consumption.');
