@@ -142,7 +142,23 @@ const completeIndexCollections = () => ({
         { key: { status: 1, createdAt: -1, _id: -1 } },
         { key: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 } }
     ]),
-    Payment: indexCollection([{ key: { transactionId: 1 }, unique: true }]),
+    AcademicSession: indexCollection([
+        { key: { name: 1 }, unique: true },
+        { key: { status: 1 }, unique: true, partialFilterExpression: { status: 'Active' } }
+    ]),
+    FeeStructure: indexCollection([{ key: { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 } }]),
+    FeeLiability: indexCollection([
+        { key: { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, unique: true },
+        { key: { studentId: 1, dueDate: 1, _id: -1 } },
+        { key: { academicSessionId: 1, dueDate: 1, _id: -1 } }
+    ]),
+    Payment: indexCollection([
+        { key: { transactionId: 1 }, unique: true },
+        { key: { idempotencyKey: 1 }, unique: true, partialFilterExpression: { recordType: 'fee_settlement' } },
+        { key: { bankReferenceNormalized: 1 }, unique: true, partialFilterExpression: { recordType: 'fee_settlement', bankReferenceNormalized: { $type: 'string' } } },
+        { key: { studentId: 1, recordType: 1, createdAt: -1, _id: -1 } },
+        { key: { feeLiabilityId: 1, createdAt: -1, _id: -1 } }
+    ]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
 
@@ -718,14 +734,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all twenty-three required index definitions without creating indexes', async () => {
+test('index readiness accepts all thirty-three required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 23);
+    assert.equal(REQUIRED_INDEXES.length, 33);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -1937,12 +1953,12 @@ test('payment creation maps unexpected lookup and persistence failures to saniti
 });
 
 test('payment status update rejects malformed ObjectIds before querying and keeps valid missing IDs at 404', async () => {
-    const originals = { find: Payment.findByIdAndUpdate, activity: Activity.create };
+    const originals = { find: Payment.findOneAndUpdate, activity: Activity.create };
     let queries = 0;
     let updateCall;
     let activityCalls = 0;
     const updatedPayment = { _id: new mongoose.Types.ObjectId(), transactionId: 'TX-original' };
-    Payment.findByIdAndUpdate = async (...args) => {
+    Payment.findOneAndUpdate = async (...args) => {
         queries += 1;
         updateCall = args;
         return queries === 1 ? null : updatedPayment;
@@ -1968,12 +1984,12 @@ test('payment status update rejects malformed ObjectIds before querying and keep
         }, valid);
         assert.equal(valid.statusCode, 200);
         assert.equal(queries, 2);
-        assert.equal(updateCall[0], id);
+        assert.deepEqual(updateCall[0], { _id: id, recordType: { $ne: 'fee_settlement' } });
         assert.deepEqual(updateCall[1], { status: 'Paid' });
         assert.deepEqual(updateCall[2], { new: true, runValidators: true });
         assert.equal(activityCalls, 1);
     } finally {
-        Payment.findByIdAndUpdate = originals.find;
+        Payment.findOneAndUpdate = originals.find;
         Activity.create = originals.activity;
     }
 });
@@ -2579,6 +2595,12 @@ test('missing identifier counter fails safely without a count fallback', async (
             return true;
         });
         assert.equal(allocationCalls, 1);
+        const transientConflict = Object.assign(new Error('write conflict detail'), { code: 112 });
+        IdentifierCounter.findOneAndUpdate = async () => { throw transientConflict; };
+        await assert.rejects(allocateIdentifier('payment', { session: { marker: 'retryable' } }), (error) => {
+            assert.equal(error, transientConflict, 'retryable write conflicts reach withTransaction unchanged');
+            return true;
+        });
         IdentifierCounter.findOneAndUpdate = async () => { throw new Error('internal database detail'); };
         await assert.rejects(allocateIdentifier('payment'), (error) => {
             assert.equal(error.code, 'IDENTIFIER_COUNTER_UNAVAILABLE');
