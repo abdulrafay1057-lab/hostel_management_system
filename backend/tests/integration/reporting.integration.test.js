@@ -10,7 +10,13 @@ const summary = (response) => JSON.stringify({ status: response.status, body: re
 
 test('reporting HTTP endpoints reconcile canonical finance and operational records safely', { timeout: 900_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const unique = (prefix) => database.uniqueTestIdentifier(`report-${prefix}`);
         const passwordHash = await hashPassword('Reporting-integration-password-2026');
         const actors = {};
