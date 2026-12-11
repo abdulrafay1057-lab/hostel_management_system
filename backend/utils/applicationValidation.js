@@ -123,6 +123,7 @@ const toReviewerApplication = (application) => {
     return {
         ...applicantView,
         reviewedBy: value.reviewedBy,
+        academicSessionId: value.academicSessionId,
         decidedBy: value.decidedBy,
         identityVerifiedBy: value.identityVerifiedBy,
         identityVerifiedAt: value.identityVerifiedAt,
