@@ -31,6 +31,12 @@ test('renewal HTTP workflow enforces ownership, decisions, transactional extensi
             actorIds.push(user._id);
             tokens[role] = signToken({ id: String(user._id), role });
         }
+        const activeSession = await fixtures.create('AcademicSession', {
+            name: 'Fall 2026', semester: 'Fall', year: 2026,
+            startDate: new Date('2026-08-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+            status: 'Active', submissionFence: 0, createdBy: actors.admin._id, updatedBy: actors.admin._id,
+            activatedBy: actors.admin._id, activatedAt: new Date('2026-08-01T00:00:00.000Z')
+        });
 
         const student = await fixtures.create('Student', {
             name: 'Renewal Fixture Student', registrationNumber: unique('renewal-student'),
@@ -94,6 +100,7 @@ test('renewal HTTP workflow enforces ownership, decisions, transactional extensi
         expect(first, 201, 'Student submits renewal for own active allotment');
         const firstId = first.body.data._id;
         fixtures.track('RenewalRequest', firstId);
+        assert.equal(String(first.body.data.academicSessionId), String(activeSession._id));
         assert.equal(String(first.body.data.studentId), String(student._id));
         assert.equal(String(first.body.data.allotmentId), String(allotment._id));
         expect(await call(`/api/renewals/${firstId}`, { token: tokens.otherStudent }), 404, 'Student cannot view another Student request');
@@ -142,6 +149,8 @@ test('renewal HTTP workflow enforces ownership, decisions, transactional extensi
         expect(approved, 200, 'Admin approves renewal');
         const afterApproval = await models.Allotment.findById(allotment._id).lean();
         assert.equal(afterApproval.accommodationEndDate.toISOString(), '2028-06-30T00:00:00.000Z');
+        assert.equal(String(afterApproval.academicSessionId), String(activeSession._id),
+            'renewal approval propagates the request’s original Active session reference');
         assert.equal(String(afterApproval.bedId), String(before.bedId));
         assert.equal(String(afterApproval.roomId), String(before.roomId));
 
