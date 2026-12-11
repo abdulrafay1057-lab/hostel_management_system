@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getToken, publicApplicationsApi, registerUnauthorizedHandler, setToken } from '../src/lib/api.ts'
-import { applicationErrorMessage, applicationStatusDescription, createRequestEpoch, createSubmissionLock, toApplicationInput, validateApplicationDraft } from '../src/lib/publicApplications.ts'
+import { academicSessionsApi, getToken, publicApplicationsApi, registerUnauthorizedHandler, setToken } from '../src/lib/api.ts'
+import { applicationErrorMessage, applicationStatusDescription, canSubmitPublicApplication, createRequestEpoch, createSubmissionLock, toApplicationInput, validateApplicationDraft } from '../src/lib/publicApplications.ts'
 import { isPublicApplicationRoute, routeAccess } from '../src/lib/router.ts'
 
 const storage = new Map()
@@ -16,20 +16,37 @@ const validReference = `HMA-${'A'.repeat(32)}`
 const validSecret = `hmsa_v1.${'A'.repeat(43)}`
 const validDraft = {
   applicantName: '  A Student  ', registrationNumber: ' Reg-001 ', email: 'APPLICANT@example.test', phone: '+92 300 0000000',
-  department: 'Computer Science', sessionTerm: 'Fall', sessionYear: '2027',
+  department: 'Computer Science',
 }
 
-test('public application draft mirrors backend required fields and session policy', () => {
+test('public application draft uses the authoritative session supplied by the session service', () => {
   assert.deepEqual(validateApplicationDraft(validDraft), {})
-  assert.deepEqual(toApplicationInput(validDraft), {
+  assert.deepEqual(toApplicationInput(validDraft, 'Fall 2027'), {
     applicantName: 'A Student', registrationNumber: 'Reg-001', email: 'applicant@example.test', phone: '+92 300 0000000',
     department: 'Computer Science', academicSession: 'Fall 2027',
   })
-  assert.equal('preferredHostelId' in toApplicationInput(validDraft), false)
+  assert.equal('preferredHostelId' in toApplicationInput(validDraft, 'Fall 2027'), false)
   assert.equal(validateApplicationDraft({ ...validDraft, registrationNumber: 'R-1/ABC' }).registrationNumber, undefined)
-  assert.ok(validateApplicationDraft({ ...validDraft, sessionTerm: 'Winter' }).sessionTerm)
-  assert.ok(validateApplicationDraft({ ...validDraft, sessionYear: '999' }).sessionYear)
   assert.ok(validateApplicationDraft({ ...validDraft, applicantName: 'x'.repeat(121) }).applicantName)
+})
+
+test('public submission remains disabled until an Active session is loaded', () => {
+  assert.equal(canSubmitPublicApplication(true, 'Fall 2027'), false)
+  assert.equal(canSubmitPublicApplication(false, null), false)
+  assert.equal(canSubmitPublicApplication(false, undefined), false)
+  assert.equal(canSubmitPublicApplication(false, 'Fall 2027'), true)
+})
+
+test('public current-session request uses the minimal unauthenticated read endpoint', async () => {
+  let seen
+  globalThis.fetch = async (url, init) => {
+    seen = { url: String(url), init }
+    return response(200, { success: true, data: { _id: '0123456789abcdef01234567', name: 'Spring 2027', semester: 'Spring', year: 2027, startDate: '2027-01-01T00:00:00.000Z', endDate: '2027-06-30T00:00:00.000Z', status: 'Active' } })
+  }
+  const session = await academicSessionsApi.current()
+  assert.equal(session.name, 'Spring 2027')
+  assert.equal(seen.url, 'http://localhost:5000/api/academic-sessions/current')
+  assert.equal(seen.init.headers.Authorization, undefined)
 })
 
 test('public routes are available without an authenticated role and are exact route matches', () => {
@@ -51,11 +68,11 @@ test('submission uses exact public endpoint/body and does not attach or invalida
     return response(201, { success: true, message: 'Saved once.', applicationReference: validReference, accessSecret: validSecret, status: 'Pending', submittedAt: '2026-12-07T00:00:00.000Z' })
   }
   try {
-    const receipt = await publicApplicationsApi.submit({ ...toApplicationInput(validDraft), role: 'admin', studentId: 'forged-link', reviewNotes: ['unexpected'] })
+    const receipt = await publicApplicationsApi.submit({ ...toApplicationInput(validDraft, 'Fall 2027'), role: 'admin', studentId: 'forged-link', reviewNotes: ['unexpected'] })
     assert.equal(requestSeen.url, 'http://localhost:5000/api/applications')
     assert.equal(requestSeen.init.method, 'POST')
     assert.equal(requestSeen.init.headers.Authorization, undefined)
-    assert.deepEqual(JSON.parse(requestSeen.init.body), toApplicationInput(validDraft))
+    assert.deepEqual(JSON.parse(requestSeen.init.body), toApplicationInput(validDraft, 'Fall 2027'))
     assert.equal(receipt.accessSecret, validSecret)
     assert.equal(getToken(), 'unrelated-student-session')
     assert.equal([...storage.values()].includes(validSecret), false)
@@ -131,7 +148,7 @@ test('public tracking 401 uses generic error and never invalidates an unrelated 
 
 test('public receipt rejects malformed success payloads and maps disabled/rate-limited service responses', async () => {
   globalThis.fetch = async () => response(201, { success: true, applicationReference: 'malformed', accessSecret: 'secret' })
-  await assert.rejects(publicApplicationsApi.submit(toApplicationInput(validDraft)), (error) => error.status === 502)
+  await assert.rejects(publicApplicationsApi.submit(toApplicationInput(validDraft, 'Fall 2027')), (error) => error.status === 502)
   assert.match(applicationErrorMessage({ status: 503 }, 'submit'), /temporarily unavailable/)
   assert.match(applicationErrorMessage({ status: 429 }, 'track'), /Too many attempts/)
 })
@@ -156,7 +173,7 @@ test('public 403, 429, and 503 responses preserve the unrelated session', async 
 test('application creation does not automatically retry an uncertain server failure', async () => {
   let calls = 0
   globalThis.fetch = async () => { calls += 1; return response(500, { message: 'Server failure.' }) }
-  await assert.rejects(publicApplicationsApi.submit(toApplicationInput(validDraft)), (error) => error.status === 500)
+  await assert.rejects(publicApplicationsApi.submit(toApplicationInput(validDraft, 'Fall 2027')), (error) => error.status === 500)
   assert.equal(calls, 1)
   assert.match(applicationErrorMessage({ status: 500 }, 'submit'), /outcome could not be confirmed/)
 })
