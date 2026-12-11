@@ -43,6 +43,7 @@ const serializeAllotment = async (allotment) => {
         resolvedAt: allotment.resolvedAt || legacyResolutionActivity?.createdAt || null,
         releasedAt: allotment.releasedAt || null,
         academicSession: allotment.academicSession || null,
+        academicSessionId: allotment.academicSessionId || null,
         ...(allotment.accommodationEndDate !== undefined ? { accommodationEndDate: allotment.accommodationEndDate } : {})
     };
 };
