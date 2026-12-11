@@ -109,14 +109,15 @@ stream. See the official [`mongodump` reference](https://www.mongodb.com/docs/da
   `mongorestore --version`; do not install from mirrors. MongoDB documents
   Windows MSI Authenticode verification in its
   [package verification guide](https://www.mongodb.com/docs/database-tools/verify/windows/).
-- Use a verified `age` executable and a public recipient from the designated
-  recovery key custodian. Keep the matching private identity outside the
-  backup directory and repository, protected by a restricted Windows ACL, and
-  retain a separately protected recovery copy. Verify that the custodian can
-  recover the identity before relying on the recipient. Do not put a
-  passphrase, private identity, or password in command history, command-line
-  arguments, manifests, or logs. Never generate a permanent backup key as
-  part of the backup run.
+- Use a verified `age` executable and either (a) a public recipient from the
+  designated recovery key custodian, or (b) the interactive passphrase mode
+  below when the owner keeps the passphrase locally. For recipient mode, keep
+  the matching private identity outside the backup directory and repository,
+  protected by a restricted Windows ACL, and retain a separately protected
+  recovery copy. Verify that the custodian can recover the identity before
+  relying on the recipient. Do not put a passphrase, private identity, or
+  password in command history, command-line arguments, manifests, or logs.
+  Never generate a permanent backup key as part of the backup run.
 - In the PowerShell 5.1 synthetic test for this procedure, `age-keygen` emitted
   a “world-readable” warning even though the temporary identity's Windows ACL
   allowed only the current user, `SYSTEM`, and Administrators. The warning's
@@ -239,6 +240,60 @@ details. Record the exact target, UTC timestamp, tool versions, archive size,
 SHA-256, and the two native exit codes in a protected manifest. Hash the final
 encrypted archive again after it has been moved. A matching hash proves the
 file has not changed since hashing; it does not prove restorability.
+
+### Owner-controlled passphrase mode
+
+The same direct `BaseStream` byte-copy method is supported with `age` passphrase
+mode when a designated owner retains the passphrase. Run from an interactive,
+owner-controlled PowerShell console so `age -p -o <unique-file>.partial` can
+prompt locally. Do not pass the passphrase as an argument, environment
+variable, redirected input, script literal, or logged value. The only stream
+redirected to `age` standard input is the binary `mongodump --archive --gzip`
+output. Keep the `age` prompt attached to the local console; do not capture or
+publish prompt/error output. Check both native exit codes, reject any partial
+archive on failure, then hash and rename the completed ciphertext without
+overwriting an existing file. Restrict the destination directory and archive
+ACL to the backup operator, `SYSTEM`, and local Administrators, and protect the
+manifest with the same ACL. Retain the passphrase using the owner's approved
+private custody method; never place it in the backup directory or repository.
+
+For verification, the owner enters the passphrase again at the local `age`
+decryption prompt and streams decrypted bytes directly to a discard sink. A
+successful authentication and decryption proves the archive can be opened with
+that passphrase; it is not an isolated restore test. Record who performed that
+check and its exit status, without recording the passphrase. File-level age
+encryption protects the archive contents, but does not encrypt other files on
+the destination volume. If policy requires encrypted storage media, the
+destination must independently meet that requirement; a file ACL or encrypted
+archive is not evidence that the volume is encrypted.
+
+The owner-reported passphrase backup completed on 2026-12-11 used the
+PowerShell 5.1 binary-safe stream, reported `mongodump`, `age`, and authenticated
+decryption exit codes of zero. The archive's size, SHA-256, and restricted ACLs
+were independently verified and recorded in its protected manifest. Its
+manifest records that restore recovery has not been tested. These results
+apply only to the specific archive identified in that manifest, not to other
+backups.
+
+### Scoped demo storage exception
+
+For the single local `hms_demo_v2` completed-state index-preparation activity,
+the owner explicitly approved the verified age-encrypted archive with its
+restricted ACL as the backup prerequisite even though volume encryption was
+not verified. This exception is limited to that fictional demo and additive
+required-index preparation; it does not change the encrypted-storage
+requirement for development, integration, production, physical backups, or any
+other demo operation. The archive remains file-level encrypted ciphertext,
+and its successful decryption check is not a restore test. The migration guard
+requires the exact verified manifest hash and an explicit
+`--demo-file-encryption-exception-confirmed` flag.
+
+For I.4.4, the owner-confirmed final acceptance revalidated the approved
+`hms_demo_v2` archive and manifest checksums and the prior authenticated
+decryption result before guarded AuthSession index preparation. No new backup
+was created for that step, and the archive was not restored. The scoped
+exception does not establish restore recoverability or change backup policy
+for any other target.
 
 ### Authenticated restore verification
 
