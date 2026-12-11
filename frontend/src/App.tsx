@@ -24,6 +24,8 @@ import Transfers from './pages/Transfers'
 import Visitors from './pages/Visitors'
 import Notices from './pages/Notices'
 import Complaints from './pages/Complaints'
+import AcademicSessions from './pages/AcademicSessions'
+import Fees from './pages/Fees'
 
 function AppContent({ raw }: { raw: string }) {
   const { user, loading } = useAuth()
@@ -61,10 +63,12 @@ function AppContent({ raw }: { raw: string }) {
     else page = <StudentProfile id={parts[1]} />
   } else if (parts[0] === 'rooms') page = <Rooms />
   else if (parts[0] === 'payments') page = <Payments />
+  else if (parts[0] === 'fees' && parts.length === 1) page = <Fees />
   else if (parts[0] === 'maintenance') page = <Maintenance />
   else if (parts[0] === 'checkin') page = <CheckInOut />
   else if (parts[0] === 'reports') page = <Reports />
   else if (parts[0] === 'accounts') page = <AccountManagement />
+  else if (parts[0] === 'academic-sessions' && parts.length === 1) page = <AcademicSessions />
   else if (parts[0] === 'activity') page = <Activity />
   else if (parts[0] === 'renewals' && parts.length === 1) page = <Renewals />
   else if (parts[0] === 'transfers' && parts.length === 1) page = <Transfers />
