@@ -155,7 +155,7 @@ test('application model declares reference and secret uniqueness plus non-unique
         [{ studentId: 1 }, {}]
     ]);
     const { REQUIRED_INDEXES } = require('../config/indexReadiness');
-    assert.equal(REQUIRED_INDEXES.length, 33);
+    assert.equal(REQUIRED_INDEXES.length, 35);
     assert.equal(REQUIRED_INDEXES.filter((index) => index.model === 'AcademicSession').length, 2);
     assert.equal(REQUIRED_INDEXES.some((index) => index.model === 'HostelApplication'), false);
 });
