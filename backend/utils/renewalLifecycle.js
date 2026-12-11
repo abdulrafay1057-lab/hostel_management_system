@@ -5,7 +5,7 @@ const DECISION_ROLES = Object.freeze(['admin', 'warden']);
 
 const transitionError = (message, status) => Object.assign(new Error(message), { status });
 
-const validateRenewalSubmission = ({ authenticatedStudentId, student, allotment, requestedSession, proposedAccommodationEndDate }) => {
+const validateRenewalSubmission = ({ authenticatedStudentId, student, allotment, academicSessionId, requestedSession, proposedAccommodationEndDate }) => {
     if (!authenticatedStudentId || !student || String(student._id) !== String(authenticatedStudentId)) {
         throw transitionError('The authenticated Student record is required.', 403);
     }
@@ -13,6 +13,7 @@ const validateRenewalSubmission = ({ authenticatedStudentId, student, allotment,
     if (!allotment || allotment.status !== 'active' || String(allotment.studentId) !== String(authenticatedStudentId)) {
         throw transitionError('Renewal requires the Student’s own active canonical allotment.', 409);
     }
+    if (!academicSessionId) throw transitionError('An Active academic session is required to submit a renewal request.', 409);
     if (typeof requestedSession !== 'string' || !requestedSession.trim() || requestedSession.trim().length > 100) {
         throw transitionError('A requested academic session between 1 and 100 characters is required.', 400);
     }
@@ -28,6 +29,7 @@ const validateRenewalSubmission = ({ authenticatedStudentId, student, allotment,
     return Object.freeze({
         studentId: student._id,
         allotmentId: allotment._id,
+        academicSessionId,
         requestedSession: requestedSession.trim(),
         proposedAccommodationEndDate: endDate
     });
