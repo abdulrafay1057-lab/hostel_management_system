@@ -259,6 +259,7 @@ const createTransferController = (dependencies = {}) => {
                         studentId: existing.studentId, roomId: destination.room._id, bedId: destination.bed._id,
                         actor: req.user, session, expectedSourceAllotmentId: source._id,
                         academicSession: source.academicSession,
+                        academicSessionId: source.academicSessionId,
                         ...(source.accommodationEndDate !== undefined ? { accommodationEndDate: source.accommodationEndDate } : {})
                     });
                 }
