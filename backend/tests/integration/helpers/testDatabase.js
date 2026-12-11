@@ -104,6 +104,9 @@ const getModels = () => {
             VisitorVisit: require('../../../models/VisitorVisit'),
             Notice: require('../../../models/Notice'),
             Complaint: require('../../../models/Complaint'),
+            AcademicSession: require('../../../models/AcademicSession'),
+            FeeStructure: require('../../../models/FeeStructure'),
+            FeeLiability: require('../../../models/FeeLiability'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -124,6 +127,10 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
     { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
+    { model: 'Payment', keys: { idempotencyKey: 1 }, unique: true, sparse: false, partialFilterExpression: { recordType: 'fee_settlement' } },
+    { model: 'Payment', keys: { bankReferenceNormalized: 1 }, unique: true, sparse: false, partialFilterExpression: { recordType: 'fee_settlement', bankReferenceNormalized: { $type: 'string' } } },
+    { model: 'Payment', keys: { studentId: 1, recordType: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'Payment', keys: { feeLiabilityId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
     { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
     { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
@@ -134,7 +141,13 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'Notice', keys: { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'Complaint', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'Complaint', keys: { status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
-    { model: 'Complaint', keys: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false }
+    { model: 'Complaint', keys: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'AcademicSession', keys: { name: 1 }, unique: true, sparse: false },
+    { model: 'AcademicSession', keys: { status: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Active' } },
+    { model: 'FeeStructure', keys: { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'FeeLiability', keys: { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, unique: true, sparse: false },
+    { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {
@@ -185,6 +198,7 @@ const ownedChildRecordFilters = ({ studentIds = [], userIds = [], roomNumbers = 
     return Object.fromEntries(Object.entries({
         User: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
         Payment: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        FeeLiability: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
         CheckInRecord: combine([
             ...(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
             ...(roomNumbers.length ? [{ roomNumber: { $in: roomNumbers } }] : [])
@@ -812,7 +826,9 @@ const createFixtureManager = (db) => {
             const cleanupOrder = new Map([
                 ['Activity', 0],
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
-                ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['VisitorVisit', 3], ['Complaint', 3], ['Allotment', 4], ['Bed', 5],
+                ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['VisitorVisit', 3], ['Complaint', 3], ['RenewalRequest', 3],
+                ['FeeLiability', 3], ['FeeStructure', 3],
+                ['Allotment', 4], ['Bed', 5], ['AcademicSession', 6],
                 ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
             const orderedOwned = owned.map((entry, index) => ({ entry, index }))
