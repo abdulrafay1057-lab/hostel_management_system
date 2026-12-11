@@ -25,11 +25,12 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all 23 required indexes (15 unique and
-eight non-unique VisitorVisit, Notice, and Complaint history/queue indexes), and
-checks both identifier counters against existing Payment and MaintenanceTicket
-IDs before listening. Startup readiness creates, changes, or drops neither
-indexes nor counter documents. Standalone MongoDB, missing/incompatible
+read-only transaction probe, verifies all 33 required indexes (20 unique and
+13 non-unique across identity, housing, sessions, fees, renewals, transfers,
+visitors, notices, and complaints), and checks both identifier counters
+against existing Payment and MaintenanceTicket IDs before listening. Startup
+readiness creates, changes, or drops neither indexes nor counter documents.
+Standalone MongoDB, missing/incompatible
 indexes, and missing, invalid, or lagging counters block startup with an
 actionable error. Resolve duplicate data before deploying unique indexes and
 use the initialize-once procedure in [COUNTER_INITIALIZATION.md](./COUNTER_INITIALIZATION.md)
@@ -1498,3 +1499,49 @@ The integration database is intentionally at rest without H01; the
 HTTP test harness creates a fixture-owned H01 before housing checks and removes
 it during cleanup. Application startup outside that harness still requires the
 documented canonical housing prerequisites.
+
+## H.8 final regression and database verification
+
+The final backend offline suite passed **433/433** with native exit code **0**.
+The complete serial integration command passed **120/120**, exit code **0**,
+with empty stderr. The frontend suite passed **108/108**, TypeScript checking
+passed, and the production build exited **0**. The build still reports the Vite
+native config-loader notice and a chunk-size warning above 500 kB. The focused
+CORS preflight test is included in the backend offline suite and requests
+`Authorization`, `Content-Type`, and `Idempotency-Key` on the settlement path;
+it permits configured `localhost` and `127.0.0.1` origins and rejects an
+unconfigured origin.
+
+The first post-change backend run exposed a stale offline readiness test double
+that lacked AcademicSession, FeeStructure, and FeeLiability collection mappings;
+after the test-only fixture correction, all 433 backend tests passed. The first
+host integration run passed 115/120. Five failures came from two stale test
+assumptions: the financial test asserted a historical fixed maintenance counter
+instead of preserving its observed pre-suite value, and the identity suite
+submitted applications without its required Active AcademicSession fixture.
+The financial assertion now compares to the captured starting sequence, and
+the identity suite creates and cleans an exact fixture-owned Active session.
+The affected files passed 19/19, then the complete serial suite passed 120/120.
+No production code was changed for these corrections.
+
+Final read-only verification was restricted to
+`mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs`. It
+confirmed a writable `hmsTestRs` primary, **33/33 required indexes**, 68 total
+physical indexes, transaction and identity readiness, completed identity
+migration metadata, and valid non-reset counters (payment **605**,
+maintenance **387**). All fixture-owned business collections were empty; the
+one pre-existing migration Activity remained. Counter increases reflect normal
+integration allocations. The database is intentionally at rest without H01:
+the HTTP harness creates its own H01 fixture for housing readiness and removes
+it afterward. No H01 was inserted for this verification.
+
+The owner previously reported browser acceptance of project workflows and
+reported that the settlement CORS correction was browser-tested. H.8 itself
+did not perform browser or Compass acceptance. The earlier Compass observation
+of zero managed settlements is historical, not a current settlement inventory.
+
+Remaining limitations: the encrypted demo backup has not had an isolated
+restore rehearsal; report aggregation performance needs production-sized query
+plan review; Vite warnings remain as described above; and production HTTPS,
+secret management, reverse-proxy/CSP, and deployment readiness are not certified
+by these local test results.
