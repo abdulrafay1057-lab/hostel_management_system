@@ -28,19 +28,19 @@ const body = (overrides = {}) => ({
     email: ' APPLICANT@EXAMPLE.TEST ',
     phone: ' 0300 000 0000 ',
     department: ' Computer Science ',
-    academicSession: '2026-2027',
+    academicSession: 'Spring 2027',
     ...overrides
 });
 
 const testSessionPolicy = Object.freeze({
     normalize(value) {
-        if (!/^2026-2027$/.test(value)) throw Object.assign(new Error('Academic session is not configured.'), { status: 400 });
+        if (!/^Spring 2027$/.test(value)) throw Object.assign(new Error('Academic session is not configured.'), { status: 400 });
         return value;
     }
 });
 
 const makeHarness = ({ saveError, activityError, transactionError, uncertainCommit = false, preferredHostel = true } = {}) => {
-    const state = { records: [], staged: [], sessions: [], activity: [], queries: [], hostelQueries: [] };
+    const state = { records: [], staged: [], sessions: [], activity: [], queries: [], hostelQueries: [], academicSession: { _id: new mongoose.Types.ObjectId(), name: 'Spring 2027', status: 'Active', submissionFence: 0 } };
     class FakeApplication {
         constructor(values) { Object.assign(this, values, { _id: new mongoose.Types.ObjectId() }); }
         async save({ session }) {
@@ -62,6 +62,7 @@ const makeHarness = ({ saveError, activityError, transactionError, uncertainComm
         state.sessions.push(session);
         if (transactionError) throw transactionError;
         const stagedBefore = state.staged.length;
+        const fenceBefore = state.academicSession?.submissionFence;
         try {
             const result = await work(session);
             const owned = state.staged.slice(stagedBefore).filter((item) => item.session === session).map((item) => item.record);
@@ -74,7 +75,10 @@ const makeHarness = ({ saveError, activityError, transactionError, uncertainComm
             state.records.push(...owned);
             return result;
         } catch (error) {
-            if (error.code !== 11000 && !uncertainCommit) state.staged = state.staged.slice(0, stagedBefore);
+            if (error.code !== 11000 && !uncertainCommit) {
+                state.staged = state.staged.slice(0, stagedBefore);
+                if (state.academicSession) state.academicSession.submissionFence = fenceBefore;
+            }
             throw error;
         }
     };
@@ -84,6 +88,13 @@ const makeHarness = ({ saveError, activityError, transactionError, uncertainComm
             return { session: async () => preferredHostel ? { _id: query._id } : null };
         }
     };
+    const AcademicSessionModel = {
+        async findOneAndUpdate(filter, update) {
+            if (filter.status !== 'Active' || state.academicSession?.status !== 'Active') return null;
+            state.academicSession.submissionFence += update.$inc.submissionFence;
+            return state.academicSession;
+        }
+    };
     const activityLogger = async (text, tone, options) => {
         state.activity.push({ text, tone, ...options });
         if (activityError) throw new Error('Unable to record the related activity.');
@@ -91,11 +102,12 @@ const makeHarness = ({ saveError, activityError, transactionError, uncertainComm
     const controller = createApplicationController({
         ApplicationModel: FakeApplication,
         HostelModel,
+        AcademicSessionModel,
         activityLogger,
         transaction,
         academicSessionPolicy: testSessionPolicy
     });
-    return { state, controller };
+    return { state, controller, AcademicSessionModel };
 };
 
 test('submission commits once and discloses the generated access secret only in its success response', async () => {
@@ -113,7 +125,8 @@ test('submission commits once and discloses the generated access secret only in 
     const saved = state.records[0];
     assert.equal(saved.registrationNumber, 'ＲＥＧ-1001');
     assert.equal(saved.registrationNumberKey, 'reg-1001');
-    assert.equal(saved.academicSession, '2026-2027');
+    assert.equal(saved.academicSession, 'Spring 2027');
+    assert.equal(String(saved.academicSessionId), String(state.academicSession._id));
     assert.equal(saved.accessSecretHash, hashApplicationAccessSecret(response.body.accessSecret));
     assert.equal(Object.hasOwn(saved, 'accessSecret'), false);
     assert.equal(state.activity.length, 1);
@@ -143,16 +156,34 @@ test('submission rejects unexpected fields before transaction work and remains c
     assert.match(response.body.message, /academic-session format is approved/);
 });
 
+test('submission requires and fences the Active session, rejecting conflicting client session names', async () => {
+    const { state, controller } = makeHarness();
+    state.academicSession.name = 'Spring 2026';
+    const mismatch = responseHarness();
+    await controller.submit({ body: body({ academicSession: 'Spring 2027' }) }, mismatch);
+    assert.equal(mismatch.statusCode, 409);
+    assert.equal(state.records.length, 0);
+    assert.equal(state.academicSession.submissionFence, 0, 'a rejected transaction does not retain its session fence');
+
+    state.academicSession.status = 'Closed';
+    const absent = responseHarness();
+    await controller.submit({ body: body() }, absent);
+    assert.equal(absent.statusCode, 409);
+    assert.match(absent.body.message, /No Active academic session/);
+});
+
 test('an explicitly injected academic-session policy maps aliases before the unique identity key is stored', async () => {
-    const aliases = new Map([['AY 2026–27', '2026-2027'], ['2026-2027', '2026-2027']]);
+    const aliases = new Map([['AY 2026–27', 'Spring 2027'], ['Spring 2027', 'Spring 2027']]);
     const policy = { normalize: (value) => aliases.get(value) || (() => { throw Object.assign(new Error('Unknown session.'), { status: 400 }); })() };
     const records = [];
+    const sessions = makeHarness();
     class FakeApplication {
         constructor(values) { Object.assign(this, values); }
         async save({ session }) { records.push({ record: this, session }); }
     }
     const aliasController = createApplicationController({
         ApplicationModel: FakeApplication,
+        AcademicSessionModel: sessions.AcademicSessionModel,
         activityLogger: async () => {},
         transaction: async (work) => work({}),
         academicSessionPolicy: policy
@@ -160,8 +191,8 @@ test('an explicitly injected academic-session policy maps aliases before the uni
     const response = responseHarness();
     await aliasController.submit({ body: body({ academicSession: ' AY 2026–27 ' }) }, response);
     assert.equal(response.statusCode, 201);
-    assert.equal(records[0].record.academicSession, '2026-2027');
-    assert.equal(records[0].record.academicSessionKey, '2026-2027');
+    assert.equal(records[0].record.academicSession, 'Spring 2027');
+    assert.equal(records[0].record.academicSessionKey, 'spring 2027');
 });
 
 test('inactive or missing preferred Hostels prevent all application and Activity writes', async () => {
@@ -183,7 +214,7 @@ test('unverified submissions with the same canonical identity and academic sessi
     await controller.submit({ body: body() }, first);
     await controller.submit({ body: body({
         applicantName: 'Different Applicant', registrationNumber: 'reg-1001', email: 'other@example.test',
-        academicSession: '2026-2027'
+        academicSession: 'Spring 2027'
     }) }, second);
     assert.equal(first.statusCode, 201);
     assert.equal(second.statusCode, 201);
@@ -201,6 +232,7 @@ test('reference collisions retry only a bounded number of times', async () => {
     const harness = makeHarness({ saveError: collision });
     const controller = createApplicationController({
         ApplicationModel: class { async save() { attempt += 1; if (attempt <= 2) throw collision; } },
+        AcademicSessionModel: harness.AcademicSessionModel,
         transaction: async (work) => work({}),
         activityLogger: async () => {},
         academicSessionPolicy: testSessionPolicy
@@ -214,6 +246,7 @@ test('reference collisions retry only a bounded number of times', async () => {
     let boundedAttempts = 0;
     const boundedController = createApplicationController({
         ApplicationModel: class { async save() { boundedAttempts += 1; throw collision; } },
+        AcademicSessionModel: harness.AcademicSessionModel,
         transaction: async (work) => work({}),
         activityLogger: async () => {},
         academicSessionPolicy: testSessionPolicy
@@ -231,6 +264,7 @@ test('required Activity failure rolls back the application and returns no creden
     assert.equal(response.statusCode, 500);
     assert.equal(Object.hasOwn(response.body, 'accessSecret'), false);
     assert.equal(state.records.length, 0);
+    assert.equal(state.academicSession.submissionFence, 0);
 });
 
 test('transaction-unavailable and uncertain commit failures never disclose an access secret', async () => {
@@ -274,7 +308,7 @@ test('tracking accepts only reference and secret, explicitly selects the hash, a
     assert.deepEqual(query, { applicationReference: credential.applicationReference });
     assert.equal(selected, '+accessSecretHash');
     assert.equal(response.body.data.applicationReference, credential.applicationReference);
-    for (const field of ['accessSecretHash', 'reviewNotes', 'reviewedBy', 'studentId', 'registrationNumberKey', 'academicSessionKey', 'identityVerificationState', 'identityVerificationHistory', 'identityVerifiedBy', 'identityVerificationDescription']) {
+    for (const field of ['accessSecretHash', 'reviewNotes', 'reviewedBy', 'studentId', 'registrationNumberKey', 'academicSessionKey', 'academicSessionId', 'identityVerificationState', 'identityVerificationHistory', 'identityVerifiedBy', 'identityVerificationDescription']) {
         assert.equal(Object.hasOwn(response.body.data, field), false, field);
     }
 });
