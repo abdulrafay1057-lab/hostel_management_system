@@ -6,6 +6,8 @@ const renewalRequestSchema = new mongoose.Schema({
     studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true, immutable: true },
     allotmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Allotment', required: true, immutable: true },
     requestedSession: { type: String, required: true, trim: true, maxlength: 100, immutable: true },
+    // The Active session at submission time; requestedSession remains the Student's target session string.
+    academicSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicSession', default: null, immutable: true },
     proposedAccommodationEndDate: { type: Date, required: true, immutable: true },
     status: { type: String, enum: ['Pending', 'Approved', 'Rejected', 'Cancelled'], required: true, default: 'Pending' },
     decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
