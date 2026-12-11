@@ -9,7 +9,13 @@ const CASE_TIMEOUT_MS = 120_000;
 
 test('real HTTP payment authorization, persistence, validation, privacy, allocation, and integrity', { timeout: 480_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, db, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const ownedStudentIds = [];
         const actorIds = [];
