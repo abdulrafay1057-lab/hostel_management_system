@@ -32,7 +32,13 @@ const recoveryVerification = {
 
 test('real HTTP application lifecycle, applicant privacy, recovery, correction, and role boundaries', { timeout: 900_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const passwordHash = await hashPassword('Synthetic-application-integration-password');
         const userFor = async (role, studentId) => {
             const linkedStudent = studentId ? await models.Student.findById(studentId).select('email').lean() : null;
