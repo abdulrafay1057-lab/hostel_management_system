@@ -13,7 +13,13 @@ const describeResponse = (response) => JSON.stringify(response.body && {
 
 test('renewal HTTP workflow enforces ownership, decisions, transactional extension, and Activity integrity', { timeout: 240_000 }, async () => {
     await withTestServer(async ({ fixtures, models, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const unique = (prefix) => database.uniqueTestIdentifier(prefix);
         const passwordHash = await hashPassword('Renewal-integration-password-2026');
         const actors = {};
