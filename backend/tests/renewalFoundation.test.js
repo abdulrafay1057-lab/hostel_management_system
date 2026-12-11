@@ -15,6 +15,8 @@ const actor = (role, studentId) => ({ _id: id(), role, ...(studentId ? { student
 test('renewal schema relates the request to its Student and Allotment and declares the pending-only unique index', () => {
     assert.equal(RenewalRequest.schema.path('studentId').options.ref, 'Student');
     assert.equal(RenewalRequest.schema.path('allotmentId').options.ref, 'Allotment');
+    assert.equal(RenewalRequest.schema.path('academicSessionId').options.ref, 'AcademicSession');
+    assert.equal(RenewalRequest.schema.path('academicSessionId').options.immutable, true);
     assert.equal(RenewalRequest.schema.path('requestedSession').options.required, true);
     assert.equal(RenewalRequest.schema.path('proposedAccommodationEndDate').options.required, true);
     assert.deepEqual(RenewalRequest.schema.path('status').enumValues, ['Pending', 'Approved', 'Rejected', 'Cancelled']);
@@ -42,32 +44,33 @@ test('renewal submission binds an active allotment to the authenticated non-arch
     const student = { _id: id(), isArchived: false };
     const allotment = { _id: id(), studentId: student._id, status: 'active' };
     const result = validateRenewalSubmission({
-        authenticatedStudentId: student._id, student, allotment,
+        authenticatedStudentId: student._id, student, allotment, academicSessionId: id(),
         requestedSession: '  Spring 2027  ', proposedAccommodationEndDate: '2027-06-30T00:00:00.000Z'
     });
     assert.equal(result.studentId, student._id);
     assert.equal(result.allotmentId, allotment._id);
+    assert.ok(result.academicSessionId);
     assert.equal(result.requestedSession, 'Spring 2027');
     assert.equal(result.proposedAccommodationEndDate.toISOString(), '2027-06-30T00:00:00.000Z');
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: id(), student, allotment, requestedSession: 'Spring 2027', proposedAccommodationEndDate: new Date()
+        authenticatedStudentId: id(), student, allotment, academicSessionId: id(), requestedSession: 'Spring 2027', proposedAccommodationEndDate: new Date()
     }), { status: 403 });
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: student._id, student: { ...student, isArchived: true }, allotment,
+        authenticatedStudentId: student._id, student: { ...student, isArchived: true }, allotment, academicSessionId: id(),
         requestedSession: 'Spring 2027', proposedAccommodationEndDate: new Date()
     }), { status: 409 });
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: student._id, student, allotment: { ...allotment, status: 'released' },
+        authenticatedStudentId: student._id, student, allotment: { ...allotment, status: 'released' }, academicSessionId: id(),
         requestedSession: 'Spring 2027', proposedAccommodationEndDate: new Date()
     }), { status: 409 });
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: student._id, student, allotment, requestedSession: ' ', proposedAccommodationEndDate: new Date()
+        authenticatedStudentId: student._id, student, allotment, academicSessionId: id(), requestedSession: ' ', proposedAccommodationEndDate: new Date()
     }), { status: 400 });
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: student._id, student, allotment, requestedSession: 'Spring 2027', proposedAccommodationEndDate: 'not-a-date'
+        authenticatedStudentId: student._id, student, allotment, academicSessionId: id(), requestedSession: 'Spring 2027', proposedAccommodationEndDate: 'not-a-date'
     }), { status: 400 });
     assert.throws(() => validateRenewalSubmission({
-        authenticatedStudentId: student._id, student, allotment, requestedSession: 'Spring 2027', proposedAccommodationEndDate: null
+        authenticatedStudentId: student._id, student, allotment, academicSessionId: id(), requestedSession: 'Spring 2027', proposedAccommodationEndDate: null
     }), { status: 400 });
 });
 
