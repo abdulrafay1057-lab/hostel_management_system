@@ -9,6 +9,7 @@ const User = require('../models/User');
 const Student = require('../models/Student');
 const HostelApplication = require('../models/HostelApplication');
 const IdentityClaim = require('../models/IdentityClaim');
+const AcademicSession = require('../models/AcademicSession');
 
 const TARGETS = Object.freeze({
     development: Object.freeze({ host: '127.0.0.1', port: 27017, database: 'hostel_management_system', replicaSet: 'hmsDevRs', nodeEnv: 'development' }),
@@ -20,11 +21,11 @@ const TARGETS = Object.freeze({
 const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2']);
 const IDENTITY_MIGRATION_ID = 'canonical-identity-v1';
 const MAX_TRANSACTION_WRITES = 10_000;
-const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints' });
+const CORE_COLLECTIONS = Object.freeze({ User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints', AcademicSession: 'academicsessions', FeeStructure: 'feestructures', FeeLiability: 'feeliabilities' });
 const APPLICATION_COLLECTION = 'hostelapplications';
 const CLAIM_COLLECTION = 'identityclaims';
 const METADATA_COLLECTION = 'identitymigrationmetadata';
-const DEFAULT_MODELS = Object.freeze({ User, Student, HostelApplication, IdentityClaim });
+const DEFAULT_MODELS = Object.freeze({ User, Student, HostelApplication, IdentityClaim, AcademicSession });
 
 class IdentityMigrationError extends Error {
     constructor(message, code = 'IDENTITY_MIGRATION_BLOCKED') { super(message); this.name = 'IdentityMigrationError'; this.code = code; }
@@ -90,6 +91,7 @@ const readCollection = async (db, names, name, projection, session) => names.has
 
 const identityFingerprint = (inventory) => crypto.createHash('sha256').update(JSON.stringify({
     students: inventory.students.map((x) => [String(x._id), x.registrationNumber, x.registrationNumberKey, x.email, x.isArchived === true, x.archivedAt || null]).sort((a, b) => a[0].localeCompare(b[0])),
+    academicSessions: (inventory.academicSessions || []).map((x) => [String(x._id), x.name, x.semester, x.year, x.status, x.startDate || null, x.endDate || null]).sort((a, b) => a[0].localeCompare(b[0])),
     users: inventory.users.map((x) => [String(x._id), x.email, x.role, Boolean(x.isActive), x.studentId ? String(x.studentId) : null]).sort((a, b) => a[0].localeCompare(b[0])),
     applications: inventory.applications.map((x) => [String(x._id), x.registrationNumber, x.academicSession, x.registrationNumberKey, x.academicSessionKey, x.identityVerificationState, x.identityVerifiedBy ? String(x.identityVerifiedBy) : null, x.identityVerifiedAt || null, x.status, x.studentId ? String(x.studentId) : null]).sort((a, b) => a[0].localeCompare(b[0])),
     claims: inventory.claims.map((x) => [String(x._id), x.kind, x.normalizedValue, x.ownerType, String(x.ownerId), x.linkedUserId ? String(x.linkedUserId) : null, x.createdBy ? String(x.createdBy) : null, x.state, x.isRegistrationAlias === true, x.aliasRecordedBy ? String(x.aliasRecordedBy) : null, x.aliasRecordedAt || null, x.aliasReason || null, x.releasedAt || null, x.releasedBy ? String(x.releasedBy) : null, x.releaseReason || null]).sort((a, b) => a[0].localeCompare(b[0]))
@@ -102,6 +104,7 @@ const loadIdentityInventory = async (db, { session, collections: knownCollection
     const inventory = {
         collections,
         students: await readCollection(db, collections, CORE_COLLECTIONS.Student, { _id: 1, registrationNumber: 1, registrationNumberKey: 1, email: 1, isArchived: 1, archivedAt: 1 }, session),
+        academicSessions: await readCollection(db, collections, CORE_COLLECTIONS.AcademicSession, { _id: 1, name: 1, semester: 1, year: 1, status: 1, startDate: 1, endDate: 1 }, session),
         users: await readCollection(db, collections, CORE_COLLECTIONS.User, { _id: 1, email: 1, role: 1, isActive: 1, studentId: 1 }, session),
         applications: await readCollection(db, collections, APPLICATION_COLLECTION, { _id: 1, registrationNumber: 1, academicSession: 1, registrationNumberKey: 1, academicSessionKey: 1, identityVerificationState: 1, identityVerifiedBy: 1, identityVerifiedAt: 1, identityVerificationDescription: 1, status: 1, studentId: 1 }, session),
         claims: await readCollection(db, collections, CLAIM_COLLECTION, {
