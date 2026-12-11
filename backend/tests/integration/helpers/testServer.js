@@ -144,6 +144,17 @@ const withTestServer = async (work) => {
                 if (methodUpper === 'POST' && pathname === '/api/visitors') track('VisitorVisit', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/notices') track('Notice', responseData?._id);
                 if (methodUpper === 'POST' && pathname === '/api/complaints') track('Complaint', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/academic-sessions') track('AcademicSession', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/fees/structures') track('FeeStructure', responseData?._id);
+                if (methodUpper === 'POST' && pathname === '/api/fees/liabilities') track('FeeLiability', responseData?._id);
+                if (responseData?.recordType === 'fee_settlement' && typeof responseData.transactionId === 'string') {
+                    fixtures.trackResource(responseData.transactionId);
+                    const settlement = await context.models.Payment.findOne({
+                        transactionId: responseData.transactionId, recordType: 'fee_settlement'
+                    }).select('_id').lean();
+                    if (!settlement) throw new Error('A successful fee settlement response could not be tracked by its exact transaction ID.');
+                    fixtures.track('Payment', settlement._id);
+                }
                 if (methodUpper === 'POST' && /^\/api\/renewals\/[a-f\d]{24}\/(?:approve|reject|cancel)$/i.test(pathname)) fixtures.trackResource(pathname.split('/')[3]);
                 for (const resourceId of [responseData?.transactionId, responseData?.ticketId, responseData?.applicationReference]) {
                     if (resourceId !== undefined && resourceId !== null) fixtures.trackResource(resourceId);
