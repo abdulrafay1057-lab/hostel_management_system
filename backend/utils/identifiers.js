@@ -1,4 +1,5 @@
 const IdentifierCounter = require('../models/IdentifierCounter');
+const { isRetryableTransactionConflict } = require('./transactions');
 
 const IDENTIFIERS = Object.freeze({
     payment: { counterId: 'payment', prefix: 'TX-', offset: 1042 },
@@ -28,7 +29,11 @@ const allocateIdentifier = async (kind, { session } = {}) => {
             { $inc: { sequence: 1 } },
             options
         );
-    } catch {
+    } catch (error) {
+        // Preserve transient transaction labels so MongoDB's withTransaction
+        // retry loop can rerun the complete operation. Only non-retryable
+        // counter failures are converted to the sanitized availability error.
+        if (isRetryableTransactionConflict(error)) throw error;
         throw allocationError();
     }
     if (!counter || !Number.isSafeInteger(counter.sequence) || counter.sequence < 1) {
