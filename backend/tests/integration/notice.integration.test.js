@@ -15,7 +15,13 @@ test('notice management, audience visibility, lifecycle concurrency, rollback an
         baseline.hostels = (baseline.hostels || 0) - 1; // The harness owns and removes its temporary H01 Hostel.
         counters = await models.IdentifierCounter.find({ _id: { $in: ['payment', 'maintenance'] } }).sort('_id').select('_id sequence').lean();
         metadata = await db.collection('identitymigrationmetadata').find({}, { projection: { _id: 1, version: 1, state: 1 } }).toArray();
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const passwordHash = await hashPassword('Notice-integration-password-2026');
         const users = {};
         const tokens = {};
