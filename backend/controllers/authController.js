@@ -3,7 +3,7 @@ const Student = require('../models/Student');
 const RegistrationCode = require('../models/RegistrationCode');
 const mongoose = require('mongoose');
 const { config } = require('../config/env');
-const { hashPassword, verifyPassword, signToken } = require('../utils/auth');
+const { hashPassword, verifyPassword } = require('../utils/auth');
 const { isNewPasswordValid, isLoginPasswordValid } = require('../utils/passwordPolicy');
 const { generateRegistrationCode, hashRegistrationCode } = require('../utils/registrationCode');
 const logActivity = require('../utils/logActivity');
@@ -11,6 +11,7 @@ const identityClaims = require('../utils/identityClaims');
 const { normalizeEmailKey } = require('../utils/canonicalIdentity');
 const { assertIdentityReady } = require('../config/identityReadiness');
 const { withTransaction } = require('../utils/transactions');
+const { createAuthenticatedSession, revokeCurrentSession } = require('../utils/authSessions');
 
 const registrationError = (status, message) => Object.assign(new Error(message), { status });
 const transactionUnavailable = (error) => Boolean(error && (
@@ -58,6 +59,7 @@ const register = async (req, res) => {
         const codeHash = hashRegistrationCode(String(registrationCode));
         const passwordHash = await hashPassword(password);
         let user;
+        let token;
 
         session = await mongoose.startSession();
         await session.withTransaction(async () => {
@@ -116,13 +118,13 @@ const register = async (req, res) => {
                 session, required: true, actor: user, action: 'account.register',
                 resourceType: 'user', resourceId: user._id
             });
+            ({ token } = await createAuthenticatedSession({ user, session }));
         }, {
             readConcern: { level: 'snapshot' },
             writeConcern: { w: 'majority' },
             readPreference: 'primary'
         });
 
-        const token = signToken({ id: String(user._id), name: user.name, email: user.email, role: user.role });
         return res.status(201).json({ success: true, token, user: publicUser(user) });
     } catch (error) {
         if (transactionUnavailable(error)) {
@@ -131,8 +133,8 @@ const register = async (req, res) => {
         if (error.code === 11000) {
             return res.status(409).json({ success: false, message: 'An account already exists for this email or student.' });
         }
-        const status = error.status || 500;
-        return res.status(status).json({ success: false, message: error.status ? error.message : 'Unable to register the account.' });
+        const status = Number.isInteger(error.status) ? error.status : 503;
+        return res.status(status).json({ success: false, message: status < 500 ? error.message : 'Authentication services are temporarily unavailable.' });
     } finally {
         if (session) {
             try {
@@ -197,19 +199,55 @@ const login = async (req, res) => {
         }
         const normalizedEmail = normalizeEmailKey(email);
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user || user.isActive === false || !(await verifyPassword(password, user.passwordHash))) {
-            return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+        if (!user || user.isActive === false || !(await verifyPassword(password, user.passwordHash))) return await failedLogin(res);
+        try {
+            await identityClaims.verifyLoginEmailOwnership({ email: normalizedEmail, user });
+        } catch (error) {
+            if (error?.name === 'IdentityClaimError' || error?.code === 'IDENTITY_CLAIM_MISSING' || error?.code === 'IDENTITY_OWNERSHIP_CONFLICT') return await failedLogin(res);
+            throw error;
         }
-        await identityClaims.verifyLoginEmailOwnership({ email: normalizedEmail, user });
-        const token = signToken({ id: String(user._id), name: user.name, email: user.email, role: user.role });
-        res.status(200).json({ success: true, token, user: publicUser(user) });
+        const issued = await withTransaction(async (session) => {
+            // Login and disable both write this User document. MongoDB transaction
+            // conflict handling therefore serializes the race in either order.
+            const current = await User.findOneAndUpdate(
+                { _id: user._id, passwordHash: user.passwordHash, isActive: { $ne: false } },
+                { $inc: { authSessionFence: 1 } },
+                { new: true, session }
+            );
+            if (!current) throw registrationError(401, 'Invalid email or password.');
+            const { token } = await createAuthenticatedSession({ user: current, session, action: 'auth.login.success' });
+            return { token, user: current };
+        });
+        return res.status(200).json({ success: true, token: issued.token, user: publicUser(issued.user) });
     } catch (error) {
         if (error?.code === 'IDENTITY_NOT_READY') return res.status(503).json({ success: false, message: error.message });
-        if (error?.name === 'IdentityClaimError' || error?.code === 'IDENTITY_CLAIM_MISSING' || error?.code === 'IDENTITY_OWNERSHIP_CONFLICT') {
-            return res.status(401).json({ success: false, message: 'Invalid email or password.' });
-        }
+        if (error?.status === 401) return await failedLogin(res);
         if (error?.status === 400) return res.status(400).json({ success: false, message: 'Email and a password of up to 1024 characters are required.' });
-        res.status(500).json({ success: false, message: 'Unable to sign in at this time.' });
+        res.status(503).json({ success: false, message: 'Authentication services are temporarily unavailable.' });
+    }
+};
+
+const failedLogin = async (res) => {
+    try {
+        await logActivity('Authentication attempt failed', 'amber', {
+            required: true, actorType: 'system', action: 'auth.login.failure', resourceType: 'authentication'
+        });
+        return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+    } catch {
+        return res.status(503).json({ success: false, message: 'Authentication services are temporarily unavailable.' });
+    }
+};
+
+const logout = async (req, res) => {
+    try {
+        const principal = req.logoutPrincipal;
+        if (!principal) return res.status(200).json({ success: true, message: 'Signed out.' });
+        await withTransaction(async (session) => {
+            await revokeCurrentSession({ userId: principal.userId, identifier: principal.identifier, session });
+        });
+        return res.status(200).json({ success: true, message: 'Signed out.' });
+    } catch {
+        return res.status(503).json({ success: false, message: 'Authentication services are temporarily unavailable.' });
     }
 };
 
@@ -236,4 +274,4 @@ const me = async (req, res) => {
     }
 };
 
-module.exports = { register, login, me, createRegistrationCode };
+module.exports = { register, login, logout, me, createRegistrationCode, failedLogin };
