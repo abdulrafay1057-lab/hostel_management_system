@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const RenewalRequest = require('../models/RenewalRequest');
 const Allotment = require('../models/Allotment');
 const Student = require('../models/Student');
+const AcademicSession = require('../models/AcademicSession');
 const logActivity = require('../utils/logActivity');
 const { denyUnlessRole } = require('../utils/accessControl');
 const { sendTransactionError, withTransaction } = require('../utils/transactions');
@@ -32,6 +33,7 @@ const safeRequest = (record) => ({
     _id: record._id,
     studentId: record.studentId,
     allotmentId: record.allotmentId,
+    academicSessionId: record.academicSessionId || null,
     requestedSession: record.requestedSession,
     proposedAccommodationEndDate: record.proposedAccommodationEndDate,
     status: record.status,
@@ -51,6 +53,7 @@ const createRenewalController = (dependencies = {}) => {
     const Request = dependencies.RenewalRequest || RenewalRequest;
     const AllotmentModel = dependencies.Allotment || Allotment;
     const StudentModel = dependencies.Student || Student;
+    const AcademicSessionModel = dependencies.AcademicSession || AcademicSession;
     const activity = dependencies.logActivity || logActivity;
     const transact = dependencies.withTransaction || withTransaction;
     const now = dependencies.now || (() => new Date());
@@ -63,6 +66,12 @@ const createRenewalController = (dependencies = {}) => {
         if (!req.user.studentId) return res.status(409).json({ success: false, message: 'This account is not linked to a Student record.' });
         try {
             const created = await transact(async (session) => {
+                const activeSession = await AcademicSessionModel.findOneAndUpdate(
+                    { status: 'Active' },
+                    { $inc: { submissionFence: 1 } },
+                    { new: true, session }
+                );
+                if (!activeSession) throw fail('No Active academic session is configured; contact Admin.', 409);
                 const student = await inSession(StudentModel.findById(req.user.studentId), session);
                 const allotment = await inSession(AllotmentModel.findOne({
                     studentId: req.user.studentId,
@@ -73,6 +82,7 @@ const createRenewalController = (dependencies = {}) => {
                     authenticatedStudentId: req.user.studentId,
                     student,
                     allotment,
+                    academicSessionId: activeSession._id,
                     requestedSession: body.requestedSession,
                     proposedAccommodationEndDate: body.proposedAccommodationEndDate
                 });
@@ -178,6 +188,8 @@ const createRenewalController = (dependencies = {}) => {
                     if (current.accommodationEndDate && requestedEnd <= new Date(current.accommodationEndDate)) {
                         throw fail('Renewal must extend, and cannot shorten, the existing accommodation period.', 409);
                     }
+                    const allotmentUpdate = { $set: { accommodationEndDate: requestedEnd } };
+                    if (existing.academicSessionId) allotmentUpdate.$set.academicSessionId = existing.academicSessionId;
                     const changedAllotment = await AllotmentModel.findOneAndUpdate({
                         _id: current._id,
                         studentId: existing.studentId,
@@ -186,7 +198,7 @@ const createRenewalController = (dependencies = {}) => {
                         ...(current.accommodationEndDate !== undefined
                             ? { accommodationEndDate: current.accommodationEndDate }
                             : { accommodationEndDate: { $exists: false } })
-                    }, { $set: { accommodationEndDate: requestedEnd } }, { new: true, runValidators: true, session });
+                    }, allotmentUpdate, { new: true, runValidators: true, session });
                     if (!changedAllotment) throw fail('The active allotment changed concurrently; refresh and retry.', 409);
                     // bedId and roomId are deliberately not modified.
                 }
