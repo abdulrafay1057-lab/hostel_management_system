@@ -45,6 +45,7 @@ const makeFixture = ({ failActivity = false } = {}) => {
     const allotment = {
         _id: oid(), studentId: student._id, roomId: sourceRoom._id, bedId: sourceBed._id,
         status: 'active', assignmentResolution: 'verified', academicSession: 'Fall 2026',
+        academicSessionId: oid(),
         accommodationEndDate: new Date('2027-06-30T00:00:00Z')
     };
     const state = { students: [student], hostels: [hostel], rooms: [sourceRoom, destinationRoom], beds: [sourceBed, destinationBed], allotments: [allotment], requests: [], activities: [] };
@@ -101,7 +102,7 @@ const makeFixture = ({ failActivity = false } = {}) => {
         current.status = 'transferred';
         state.allotments.push({ _id: oid(), studentId: current.studentId, roomId: args.roomId, bedId: args.bedId,
             status: 'active', assignmentResolution: 'verified', accommodationEndDate: args.accommodationEndDate,
-            academicSession: args.academicSession });
+            academicSession: args.academicSession, academicSessionId: args.academicSessionId });
         return { allotment: state.allotments.at(-1) };
     };
     const logActivity = async (description, tone, options) => {
@@ -160,6 +161,8 @@ test('transfer approval uses one transaction for atomic transfer, preserved acco
     assert.equal(f.state.allotments.filter((item) => item.status === 'active').length, 1);
     assert.equal(f.state.allotments[1].accommodationEndDate.toISOString(), '2027-06-30T00:00:00.000Z');
     assert.equal(f.state.allotments[1].academicSession, 'Fall 2026');
+    assert.equal(String(f.state.allotments[1].academicSessionId), String(f.allotment.academicSessionId));
+    assert.equal(String(f.calls.transfers[0].academicSessionId), String(f.allotment.academicSessionId));
     assert.equal(f.calls.transfers.length, 1);
     assert.equal(String(f.calls.transfers[0].expectedSourceAllotmentId), String(f.allotment._id));
     assert.equal(f.calls.transfers[0].session, f.state.activities.at(-1).session);
