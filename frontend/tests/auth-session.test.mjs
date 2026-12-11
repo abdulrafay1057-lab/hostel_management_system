@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { API_BASE, API_URL, authApi, getToken, normalizeApiBaseUrl, registerUnauthorizedHandler, setToken } from '../src/lib/api.ts'
 import { isLoginPasswordValid, isNewPasswordValid, passwordCharacterCount } from '../src/lib/password.ts'
+import { createSessionLogout } from '../src/lib/sessionLogout.ts'
 
 const storage = new Map()
 globalThis.localStorage = {
@@ -153,4 +154,115 @@ test('login 401 does not invalidate an existing session or notify the handler', 
   } finally {
     unregister()
   }
+})
+
+test('logout calls POST /auth/logout with the captured current Bearer token', async () => {
+  const calls = []
+  setToken('active-session-token')
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    return jsonResponse(200, { success: true, message: 'Signed out.' })
+  }
+  try {
+    await authApi.logout(getToken())
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, `${API_BASE}/auth/logout`)
+    assert.equal(calls[0].init.method, 'POST')
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer active-session-token')
+    assert.equal(calls[0].init.body, undefined)
+    assert.equal(getToken(), 'active-session-token', 'the API call alone does not claim local logout')
+  } finally { setToken(null) }
+})
+
+test('logout failure retains the local session and never reports successful revocation', async () => {
+  let cleared = 0
+  let failure = null
+  setToken('active-session-token')
+  globalThis.fetch = async () => jsonResponse(503, { message: 'Unavailable.' })
+  const logout = createSessionLogout({
+    currentToken: getToken,
+    revoke: (token) => authApi.logout(token),
+    onSuccess: () => { cleared += 1 },
+    onFailure: (_token, error) => { failure = error },
+  })
+  try {
+    await logout()
+    assert.equal(getToken(), 'active-session-token')
+    assert.equal(cleared, 0)
+    assert.equal(failure?.status, 503)
+  } finally { setToken(null) }
+})
+
+test('duplicate logout calls share one in-flight server revocation request', async () => {
+  let finishRequest
+  let requests = 0
+  let clears = 0
+  setToken('active-session-token')
+  const logout = createSessionLogout({
+    currentToken: getToken,
+    revoke: async () => {
+      requests += 1
+      await new Promise((resolve) => { finishRequest = resolve })
+    },
+    onSuccess: () => { clears += 1; setToken(null) },
+    onFailure: () => assert.fail('logout should succeed'),
+  })
+  const first = logout()
+  const second = logout()
+  assert.strictEqual(second, first)
+  assert.equal(requests, 1)
+  finishRequest()
+  await Promise.all([first, second])
+  assert.equal(clears, 1)
+})
+
+test('a delayed successful logout cannot clear a newer authenticated session', async () => {
+  let finishRequest
+  let clears = 0
+  let failures = 0
+  setToken('old-session-token')
+  const logout = createSessionLogout({
+    currentToken: getToken,
+    revoke: () => new Promise((resolve) => { finishRequest = resolve }),
+    onSuccess: () => { clears += 1; setToken(null) },
+    onFailure: () => { failures += 1 },
+  })
+  const pending = logout()
+  setToken('new-session-token')
+  finishRequest()
+  await pending
+  assert.equal(getToken(), 'new-session-token')
+  assert.equal(clears, 0)
+  assert.equal(failures, 0)
+})
+
+test('a delayed 401 from logout for an old token preserves a newly established session', async () => {
+  let resolveLogout
+  let notifications = 0
+  const unregister = registerUnauthorizedHandler(() => { notifications += 1 })
+  setToken('old-session-token')
+  globalThis.fetch = () => new Promise((resolve) => { resolveLogout = resolve })
+  try {
+    const pending = authApi.logout('old-session-token')
+    await Promise.resolve()
+    setToken('new-session-token')
+    resolveLogout(jsonResponse(401, { message: 'Authentication required.' }))
+    await assert.rejects(pending, (error) => error.status === 401)
+    assert.equal(getToken(), 'new-session-token')
+    assert.equal(notifications, 0)
+  } finally { unregister(); setToken(null) }
+})
+
+test('expired and revoked session 401 responses use the central invalidation handler', async () => {
+  let notifications = 0
+  const unregister = registerUnauthorizedHandler(() => { notifications += 1 })
+  try {
+    for (const message of ['Session expired.', 'Session revoked.']) {
+      setToken(`session-${notifications}`)
+      globalThis.fetch = async () => jsonResponse(401, { message })
+      await assert.rejects(authApi.me(), (error) => error.status === 401)
+      assert.equal(getToken(), null)
+    }
+    assert.equal(notifications, 2)
+  } finally { unregister(); setToken(null) }
 })
