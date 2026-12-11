@@ -32,9 +32,12 @@ const makeHarness = ({ initial = {}, failOnInsert } = {}) => {
             events.push(`count-end:${name}`);
             if (name === 'Activity') {
                 const isMigrationEvent = filter.action === 'identity.migration.complete';
-                return [...state[name], ...staged[name]].filter((row) => isMigrationEvent
-                    ? row.action === 'identity.migration.complete'
-                    : row.action !== 'identity.migration.complete').length;
+                if (isMigrationEvent) return [...state[name], ...staged[name]].filter((row) => row.action === 'identity.migration.complete').length;
+                if (filter.$nor) {
+                    return [...state[name], ...staged[name]].filter((row) => row.action !== 'identity.migration.complete'
+                        && !(row.action === 'auth.login.failure' && row.actorType === 'system' && row.resourceType === 'authentication')).length;
+                }
+                return [...state[name], ...staged[name]].filter((row) => row.action !== 'identity.migration.complete').length;
             }
             return state[name].length + staged[name].length;
         },
@@ -175,9 +178,24 @@ test('empty seeding preserves the single completed identity migration Activity',
     assert.ok(!result.createdIds.Activity.includes(migrationActivity._id));
 });
 
+test('empty seeding preserves exact generic failed-login audit records', async () => {
+    const failedLogin = {
+        _id: 'generic-failed-login', action: 'auth.login.failure', actorType: 'system',
+        resourceType: 'authentication', text: 'Authentication attempt failed'
+    };
+    const harness = makeHarness({ initial: { Activity: [migrationActivity, failedLogin] } });
+    const result = await seed(harness);
+
+    assert.equal(result.seeded, true);
+    assert.deepEqual(harness.state.Activity.slice(0, 2), [migrationActivity, failedLogin]);
+    assert.ok(!result.createdIds.Activity.includes(failedLogin._id));
+    assert.equal(harness.state.Activity.filter((row) => row.action === 'auth.login.failure').length, 1);
+});
+
 test('seeding rejects unrelated or duplicate migration Activity before writes', async (t) => {
     for (const activityRows of [
         [{ _id: 'unrelated-activity', action: 'room.create' }],
+        [{ _id: 'malformed-failed-login', action: 'auth.login.failure', actorType: 'student', resourceType: 'authentication' }],
         [migrationActivity, { _id: 'second-migration-activity', action: 'identity.migration.complete' }]
     ]) {
         await t.test(`rejects ${activityRows.length} pre-existing Activity record(s)`, async () => {
