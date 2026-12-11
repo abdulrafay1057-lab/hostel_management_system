@@ -1018,9 +1018,9 @@ function parseVisitorHostStudents(value: unknown): VisitorHostStudent[] {
   })
 }
 
-async function requestResponse(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
+async function requestResponse(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
   let res: Response
-  const token = authenticated ? getToken() : null
+  const token = authenticated ? (tokenOverride ?? getToken()) : null
   try {
     res = await fetch(base + path, {
       ...init,
@@ -1041,8 +1041,8 @@ async function requestResponse(path: string, init?: RequestInit, base = API_URL,
   return res
 }
 
-async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
-  const res = await requestResponse(path, init, base, authenticated)
+async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
+  const res = await requestResponse(path, init, base, authenticated, tokenOverride)
   const text = await res.text()
   let body: any = null
   try {
@@ -1219,6 +1219,11 @@ export const authApi = {
   async me(): Promise<{ user: AuthUser }> {
     const body = await request('/auth/me', undefined, API_BASE)
     return { user: parseAuthUser(body?.user) }
+  },
+  async logout(token: string): Promise<void> {
+    if (!token) throw new ApiError('An authenticated session is required to sign out.', { status: 401 })
+    const body = await request('/auth/logout', { method: 'POST' }, API_BASE, true, token)
+    if (body?.success !== true) throw new ApiError('The server did not confirm sign-out.', { status: 502 })
   },
   async issueRegistrationCode(studentId: string): Promise<{ success: true; registrationCode: string; expiresAt: string; student: Pick<Student, '_id' | 'name' | 'email'> }> {
     return request(`/auth/registration-codes/${encodeURIComponent(studentId)}`, { method: 'POST' }, API_BASE)
