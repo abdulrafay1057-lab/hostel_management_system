@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Alert, Badge, Button, Card, Field, Icon, Input, Select, Spinner } from '../components/ui'
-import { publicApplicationsApi, type ApplicantApplication, type ApplicationReceipt, type ApplicationStatus } from '../lib/api.ts'
-import { formatCampusTimestamp } from '../lib/dates.ts'
-import { applicationErrorMessage, applicationStatusDescription, createRequestEpoch, createSubmissionLock, toApplicationInput, validateApplicationDraft, type ApplicationDraft, type ApplicationFieldErrors } from '../lib/publicApplications.ts'
+import { academicSessionsApi, publicApplicationsApi, type AcademicSession, type ApplicantApplication, type ApplicationReceipt, type ApplicationStatus } from '../lib/api.ts'
+import { formatCampusTimestamp, formatDateOnly } from '../lib/dates.ts'
+import { applicationErrorMessage, applicationStatusDescription, canSubmitPublicApplication, createRequestEpoch, createSubmissionLock, toApplicationInput, validateApplicationDraft, type ApplicationDraft, type ApplicationFieldErrors } from '../lib/publicApplications.ts'
 
 type PortalMode = 'apply' | 'track'
-const emptyDraft: ApplicationDraft = { applicantName: '', registrationNumber: '', email: '', phone: '', department: '', sessionTerm: '', sessionYear: '' }
+const emptyDraft: ApplicationDraft = { applicantName: '', registrationNumber: '', email: '', phone: '', department: '' }
 const statusTone: Record<ApplicationStatus, string> = { Pending: 'amber', 'Under Review': 'blue', Approved: 'green', Rejected: 'red' }
 
 function PortalNav({ mode, hasReceipt, onNavigate }: { mode: PortalMode; hasReceipt: boolean; onNavigate: (path: string) => void }) {
@@ -26,6 +26,9 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
   const [receipt, setReceipt] = useState<ApplicationReceipt | null>(null)
   const [submitError, setSubmitError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [activeSession, setActiveSession] = useState<AcademicSession | null>(null)
+  const [sessionLoading, setSessionLoading] = useState(mode === 'apply')
+  const [sessionError, setSessionError] = useState('')
   const submitLock = useRef(createSubmissionLock())
   const [reference, setReference] = useState('')
   const [secret, setSecret] = useState('')
@@ -45,6 +48,23 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
 
   useEffect(() => () => { requestSequence.current.invalidate() }, [])
 
+  const loadCurrentSession = async () => {
+    setSessionLoading(true)
+    setSessionError('')
+    try {
+      setActiveSession(await academicSessionsApi.current())
+    } catch (error) {
+      setActiveSession(null)
+      setSessionError(error instanceof Error && 'status' in error && error.status === 404
+        ? 'There is no Active academic session, so applications cannot be submitted right now.'
+        : error instanceof Error ? error.message : 'The current academic session could not be loaded.')
+    } finally { setSessionLoading(false) }
+  }
+
+  useEffect(() => {
+    if (mode === 'apply') void loadCurrentSession()
+  }, [mode])
+
   const setValue = (field: keyof ApplicationDraft, value: string) => {
     setDraft((current) => ({ ...current, [field]: value }))
     setFieldErrors((current) => ({ ...current, [field]: undefined }))
@@ -55,13 +75,15 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
     setSubmitError('')
     const errors = validateApplicationDraft(draft)
     setFieldErrors(errors)
-    if (Object.keys(errors).length || !submitLock.current.acquire()) return
+    if (Object.keys(errors).length || !canSubmitPublicApplication(sessionLoading, activeSession?.name) || !submitLock.current.acquire()) return
     setSubmitting(true)
     try {
-      const result = await publicApplicationsApi.submit(toApplicationInput(draft))
+      const result = await publicApplicationsApi.submit(toApplicationInput(draft, activeSession?.name ?? ''))
       setReceipt(result)
     } catch (error) {
       setSubmitError(applicationErrorMessage(error, 'submit'))
+      // The active session can close between display and the transactionally fenced submission.
+      await loadCurrentSession()
     } finally {
       submitLock.current.release()
       setSubmitting(false)
@@ -143,12 +165,14 @@ export default function PublicApplications({ mode, onNavigate }: { mode: PortalM
             <Field label="Email address" required error={fieldErrors.email}>{(p) => <Input {...p} type="email" autoComplete="email" maxLength={254} value={draft.email} onChange={(event) => setValue('email', event.target.value)} />}</Field>
             <Field label="Phone" required error={fieldErrors.phone}>{(p) => <Input {...p} type="tel" autoComplete="tel" maxLength={32} value={draft.phone} onChange={(event) => setValue('phone', event.target.value)} />}</Field>
             <Field label="Department" required error={fieldErrors.department}>{(p) => <Input {...p} maxLength={120} value={draft.department} onChange={(event) => setValue('department', event.target.value)} />}</Field>
-            <div className="grid grid-cols-[1fr_1fr] gap-3">
-              <Field label="Academic term" required error={fieldErrors.sessionTerm}>{(p) => <Select {...p} value={draft.sessionTerm} onChange={(event) => setValue('sessionTerm', event.target.value)}><option value="">Select term</option><option value="Fall">Fall</option><option value="Spring">Spring</option></Select>}</Field>
-              <Field label="Academic year" required error={fieldErrors.sessionYear}>{(p) => <Input {...p} inputMode="numeric" maxLength={4} placeholder="2027" value={draft.sessionYear} onChange={(event) => setValue('sessionYear', event.target.value)} />}</Field>
+            <div className="sm:col-span-2 rounded-lg border border-line bg-canvas p-4" aria-live="polite">
+              <p className="text-xs font-bold uppercase tracking-wide text-muted">Current academic session</p>
+              {sessionLoading ? <p className="mt-1 text-sm">Loading current session…</p>
+                : activeSession ? <><p className="mt-1 font-semibold">{activeSession.name}</p><p className="mt-1 text-xs text-muted">{formatDateOnly(activeSession.startDate)} – {formatDateOnly(activeSession.endDate)}</p></>
+                  : <div className="mt-2 flex flex-wrap items-center gap-3"><p role="alert" className="text-sm text-red-700">{sessionError || 'No Active academic session is available.'}</p><Button type="button" size="sm" variant="secondary" onClick={() => void loadCurrentSession()}>Refresh</Button></div>}
             </div>
             <p className="text-xs text-muted sm:col-span-2">A Hostel selection is not available in this public form. Your application can be tracked with the reference and secret issued after successful submission.</p>
-            <div className="sm:col-span-2"><Button type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit application'}</Button></div>
+            <div className="sm:col-span-2"><Button type="submit" disabled={submitting || !canSubmitPublicApplication(sessionLoading, activeSession?.name)}>{submitting ? 'Submitting…' : 'Submit application'}</Button></div>
           </form>
         </Card>}
       </> : <>
