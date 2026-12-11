@@ -28,11 +28,11 @@ const verifyPassword = async (password, stored) => {
 
 const b64url = (input) => Buffer.from(input).toString('base64url');
 
-const signToken = (payload, expiresInSeconds = 7 * 24 * 60 * 60) => {
+const signToken = (payload, expiresInSeconds = 7 * 24 * 60 * 60, now = Date.now()) => {
     const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const body = b64url(JSON.stringify({
         ...payload,
-        exp: Math.floor(Date.now() / 1000) + expiresInSeconds
+        exp: Math.floor(now / 1000) + expiresInSeconds
     }));
     const sig = crypto
         .createHmac('sha256', SECRET)
