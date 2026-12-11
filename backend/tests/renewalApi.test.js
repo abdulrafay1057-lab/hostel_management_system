@@ -32,13 +32,13 @@ const query = (value) => {
     return q;
 };
 
-const fixture = ({ activityFailure = false } = {}) => {
+const fixture = ({ activityFailure = false, activeSession = true } = {}) => {
     const student = { _id: oid(), isArchived: false };
     const allotment = {
         _id: oid(), studentId: student._id, status: 'active', assignmentResolution: 'verified',
         roomId: oid(), bedId: oid()
     };
-    const state = { students: [student], allotments: [allotment], requests: [], activities: [] };
+    const state = { students: [student], allotments: [allotment], requests: [], activities: [], academicSession: activeSession ? { _id: oid(), name: 'Fall 2026', status: 'Active', submissionFence: 0 } : null };
     const Student = { findById: (id) => query(state.students.find((item) => same(item._id, id)) || null) };
     const Allotment = {
         findOne: (filter) => query(state.allotments.find((item) => matches(item, filter)) || null),
@@ -69,6 +69,13 @@ const fixture = ({ activityFailure = false } = {}) => {
             return { ...record };
         }
     };
+    const AcademicSession = {
+        findOneAndUpdate: async (filter, update) => {
+            if (filter.status !== 'Active' || state.academicSession?.status !== 'Active') return null;
+            state.academicSession.submissionFence += update.$inc.submissionFence;
+            return state.academicSession;
+        }
+    };
     let failActivity = activityFailure;
     const logActivity = async (text, tone, options) => {
         assert.ok(options.session, 'activity write receives the transaction session');
@@ -81,7 +88,7 @@ const fixture = ({ activityFailure = false } = {}) => {
         try { return await work({ transaction: true }); }
         catch (error) { Object.assign(state, before); throw error; }
     };
-    const controller = createRenewalController({ RenewalRequest: Request, Allotment, Student, logActivity, withTransaction });
+    const controller = createRenewalController({ RenewalRequest: Request, Allotment, Student, AcademicSession, logActivity, withTransaction });
     const invoke = async (handler, user, body = {}, params = {}, queryParams = {}) => {
         const res = {
             statusCode: 200, payload: undefined,
@@ -108,7 +115,9 @@ test('renewal API submission derives identity and allotment from the authenticat
     assert.equal(created.statusCode, 201);
     assert.equal(String(created.payload.data.studentId), String(f.student._id));
     assert.equal(String(created.payload.data.allotmentId), String(f.allotment._id));
+    assert.equal(String(created.payload.data.academicSessionId), String(f.state.academicSession._id));
     assert.equal(created.payload.data.requestedSession, 'Spring 2027');
+    assert.equal(f.state.academicSession.submissionFence, 1);
     assert.equal(f.state.activities[0].action, 'renewal.submit');
 });
 
@@ -127,6 +136,22 @@ test('renewal API scopes Student history and detail while operational roles may 
     assert.equal(staffList.statusCode, 200);
     const studentList = await f.invoke(f.controller.list, studentActor);
     assert.equal(studentList.statusCode, 403);
+});
+
+test('renewal submission requires the Active session and rejects client-supplied session references', async () => {
+    const absent = fixture({ activeSession: false });
+    const noActive = await absent.invoke(absent.controller.submit, { _id: oid(), role: 'student', studentId: absent.student._id }, {
+        requestedSession: 'Spring 2027', proposedAccommodationEndDate: '2027-06-30'
+    });
+    assert.equal(noActive.statusCode, 409);
+    assert.match(noActive.payload.message, /No Active academic session/);
+
+    const active = fixture();
+    const forged = await active.invoke(active.controller.submit, { _id: oid(), role: 'student', studentId: active.student._id }, {
+        requestedSession: 'Spring 2027', proposedAccommodationEndDate: '2027-06-30', academicSessionId: String(oid())
+    });
+    assert.equal(forged.statusCode, 400);
+    assert.equal(active.state.academicSession.submissionFence, 0);
 });
 
 test('renewal HTTP routes enforce the Admin, Warden, Office Staff, and Student role matrix', async () => {
@@ -170,6 +195,7 @@ test('renewal decisions enforce role and reason, and approval extends the same a
     const approved = await f.invoke(f.controller.approve, admin, {}, { renewalId: requestId });
     assert.equal(approved.statusCode, 200);
     assert.equal(approved.payload.data.status, 'Approved');
+    assert.equal(String(f.state.allotments[0].academicSessionId), String(f.state.academicSession._id));
     assert.equal(String(f.state.allotments[0].bedId), String(beforeBed));
     assert.equal(f.state.allotments[0].accommodationEndDate.toISOString(), '2027-06-30T00:00:00.000Z');
     assert.equal(f.state.activities.at(-1).action, 'renewal.approve');
@@ -201,6 +227,7 @@ test('required renewal Activity failure rolls back request transition and allotm
     assert.equal(failed.statusCode, 500);
     assert.equal(f.state.requests[0].status, 'Pending');
     assert.equal(f.state.allotments[0].accommodationEndDate, undefined);
+    assert.equal(f.state.academicSession.submissionFence, 1, 'failed decision rolls back only its own transaction and preserves the committed submission fence');
 });
 
 test('renewal approval cannot shorten an existing accommodation period', async () => {
