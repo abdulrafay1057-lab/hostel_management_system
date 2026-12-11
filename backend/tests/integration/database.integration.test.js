@@ -310,10 +310,19 @@ test('development seed writes consistent sample records atomically and can be cl
         const sampleCollections = [models.Hostel, models.Student, models.Room, models.Bed, models.Allotment, models.Payment, models.MaintenanceTicket];
         const existingCounts = await Promise.all(sampleCollections.map((model) => model.countDocuments({})));
         assert.deepEqual(existingCounts, [0, 0, 0, 0, 0, 0, 0], 'seed integration requires all housing and sample-data collections empty');
-        const migrationActivities = await models.Activity.find({ action: 'identity.migration.complete' }).select('_id').lean();
+        // Failed-login audit events are intentionally retained by the session
+        // authentication policy. Snapshot only non-sensitive Activity metadata
+        // and preserve these exact pre-existing records during seed coverage.
+        const baselineActivities = await models.Activity.find({})
+            .select('_id action actorType resourceType createdAt').lean();
+        const migrationActivities = baselineActivities.filter((entry) => entry.action === 'identity.migration.complete');
         assert.equal(migrationActivities.length, 1, 'preserve the single completed identity-migration Activity');
-        assert.equal(await models.Activity.countDocuments({ action: { $ne: 'identity.migration.complete' } }), 0,
-            'seed integration permits no unrelated pre-existing Activity');
+        const failedLoginActivities = baselineActivities.filter((entry) => entry.action === 'auth.login.failure');
+        assert.ok(failedLoginActivities.every((entry) => entry.actorType === 'system' && entry.resourceType === 'authentication'),
+            'retained failed-login audit events use generic system/authentication metadata');
+        assert.equal(baselineActivities.length, migrationActivities.length + failedLoginActivities.length,
+            'only the migration completion event and privacy-safe failed-login audit events may pre-exist');
+        const baselineActivityIds = baselineActivities.map((entry) => entry._id);
 
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const beforeCounters = {
@@ -345,6 +354,16 @@ test('development seed writes consistent sample records atomically and can be cl
         for (const [modelName, ids] of Object.entries(seedResult.createdIds)) {
             for (const id of ids) fixtures.track(modelName, id);
         }
+
+        const preservedActivities = await models.Activity.find({ _id: { $in: baselineActivityIds } })
+            .select('_id action actorType resourceType createdAt').lean();
+        const byId = new Map(preservedActivities.map((entry) => [String(entry._id), entry]));
+        assert.equal(preservedActivities.length, baselineActivities.length, 'seeding preserves every pre-existing Activity');
+        for (const entry of baselineActivities) {
+            assert.deepEqual(byId.get(String(entry._id)), entry, 'pre-existing audit metadata remains unchanged');
+        }
+        assert.equal(await models.Activity.countDocuments({}), baselineActivities.length + seedResult.createdIds.Activity.length,
+            'only explicitly tracked seed Activity records are added');
 
         const [hostels, students, rooms, beds, allotments, payments, tickets, activities] = await Promise.all([
             models.Hostel.find({ _id: { $in: seedResult.createdIds.Hostel } }).lean(),
