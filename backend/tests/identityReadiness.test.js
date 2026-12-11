@@ -15,7 +15,8 @@ const { createApplicationRouter } = require('../routes/applicationRoutes');
 const collectionNames = {
     User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments',
     MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests',
-    TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints'
+    TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints',
+    AcademicSession: 'academicsessions', FeeStructure: 'feestructures', FeeLiability: 'feeliabilities'
 };
 const fakeReadinessConnection = ({ metadata = [{ _id: IDENTITY_MIGRATION_ID, version: 1, state: 'complete' }], omitIndex } = {}) => {
     const indexes = new Map();
