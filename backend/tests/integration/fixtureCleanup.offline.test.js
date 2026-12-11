@@ -52,6 +52,7 @@ test('operational fixture cleanup filters are restricted to tracked Student, Use
     assert.deepEqual(ownedChildRecordFilters(), {});
     assert.deepEqual(ownedChildRecordFilters({ studentIds: [studentId], userIds: [userId], roomNumbers: [roomNumber] }), {
         User: { studentId: { $in: [studentId] } },
+        AuthSession: { userId: { $in: [userId] } },
         Payment: { studentId: { $in: [studentId] } },
         FeeLiability: { studentId: { $in: [studentId] } },
         CheckInRecord: { $or: [{ studentId: { $in: [studentId] } }, { roomNumber: { $in: [roomNumber] } }] },
