@@ -52,6 +52,12 @@ test('real HTTP application lifecycle, applicant privacy, recovery, correction, 
         const actors = {};
         for (const role of ['admin', 'warden', 'office_staff', 'staff', 'security_staff', 'university_management']) actors[role] = await userFor(role);
         actors.student = await userFor('student', existingStudent._id);
+        const activeSession = await fixtures.create('AcademicSession', {
+            name: 'Fall 2026', semester: 'Fall', year: 2026,
+            startDate: new Date('2026-08-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+            status: 'Active', submissionFence: 0, createdBy: actors.admin.user._id, updatedBy: actors.admin.user._id,
+            activatedBy: actors.admin.user._id, activatedAt: new Date('2026-08-01T00:00:00.000Z')
+        });
         const createStoredApplication = async (label, overrides = {}) => {
             const { applicationReference, accessSecretHash } = credentials.createApplicationCredentials();
             const { status = 'Pending', reviewedBy = null, reviewedAt = null, ...bodyOverrides } = overrides;
@@ -79,11 +85,13 @@ test('real HTTP application lifecycle, applicant privacy, recovery, correction, 
             assert.equal(submissions[key].status, 201, key + ' synthetic submission');
             assert.equal(Object.hasOwn(submissions[key].body, 'accessSecretHash'), false);
         }
+        assert.equal(await models.AcademicSession.countDocuments({ _id: activeSession._id, status: 'Active' }), 1);
         const apps = {};
         for (const [key, submission] of Object.entries(submissions)) {
             apps[key] = await models.HostelApplication.findOne({ applicationReference: submission.body.applicationReference })
                 .select('+accessSecretHash').lean();
             assert.ok(apps[key]);
+            assert.equal(String(apps[key].academicSessionId), String(activeSession._id), `${key} retains the Active session reference`);
         }
         const linkedApp = await createStoredApplication('LINKED', {
             applicantName: existingStudent.name,
@@ -223,6 +231,8 @@ test('real HTTP application lifecycle, applicant privacy, recovery, correction, 
                 method: 'POST', token: actors.admin.token, body: { decision: 'approve' }
             });
             assert.equal(approved.status, 200);
+        assert.equal(String(approved.body.data.academicSessionId), String(activeSession._id),
+            'application decision preserves the original AcademicSession reference');
             const student = await models.Student.findById(approved.body.data.studentId).lean();
             assert.ok(student);
             assert.equal(student.registrationNumberKey, 'c5-app-approval');
