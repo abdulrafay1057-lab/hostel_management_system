@@ -1,4 +1,4 @@
-# Harbor HMS deployment guide
+# QAU HMS deployment guide
 
 This guide describes required configuration. It does not verify or claim that
 any production host, TLS certificate, proxy, CSP, or HSTS configuration has
@@ -127,13 +127,13 @@ traffic at `hms_demo` as a workaround. Follow
 Use an authenticated, TLS-protected MongoDB replica set or sharded cluster on
 a private network. Standalone MongoDB is unsupported because application
 workflows require transactions. Grant the application only the database
-permissions it needs. Before starting the API, provision the thirteen required
-unique indexes and both identifier counter documents through a reviewed,
-backed-up deployment procedure. The application has `autoIndex` disabled and
+permissions it needs. Before starting the API, provision and verify all 33
+required index definitions (20 unique and 13 non-unique) and both identifier
+counter documents through a reviewed, backed-up deployment procedure. The application has `autoIndex` disabled and
 does not create, replace, or repair indexes or counters.
 
 Startup connects to MongoDB, verifies a writable transaction-capable topology
-with a read-only transaction probe, verifies all thirteen index definitions,
+with a read-only transaction probe, verifies all 33 index definitions,
 and verifies the Payment and Maintenance counters are valid and not behind
 existing identifiers. It starts listening only after these checks pass. A
 failure disconnects from MongoDB and reports a sanitized actionable message.
