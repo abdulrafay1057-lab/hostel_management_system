@@ -68,6 +68,26 @@ export type AuthUser = {
   studentId?: string
 }
 
+export type AcademicSessionStatus = 'Draft' | 'Active' | 'Closed'
+export type AcademicSession = {
+  _id: string
+  name: string
+  semester: 'Spring' | 'Fall'
+  year: number
+  startDate: string
+  endDate: string
+  status: AcademicSessionStatus
+  createdAt?: string
+  updatedAt?: string
+  createdBy?: string
+  updatedBy?: string
+  activatedBy?: string | null
+  activatedAt?: string | null
+  closedBy?: string | null
+  closedAt?: string | null
+}
+export type AcademicSessionInput = { name: string; startDate: string; endDate: string }
+
 export type InstitutionalRole = Extract<AuthUserRole, 'warden' | 'office_staff' | 'security_staff' | 'university_management'>
 export type ManagedAccountRole = InstitutionalRole | 'staff'
 
@@ -145,7 +165,7 @@ export type ApplicationListQuery = {
   page: number
   limit: number
   status?: ApplicationStatus
-  academicSession?: string
+  academicSession?: string | null
 }
 export type ApplicationListResult = { page: number; limit: number; total: number; pages: number; data: ReviewerApplication[] }
 export type ApplicationReviewInput =
@@ -589,6 +609,117 @@ export type Complaint = {
   closedBy?: string | null
   closedAt?: string | null
 }
+
+export type FeeCategory = 'Hostel Accommodation Fee' | 'Admission Fee' | 'Security Deposit' | 'Utility Fee' | 'Other'
+export type FeeStructure = {
+  _id: string
+  academicSessionId: string
+  name: string
+  category: FeeCategory
+  description: string
+  amountPaisa: number
+  currency: 'PKR'
+  dueDate: string
+  isActive: boolean
+  createdAt: string
+  updatedAt: string
+}
+export type FeeStructureInput = { name: string; category: FeeCategory; description?: string; amount: string; dueDate: string; isActive?: boolean }
+export type FeeLiability = {
+  _id: string
+  studentId: string
+  academicSessionId: string
+  feeStructureId: string
+  assessedAmountPaisa: number
+  settledAmountPaisa: number
+  outstandingAmountPaisa: number
+  overdueAmountPaisa: number
+  category: FeeCategory
+  description: string
+  currency: 'PKR'
+  dueDate: string
+  assessedAt: string
+}
+export type FeeReceipt = {
+  transactionId: string
+  recordType: 'fee_settlement'
+  student: { id: string; name: string; registrationNumber: string }
+  fee: { category: FeeCategory; description: string }
+  academicSession: { id: string; name: string }
+  amountPaisa: number
+  currency: 'PKR'
+  method: 'Cash' | 'Bank Transfer' | 'Bank Deposit'
+  date: string
+  receivedAt: string
+  status: 'Paid' | 'Reversed'
+}
+export type FeePage<T> = { page: number; limit: number; total: number; data: T[] }
+export type FeeListQuery = { page: number; limit: number; academicSessionId?: string; studentId?: string; isActive?: boolean }
+export type ReportFilters = { academicSessionId?: string; hostelId?: string; from?: string; to?: string }
+export type ReportPageQuery = ReportFilters & { page: number; limit: number }
+export type FinancialReport = {
+  scope: 'canonical_fee_liabilities_and_fee_settlement_payments'
+  currency: 'PKR'
+  filters: { academicSessionId: string | null; from: string | null; to: string | null }
+  definitions: Record<string, string>
+  current: {
+    assessedAmountPaisa: number; grossCollectedPaisa: number; reversedAmountPaisa: number
+    netCollectedPaisa: number; outstandingAmountPaisa: number; overdueAmountPaisa: number
+    collectionRatePercent: number; liabilityCount: number
+  }
+  period: {
+    grossCollectedPaisa: number; reversedAmountPaisa: number; netActivityPaisa: number
+    settlementCount: number; reversalCount: number
+  }
+  legacyPayments: { count: number; amountTotal: number; currency: string }
+  unassociated: { liabilitiesWithoutCanonicalSession: number; settlementsWithoutCanonicalSession: number; hostelFilterSupported: boolean; aggregateOnly?: boolean }
+  byCategory?: { category: string; liabilityCount: number; assessedAmountPaisa: number; settledAmountPaisa: number; outstandingAmountPaisa: number }[]
+  details?: FinancialReportDetail[]
+  pagination?: { page: number; limit: number; total: number }
+}
+export type FinancialReportDetail = {
+  _id: string
+  student: { name?: string; registrationNumber?: string }
+  academicSession?: string
+  category: FeeCategory
+  description: string
+  currency: 'PKR'
+  assessedAmountPaisa: number
+  settledAmountPaisa: number
+  dueDate: string
+  assessedAt: string
+  outstandingAmountPaisa: number
+}
+export type OperationalReport = {
+  filters: { academicSessionId: string | null; hostelId: string | null; from: string | null; to: string | null }
+  inventory: {
+    rooms: number; capacity: number; occupiedAssignments: number; verifiedAssignments: number; unresolvedAssignments: number
+    maintenanceBeds: number; freeRoomCapacity: number; totalNamedBeds: number; occupiedVerifiedBeds: number
+    availableNamedBeds: number; allocatableNamedBeds: number; bedsWithheldForUnresolvedOccupancy: number
+    capacityInconsistencies: number; roomsWithBedInventoryMismatch: number
+  }
+  students: { nonArchivedInstitutionalTotal: number; assignedToActiveAllotment: number; withoutActiveAllotment: number; sessionFilterApplied: false }
+  workflows: Record<'applications' | 'renewals' | 'transfers' | 'maintenance', { byStatus: Record<string, number>; sessionFilterApplied: boolean; hostelFilterApplied?: boolean; hostelFilterMeaning?: string | null }>
+  unassociated: { applicationsWithoutCanonicalSession: number; renewalsWithoutCanonicalSession: number; activeAllotmentsWithoutCanonicalSession: number; historicalAllotmentsWithoutStoredHostelReference: number }
+  limitations: string[]
+  hostels?: {
+    hostel: { id: string; code: string; name: string; status: string }
+    rooms: number; totalCapacity: number; occupiedAssignments: number; verifiedAssignments: number; unresolvedAssignments: number
+    maintenanceBeds: number; freeRoomCapacity: number; totalNamedBeds: number; occupiedVerifiedBeds: number
+    availableNamedBeds: number; bedsWithheldForUnresolvedOccupancy: number; allocatableNamedBeds: number
+    capacityInconsistency: boolean; bedInventoryMismatch: boolean
+  }[]
+}
+export type OperationalReportDetail = {
+  _id: string
+  hostel: { name?: string; code?: string }
+  number: string
+  capacity: number
+  status: string
+  assignmentCounts: { _id: string | null; count: number }[]
+  bedCounts: { _id: string | null; count: number }[]
+}
+export type ReportPage<T> = { page: number; limit: number; total: number; data: T[] }
 export type ComplaintPage = { page: number; limit: number; total: number; count: number; data: Complaint[] }
 export type ComplaintListQuery = { page: number; limit: number; status?: ComplaintStatus; category?: ComplaintCategory }
 export type ComplaintSubmission = { subject: string; description: string; category: ComplaintCategory; location?: string }
@@ -887,7 +1018,7 @@ function parseVisitorHostStudents(value: unknown): VisitorHostStudent[] {
   })
 }
 
-async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
+async function requestResponse(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
   let res: Response
   const token = authenticated ? getToken() : null
   try {
@@ -907,6 +1038,11 @@ async function request(path: string, init?: RequestInit, base = API_URL, authent
     setToken(null)
     unauthorizedHandler?.()
   }
+  return res
+}
+
+async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true) {
+  const res = await requestResponse(path, init, base, authenticated)
   const text = await res.text()
   let body: any = null
   try {
@@ -916,6 +1052,18 @@ async function request(path: string, init?: RequestInit, base = API_URL, authent
   }
   if (!res.ok) throw toError(res.status, body)
   return body
+}
+
+async function requestCsv(path: string) {
+  const res = await requestResponse(path, undefined, API_BASE, true)
+  if (!res.ok) {
+    const text = await res.text()
+    let body: unknown = text
+    try { body = text ? JSON.parse(text) : null } catch { /* Keep plain-text server errors. */ }
+    throw toError(res.status, body)
+  }
+  if (!res.headers.get('Content-Type')?.toLowerCase().includes('text/csv')) throw new ApiError('The reporting service returned an invalid CSV response.', { status: 502 })
+  return res.blob()
 }
 
 function toError(status: number, body: any) {
@@ -1098,6 +1246,365 @@ export const publicApplicationsApi = {
     if (!isRecord(body) || body.success !== true) throw new ApiError('The application tracking response is invalid.', { status: 502 })
     return parseApplicantApplication(body.data)
   },
+}
+
+function parseAcademicSession(value: unknown, management: boolean): AcademicSession {
+  if (!isRecord(value) || typeof value._id !== 'string' || !/^[a-f\d]{24}$/i.test(value._id)
+    || typeof value.name !== 'string' || !/^(Spring|Fall) [1-9]\d{3}$/.test(value.name)
+    || (value.semester !== 'Spring' && value.semester !== 'Fall')
+    || !isSafeInteger(value.year) || value.year < 1000 || value.year > 9999
+    || typeof value.startDate !== 'string' || !validDateString(value.startDate)
+    || typeof value.endDate !== 'string' || !validDateString(value.endDate)
+    || (value.status !== 'Draft' && value.status !== 'Active' && value.status !== 'Closed')) {
+    throw new ApiError('The academic-session service returned an invalid session.', { status: 502 })
+  }
+  const result: AcademicSession = {
+    _id: value._id,
+    name: value.name,
+    semester: value.semester,
+    year: value.year,
+    startDate: value.startDate,
+    endDate: value.endDate,
+    status: value.status,
+  }
+  if (!management) return result
+  for (const field of ['createdBy', 'updatedBy'] as const) {
+    if (typeof value[field] !== 'string' || !/^[a-f\d]{24}$/i.test(value[field])) throw new ApiError('The academic-session management record is invalid.', { status: 502 })
+    result[field] = value[field]
+  }
+  for (const field of ['activatedBy', 'closedBy'] as const) {
+    if (value[field] !== undefined && value[field] !== null && (typeof value[field] !== 'string' || !/^[a-f\d]{24}$/i.test(value[field]))) throw new ApiError('The academic-session management record is invalid.', { status: 502 })
+    if (value[field] !== undefined) result[field] = value[field]
+  }
+  for (const field of ['createdAt', 'updatedAt', 'activatedAt', 'closedAt'] as const) {
+    if (value[field] !== undefined && value[field] !== null && !validDateString(value[field])) throw new ApiError('The academic-session management record is invalid.', { status: 502 })
+    if ((field === 'createdAt' || field === 'updatedAt') && typeof value[field] === 'string') result[field] = value[field]
+    if ((field === 'activatedAt' || field === 'closedAt') && (typeof value[field] === 'string' || value[field] === null)) result[field] = value[field]
+  }
+  return result
+}
+
+const FEE_CATEGORIES: ReadonlySet<string> = new Set(['Hostel Accommodation Fee', 'Admission Fee', 'Security Deposit', 'Utility Fee', 'Other'])
+const FEE_METHODS: ReadonlySet<string> = new Set(['Cash', 'Bank Transfer', 'Bank Deposit'])
+const isFeeCategory = (value: unknown): value is FeeCategory => typeof value === 'string' && FEE_CATEGORIES.has(value)
+function assertFeeObjectId(id: string, label: string) {
+  if (!OBJECT_ID_PATTERN.test(id)) throw new ApiError(`A valid ${label} ID is required.`, { status: 400 })
+}
+function parseFeeStructure(value: unknown): FeeStructure {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.academicSessionId !== 'string' || !OBJECT_ID_PATTERN.test(value.academicSessionId)
+    || typeof value.name !== 'string' || !value.name.trim() || !isFeeCategory(value.category)
+    || typeof value.description !== 'string' || !isSafeInteger(value.amountPaisa) || value.amountPaisa < 1
+    || value.currency !== 'PKR' || typeof value.dueDate !== 'string' || !validDateString(value.dueDate)
+    || typeof value.isActive !== 'boolean' || !validDateString(value.createdAt) || !validDateString(value.updatedAt)) {
+    throw new ApiError('The fee structure service returned an invalid record.', { status: 502 })
+  }
+  return { _id: value._id, academicSessionId: value.academicSessionId, name: value.name, category: value.category, description: value.description, amountPaisa: value.amountPaisa, currency: 'PKR', dueDate: value.dueDate, isActive: value.isActive, createdAt: value.createdAt, updatedAt: value.updatedAt }
+}
+function parseFeeLiability(value: unknown): FeeLiability {
+  if (!isRecord(value) || typeof value._id !== 'string' || !OBJECT_ID_PATTERN.test(value._id)
+    || typeof value.studentId !== 'string' || !OBJECT_ID_PATTERN.test(value.studentId)
+    || typeof value.academicSessionId !== 'string' || !OBJECT_ID_PATTERN.test(value.academicSessionId)
+    || typeof value.feeStructureId !== 'string' || !OBJECT_ID_PATTERN.test(value.feeStructureId)
+    || !isSafeInteger(value.assessedAmountPaisa) || value.assessedAmountPaisa < 1
+    || !isSafeInteger(value.settledAmountPaisa) || value.settledAmountPaisa < 0 || value.settledAmountPaisa > value.assessedAmountPaisa
+    || !isSafeInteger(value.outstandingAmountPaisa) || value.outstandingAmountPaisa !== value.assessedAmountPaisa - value.settledAmountPaisa
+    || !isSafeInteger(value.overdueAmountPaisa) || value.overdueAmountPaisa < 0 || value.overdueAmountPaisa > value.outstandingAmountPaisa
+    || !isFeeCategory(value.category) || typeof value.description !== 'string' || value.currency !== 'PKR'
+    || typeof value.dueDate !== 'string' || !validDateString(value.dueDate) || !validDateString(value.assessedAt)) {
+    throw new ApiError('The fee liability service returned an invalid record.', { status: 502 })
+  }
+  return { _id: value._id, studentId: value.studentId, academicSessionId: value.academicSessionId, feeStructureId: value.feeStructureId, assessedAmountPaisa: value.assessedAmountPaisa, settledAmountPaisa: value.settledAmountPaisa, outstandingAmountPaisa: value.outstandingAmountPaisa, overdueAmountPaisa: value.overdueAmountPaisa, category: value.category, description: value.description, currency: 'PKR', dueDate: value.dueDate, assessedAt: value.assessedAt }
+}
+function parseFeeReceipt(value: unknown): FeeReceipt {
+  if (!isRecord(value) || typeof value.transactionId !== 'string' || !/^TX-\d+$/.test(value.transactionId)
+    || value.recordType !== 'fee_settlement' || !isRecord(value.student) || !OBJECT_ID_PATTERN.test(String(value.student.id))
+    || typeof value.student.name !== 'string' || typeof value.student.registrationNumber !== 'string'
+    || !isRecord(value.fee) || !isFeeCategory(value.fee.category) || typeof value.fee.description !== 'string'
+    || !isRecord(value.academicSession) || !OBJECT_ID_PATTERN.test(String(value.academicSession.id)) || typeof value.academicSession.name !== 'string'
+    || !isSafeInteger(value.amountPaisa) || value.amountPaisa < 1 || value.currency !== 'PKR'
+    || typeof value.method !== 'string' || !FEE_METHODS.has(value.method)
+    || typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.date)
+    || !validDateString(value.receivedAt) || (value.status !== 'Paid' && value.status !== 'Reversed')) {
+    throw new ApiError('The fee receipt service returned an invalid receipt.', { status: 502 })
+  }
+  // bankReference is intentionally omitted from the frontend DTO.
+  return { transactionId: value.transactionId, recordType: 'fee_settlement', student: { id: String(value.student.id), name: value.student.name, registrationNumber: value.student.registrationNumber }, fee: { category: value.fee.category, description: value.fee.description }, academicSession: { id: String(value.academicSession.id), name: value.academicSession.name }, amountPaisa: value.amountPaisa, currency: 'PKR', method: value.method as FeeReceipt['method'], date: value.date, receivedAt: value.receivedAt, status: value.status }
+}
+function parseFeePage<T>(value: unknown, parseItem: (item: unknown) => T): FeePage<T> {
+  if (!isRecord(value) || value.success !== true || !isSafeInteger(value.page) || value.page < 1
+    || !isSafeInteger(value.limit) || value.limit < 1 || value.limit > 100 || !isSafeInteger(value.total) || value.total < 0
+    || !Array.isArray(value.data) || value.data.length > value.limit) throw new ApiError('The fee list response is invalid.', { status: 502 })
+  return { page: value.page, limit: value.limit, total: value.total, data: value.data.map(parseItem) }
+}
+
+export const academicSessionsApi = {
+  async current(): Promise<AcademicSession> {
+    const body = await request('/academic-sessions/current', undefined, API_BASE, false)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The current academic-session response is invalid.', { status: 502 })
+    const current = parseAcademicSession(body.data, false)
+    if (current.status !== 'Active') throw new ApiError('The current academic-session response is invalid.', { status: 502 })
+    return current
+  },
+  async list(): Promise<AcademicSession[]> {
+    const body = await request('/academic-sessions', undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true || !Array.isArray(body.data)) throw new ApiError('The academic-session list response is invalid.', { status: 502 })
+    return body.data.map((record) => parseAcademicSession(record, true))
+  },
+  async get(id: string): Promise<AcademicSession> {
+    assertAcademicSessionId(id)
+    const body = await request(`/academic-sessions/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The academic-session detail response is invalid.', { status: 502 })
+    return parseAcademicSession(body.data, true)
+  },
+  async create(input: AcademicSessionInput): Promise<AcademicSession> {
+    return parseAcademicSession(await request('/academic-sessions', { method: 'POST', body: JSON.stringify(academicSessionBody(input)) }, API_BASE).then((body) => {
+      if (!isRecord(body) || body.success !== true) throw new ApiError('The academic-session create response is invalid.', { status: 502 })
+      return body.data
+    }), true)
+  },
+  async update(id: string, input: Partial<AcademicSessionInput>): Promise<AcademicSession> {
+    assertAcademicSessionId(id)
+    const body = await request(`/academic-sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(academicSessionBody(input)) }, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The academic-session update response is invalid.', { status: 502 })
+    return parseAcademicSession(body.data, true)
+  },
+  async activate(id: string): Promise<AcademicSession> {
+    return academicSessionTransition(id, 'activate')
+  },
+  async close(id: string): Promise<AcademicSession> {
+    return academicSessionTransition(id, 'close')
+  },
+}
+
+const reportDateOnly = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
+  && Number.isFinite(Date.parse(`${value}T00:00:00.000Z`))
+  && new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value
+
+function reportQuery(filters: ReportFilters = {}) {
+  const params = new URLSearchParams()
+  for (const key of ['academicSessionId', 'hostelId'] as const) {
+    const value = filters[key]
+    if (value !== undefined) {
+      if (!/^[a-f\d]{24}$/i.test(value)) throw new ApiError(`A valid ${key === 'hostelId' ? 'Hostel' : 'academic session'} filter is required.`, { status: 400 })
+      params.set(key, value.toLowerCase())
+    }
+  }
+  for (const key of ['from', 'to'] as const) {
+    const value = filters[key]
+    if (value !== undefined) {
+      if (!reportDateOnly(value)) throw new ApiError(`Report ${key} date must be a valid YYYY-MM-DD calendar date.`, { status: 400 })
+      params.set(key, value)
+    }
+  }
+  if (filters.from && filters.to && filters.from > filters.to) throw new ApiError('Report start date must be on or before the end date.', { status: 400 })
+  return params
+}
+
+const reportInteger = (value: unknown) => isSafeInteger(value) && value >= 0
+const reportAmountFields = ['assessedAmountPaisa', 'grossCollectedPaisa', 'reversedAmountPaisa', 'netCollectedPaisa', 'outstandingAmountPaisa', 'overdueAmountPaisa', 'liabilityCount'] as const
+const reportPeriodFields = ['grossCollectedPaisa', 'reversedAmountPaisa', 'netActivityPaisa', 'settlementCount', 'reversalCount'] as const
+const invalidReport = (scope: string) => new ApiError(`The ${scope} report response is invalid.`, { status: 502 })
+
+function parseFinancialReport(value: unknown): FinancialReport {
+  if (!isRecord(value) || value.scope !== 'canonical_fee_liabilities_and_fee_settlement_payments' || value.currency !== 'PKR'
+    || !isRecord(value.current) || !isRecord(value.period) || !isRecord(value.legacyPayments)
+    || !isRecord(value.filters) || !isRecord(value.definitions) || !isRecord(value.unassociated)) throw invalidReport('financial')
+  const current = value.current as Record<string, unknown>
+  const period = value.period as Record<string, unknown>
+  const legacy = value.legacyPayments as Record<string, unknown>
+  const unassociated = value.unassociated as Record<string, unknown>
+  const definitions = value.definitions as Record<string, unknown>
+  if (reportAmountFields.some((field) => !reportInteger(current[field])) || !reportPeriodFields.every((field) => reportInteger(period[field]))
+    || typeof current.collectionRatePercent !== 'number' || !Number.isFinite(current.collectionRatePercent) || current.collectionRatePercent < 0
+    || !reportInteger(legacy.count) || typeof legacy.amountTotal !== 'number' || !Number.isFinite(legacy.amountTotal)
+    || typeof legacy.currency !== 'string' || typeof unassociated.hostelFilterSupported !== 'boolean'
+    || !['liabilitiesWithoutCanonicalSession', 'settlementsWithoutCanonicalSession'].every((field) => reportInteger(unassociated[field]))
+    || !Object.values(definitions).every((definition) => typeof definition === 'string')) throw invalidReport('financial')
+  const sessionId = value.filters.academicSessionId
+  const from = value.filters.from
+  const to = value.filters.to
+  if (!(sessionId === null || typeof sessionId === 'string' && /^[a-f\d]{24}$/i.test(sessionId))
+    || !(from === null || typeof from === 'string' && reportDateOnly(from))
+    || !(to === null || typeof to === 'string' && reportDateOnly(to))) throw invalidReport('financial')
+  if (value.byCategory !== undefined && (!Array.isArray(value.byCategory) || value.byCategory.some((item) => !isRecord(item) || typeof item.category !== 'string'
+    || !['liabilityCount', 'assessedAmountPaisa', 'settledAmountPaisa', 'outstandingAmountPaisa'].every((field) => reportInteger(item[field]))))) throw invalidReport('financial')
+  return value as unknown as FinancialReport
+}
+
+function parseOperationalReport(value: unknown): OperationalReport {
+  const integerFields = ['rooms', 'capacity', 'occupiedAssignments', 'verifiedAssignments', 'unresolvedAssignments', 'maintenanceBeds', 'freeRoomCapacity', 'totalNamedBeds', 'occupiedVerifiedBeds', 'availableNamedBeds', 'allocatableNamedBeds', 'bedsWithheldForUnresolvedOccupancy', 'capacityInconsistencies', 'roomsWithBedInventoryMismatch']
+  if (!isRecord(value) || !isRecord(value.filters) || !isRecord(value.inventory) || !isRecord(value.students) || !isRecord(value.workflows)
+    || !isRecord(value.unassociated) || !Array.isArray(value.limitations)) throw invalidReport('operational')
+  const inventory = value.inventory as Record<string, unknown>
+  const students = value.students as Record<string, unknown>
+  const unassociated = value.unassociated as Record<string, unknown>
+  const filters = value.filters as Record<string, unknown>
+  const validNullableId = (item: unknown) => item === null || typeof item === 'string' && /^[a-f\d]{24}$/i.test(item)
+  const validNullableDate = (item: unknown) => item === null || typeof item === 'string' && reportDateOnly(item)
+  if (integerFields.some((field) => !reportInteger(inventory[field]))
+    || !['nonArchivedInstitutionalTotal', 'assignedToActiveAllotment', 'withoutActiveAllotment'].every((field) => reportInteger(students[field]))
+    || !['applicationsWithoutCanonicalSession', 'renewalsWithoutCanonicalSession', 'activeAllotmentsWithoutCanonicalSession', 'historicalAllotmentsWithoutStoredHostelReference'].every((field) => reportInteger(unassociated[field]))
+    || !value.limitations.every((item) => typeof item === 'string')
+    || !validNullableId(filters.academicSessionId) || !validNullableId(filters.hostelId)
+    || !validNullableDate(filters.from) || !validNullableDate(filters.to)) throw invalidReport('operational')
+  for (const key of ['applications', 'renewals', 'transfers', 'maintenance']) {
+    const group = value.workflows[key]
+    if (!isRecord(group) || !isRecord(group.byStatus) || !Object.values(group.byStatus).every(reportInteger)
+      || typeof group.sessionFilterApplied !== 'boolean') throw invalidReport('operational')
+  }
+  const hostelIntegerFields = ['rooms', 'totalCapacity', 'occupiedAssignments', 'verifiedAssignments', 'unresolvedAssignments', 'maintenanceBeds', 'freeRoomCapacity', 'totalNamedBeds', 'occupiedVerifiedBeds', 'availableNamedBeds', 'allocatableNamedBeds', 'bedsWithheldForUnresolvedOccupancy']
+  if (value.hostels !== undefined && (!Array.isArray(value.hostels) || value.hostels.some((item) => !isRecord(item) || !isRecord(item.hostel)
+    || typeof item.hostel.id !== 'string' || !/^[a-f\d]{24}$/i.test(item.hostel.id) || typeof item.hostel.name !== 'string' || typeof item.hostel.code !== 'string' || typeof item.hostel.status !== 'string'
+    || hostelIntegerFields.some((field) => !reportInteger(item[field])) || typeof item.capacityInconsistency !== 'boolean' || typeof item.bedInventoryMismatch !== 'boolean'))) throw invalidReport('operational')
+  return value as unknown as OperationalReport
+}
+
+function parseReportPage<T>(body: unknown, parseItem: (item: unknown) => T): ReportPage<T> {
+  if (!isRecord(body) || !Array.isArray(body.data) || !Number.isSafeInteger(body.page) || !Number.isSafeInteger(body.limit) || !reportInteger(body.total)) throw invalidReport('detail')
+  return { page: body.page as number, limit: body.limit as number, total: body.total as number, data: body.data.map(parseItem) }
+}
+
+function parseFinancialReportDetail(value: unknown): FinancialReportDetail {
+  if (!isRecord(value) || typeof value._id !== 'string' || !isRecord(value.student) || !(value.academicSession === undefined || value.academicSession === null || typeof value.academicSession === 'string')
+    || typeof value.category !== 'string' || typeof value.description !== 'string' || value.currency !== 'PKR'
+    || !['assessedAmountPaisa', 'settledAmountPaisa', 'outstandingAmountPaisa'].every((field) => reportInteger(value[field]))
+    || typeof value.dueDate !== 'string' || !Number.isFinite(Date.parse(value.dueDate)) || typeof value.assessedAt !== 'string' || !Number.isFinite(Date.parse(value.assessedAt))) throw invalidReport('financial detail')
+  return value as unknown as FinancialReportDetail
+}
+
+function parseOperationalReportDetail(value: unknown): OperationalReportDetail {
+  if (!isRecord(value) || typeof value._id !== 'string' || !isRecord(value.hostel) || typeof value.number !== 'string' || !reportInteger(value.capacity)
+    || typeof value.status !== 'string' || !Array.isArray(value.assignmentCounts) || !Array.isArray(value.bedCounts)) throw invalidReport('operational detail')
+  for (const list of [value.assignmentCounts, value.bedCounts]) if (list.some((row) => !isRecord(row) || !(row._id === null || typeof row._id === 'string') || !reportInteger(row.count))) throw invalidReport('operational detail')
+  return value as unknown as OperationalReportDetail
+}
+
+export const reportsApi = {
+  async financial(filters: ReportFilters = {}): Promise<FinancialReport> {
+    const body = await request(`/reports/financial?${reportQuery(filters).toString()}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw invalidReport('financial')
+    return parseFinancialReport(body.data)
+  },
+  async operational(filters: ReportFilters = {}): Promise<OperationalReport> {
+    const body = await request(`/reports/operational?${reportQuery(filters).toString()}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw invalidReport('operational')
+    return parseOperationalReport(body.data)
+  },
+  async financialDetails(query: ReportPageQuery): Promise<ReportPage<FinancialReportDetail>> {
+    if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new ApiError('Report page must be positive and limit must be between 1 and 100.', { status: 400 })
+    const params = reportQuery({ academicSessionId: query.academicSessionId, from: query.from, to: query.to })
+    params.set('page', String(query.page)); params.set('limit', String(query.limit))
+    return parseReportPage(await request(`/reports/financial/details?${params}`, undefined, API_BASE), parseFinancialReportDetail)
+  },
+  async operationalDetails(query: Pick<ReportPageQuery, 'hostelId' | 'page' | 'limit'>): Promise<ReportPage<OperationalReportDetail>> {
+    if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new ApiError('Report page must be positive and limit must be between 1 and 100.', { status: 400 })
+    const params = reportQuery({ hostelId: query.hostelId }); params.set('page', String(query.page)); params.set('limit', String(query.limit))
+    return parseReportPage(await request(`/reports/operational/details?${params}`, undefined, API_BASE), parseOperationalReportDetail)
+  },
+  async exportCsv(type: 'financial' | 'operational', filters: ReportFilters = {}): Promise<Blob> {
+    const params = reportQuery(filters); params.set('type', type)
+    return requestCsv(`/reports/export?${params.toString()}`)
+  },
+}
+
+function feeQuery(query: FeeListQuery): URLSearchParams {
+  if (!isSafeInteger(query.page) || query.page < 1 || !isSafeInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new ApiError('Fee page must be positive and limit must be between 1 and 100.', { status: 400 })
+  const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+  if (query.academicSessionId) { assertFeeObjectId(query.academicSessionId, 'academic session'); params.set('academicSessionId', query.academicSessionId) }
+  if (query.studentId) { assertFeeObjectId(query.studentId, 'Student'); params.set('studentId', query.studentId) }
+  if (query.isActive !== undefined) params.set('isActive', String(query.isActive))
+  return params
+}
+
+export const feeStructuresApi = {
+  async list(query: FeeListQuery): Promise<FeePage<FeeStructure>> {
+    return parseFeePage(await request(`/fees/structures?${feeQuery(query).toString()}`, undefined, API_BASE), parseFeeStructure)
+  },
+  async create(academicSessionId: string, input: FeeStructureInput): Promise<FeeStructure> {
+    assertFeeObjectId(academicSessionId, 'academic session')
+    const body = await request('/fees/structures', { method: 'POST', body: JSON.stringify({ academicSessionId, name: input.name, category: input.category, description: input.description ?? '', amount: input.amount, dueDate: input.dueDate, ...(input.isActive !== undefined ? { isActive: input.isActive } : {}) }) }, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee structure response is invalid.', { status: 502 })
+    return parseFeeStructure(body.data)
+  },
+  async update(id: string, input: Partial<FeeStructureInput>): Promise<FeeStructure> {
+    assertFeeObjectId(id, 'fee structure')
+    const allowed = ['name', 'category', 'description', 'amount', 'dueDate', 'isActive']
+    if (!input || Object.keys(input).some((key) => !allowed.includes(key))) throw new ApiError('Fee structure details are invalid.', { status: 400 })
+    const body = await request(`/fees/structures/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee structure update response is invalid.', { status: 502 })
+    return parseFeeStructure(body.data)
+  },
+}
+
+export const feeLiabilitiesApi = {
+  async list(query: FeeListQuery): Promise<FeePage<FeeLiability>> {
+    return parseFeePage(await request(`/fees/liabilities?${feeQuery(query).toString()}`, undefined, API_BASE), parseFeeLiability)
+  },
+  async listMine(query: Pick<FeeListQuery, 'page' | 'limit'>): Promise<FeePage<FeeLiability>> {
+    const params = feeQuery(query)
+    return parseFeePage(await request(`/fees/liabilities/me?${params.toString()}`, undefined, API_BASE), parseFeeLiability)
+  },
+  async get(id: string): Promise<FeeLiability> {
+    assertFeeObjectId(id, 'fee liability')
+    const body = await request(`/fees/liabilities/${encodeURIComponent(id)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee liability response is invalid.', { status: 502 })
+    return parseFeeLiability(body.data)
+  },
+  async assess(studentId: string, feeStructureId: string): Promise<FeeLiability> {
+    assertFeeObjectId(studentId, 'Student'); assertFeeObjectId(feeStructureId, 'fee structure')
+    const body = await request('/fees/liabilities', { method: 'POST', body: JSON.stringify({ studentId, feeStructureId }) }, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee assessment response is invalid.', { status: 502 })
+    return parseFeeLiability(body.data)
+  },
+}
+
+export const feeSettlementsApi = {
+  async record(liabilityId: string, input: { amount: string; method: FeeReceipt['method']; bankReference?: string }, idempotencyKey: string): Promise<FeeReceipt> {
+    assertFeeObjectId(liabilityId, 'fee liability')
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) throw new ApiError('A valid idempotency key is required.', { status: 400 })
+    const body = await request(`/fees/liabilities/${encodeURIComponent(liabilityId)}/settlements`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ amount: input.amount, method: input.method, ...(input.bankReference !== undefined ? { bankReference: input.bankReference } : {}) }) }, API_BASE)
+    if (!isRecord(body) || body.success !== true || typeof body.replayed !== 'boolean') throw new ApiError('The fee settlement response is invalid.', { status: 502 })
+    return parseFeeReceipt(body.data)
+  },
+  async reverse(transactionId: string, reason: string): Promise<FeeReceipt> {
+    if (!/^TX-\d+$/.test(transactionId)) throw new ApiError('A valid fee settlement transaction ID is required.', { status: 400 })
+    if (typeof reason !== 'string' || !reason.trim()) throw new ApiError('A reversal reason is required.', { status: 400 })
+    const body = await request(`/fees/settlements/${encodeURIComponent(transactionId)}/reverse`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee reversal response is invalid.', { status: 502 })
+    return parseFeeReceipt(body.data)
+  },
+}
+
+export const feeReceiptsApi = {
+  async list(query: Pick<FeeListQuery, 'page' | 'limit'>): Promise<FeePage<FeeReceipt>> {
+    const params = feeQuery(query)
+    return parseFeePage(await request(`/fees/receipts?${params.toString()}`, undefined, API_BASE), parseFeeReceipt)
+  },
+  async listMine(query: Pick<FeeListQuery, 'page' | 'limit'>): Promise<FeePage<FeeReceipt>> {
+    const params = feeQuery(query)
+    return parseFeePage(await request(`/fees/receipts/me?${params.toString()}`, undefined, API_BASE), parseFeeReceipt)
+  },
+  async get(transactionId: string): Promise<FeeReceipt> {
+    if (!/^TX-\d+$/.test(transactionId)) throw new ApiError('A valid fee settlement transaction ID is required.', { status: 400 })
+    const body = await request(`/fees/receipts/${encodeURIComponent(transactionId)}`, undefined, API_BASE)
+    if (!isRecord(body) || body.success !== true) throw new ApiError('The fee receipt response is invalid.', { status: 502 })
+    return parseFeeReceipt(body.data)
+  },
+}
+
+function assertAcademicSessionId(id: string) {
+  if (!/^[a-f\d]{24}$/i.test(id)) throw new ApiError('A valid academic-session ID is required.', { status: 400 })
+}
+function academicSessionBody(input: Partial<AcademicSessionInput>): Partial<AcademicSessionInput> {
+  if (!input || typeof input !== 'object' || Object.keys(input).some((field) => !['name', 'startDate', 'endDate'].includes(field))) throw new ApiError('Academic-session details are invalid.', { status: 400 })
+  return { ...(input.name !== undefined ? { name: input.name } : {}), ...(input.startDate !== undefined ? { startDate: input.startDate } : {}), ...(input.endDate !== undefined ? { endDate: input.endDate } : {}) }
+}
+async function academicSessionTransition(id: string, action: 'activate' | 'close'): Promise<AcademicSession> {
+  assertAcademicSessionId(id)
+  const body = await request(`/academic-sessions/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: '{}' }, API_BASE)
+  if (!isRecord(body) || body.success !== true) throw new ApiError('The academic-session transition response is invalid.', { status: 502 })
+  return parseAcademicSession(body.data, true)
 }
 
 function parseReviewerMutation(value: unknown): { message: string; data: ReviewerApplication } {
