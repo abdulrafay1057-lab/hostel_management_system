@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const RegistrationCode = require('../models/RegistrationCode');
@@ -21,12 +23,20 @@ const Complaint = require('../models/Complaint');
 const AcademicSession = require('../models/AcademicSession');
 const FeeStructure = require('../models/FeeStructure');
 const FeeLiability = require('../models/FeeLiability');
+const AuthSession = require('../models/AuthSession');
 const IdentifierCounter = require('../models/IdentifierCounter');
 const { REQUIRED_INDEXES, hasRequiredIndex } = require('../config/indexReadiness');
 const { numericSuffixSequence } = require('../config/databaseReadiness');
 const { IDENTIFIERS } = require('../utils/identifiers');
 const { computeRoomStatus } = require('../utils/roomHelpers');
 const { generateBedLabels } = require('../utils/bedLabels');
+const {
+    IDENTITY_MIGRATION_ID,
+    analyzeIdentityInventory,
+    inspectIdentityIndexes,
+    loadIdentityInventory,
+    verifyIdentityDatabaseReadiness
+} = require('../utils/identityMigration');
 
 const MIGRATION_NAME = 'canonical-hostel-bed-allotment-v1';
 const MAX_TRANSACTION_WRITES = 10_000;
@@ -50,11 +60,13 @@ const TARGETS = Object.freeze({
     })
 });
 const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2']);
+const COMPLETED_INDEX_MODES = Object.freeze(['completed-index-dry-run', 'completed-index-apply']);
+const COMPLETED_INDEX_CONFIRMATION = 'DEMO_V2_COMPLETED_INDEXES:hms_demo_v2';
 
 const DEFAULT_MODELS = Object.freeze({
     User, RegistrationCode, Student, Room, Payment, MaintenanceTicket, CheckInRecord, Activity,
     Hostel, Bed, Allotment, RenewalRequest, TransferRequest, VisitorVisit, Notice, Complaint, AcademicSession,
-    FeeStructure, FeeLiability, IdentifierCounter
+    FeeStructure, FeeLiability, IdentifierCounter, AuthSession
 });
 
 const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
@@ -69,11 +81,13 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
     || requirement.model === 'Notice'
     || requirement.model === 'Complaint'
     || requirement.model === 'AcademicSession'
+    || requirement.model === 'AuthSession'
     || (requirement.model === 'Payment' && (Object.hasOwn(requirement.keys, 'idempotencyKey')
         || Object.hasOwn(requirement.keys, 'bankReferenceNormalized')
         || requirement.keys.recordType === 1 || Object.hasOwn(requirement.keys, 'feeLiabilityId')))
     || requirement.model === 'FeeStructure' || requirement.model === 'FeeLiability'
 )));
+const COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS = Object.freeze(HOUSING_INDEXES.filter((item) => item.model === 'AuthSession'));
 const ORIGINAL_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => !HOUSING_INDEXES.includes(requirement)));
 const COLLECTION_NAMES = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_MODELS).map(([name, model]) => [name, model.collection.collectionName])));
 const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability']);
@@ -99,10 +113,83 @@ const isUncertainCommit = (error) => error?.codeName === 'UnknownTransactionComm
     || hasErrorLabel(error, 'UnknownTransactionCommitResult');
 const isNamespaceExists = (error) => error?.code === 48 || error?.codeName === 'NamespaceExists';
 
+const verifyCompletedIndexBackup = ({ uri, env = process.env, fileSystem = fs } = {}) => {
+    const manifestPath = env.HMS_HOUSING_BACKUP_MANIFEST;
+    const expectedManifestHash = env.HMS_HOUSING_BACKUP_MANIFEST_SHA256;
+    const localAppData = env.LOCALAPPDATA;
+    if (typeof localAppData !== 'string' || !localAppData
+        || typeof manifestPath !== 'string' || !manifestPath
+        || !/^[a-f0-9]{64}$/i.test(expectedManifestHash || '')) {
+        throw safetyError('Completed-demo index preparation requires the approved backup manifest path and its SHA-256.');
+    }
+
+    const backupRoot = path.resolve(localAppData, 'HMS-Mongo-Backups');
+    const resolvedManifest = path.resolve(manifestPath);
+    const relativeManifest = path.relative(backupRoot, resolvedManifest);
+    if (!relativeManifest || relativeManifest.startsWith('..') || path.isAbsolute(relativeManifest)
+        || path.basename(resolvedManifest) !== 'backup-manifest.json') {
+        throw safetyError('The approved backup manifest must be inside the dedicated HMS-Mongo-Backups directory.');
+    }
+
+    let manifest;
+    let manifestBytes;
+    try {
+        manifestBytes = fileSystem.readFileSync(resolvedManifest);
+        if (crypto.createHash('sha256').update(manifestBytes).digest('hex').toLowerCase() !== expectedManifestHash.toLowerCase()) {
+            throw safetyError('The backup manifest SHA-256 does not match the explicitly supplied verification value.');
+        }
+        manifest = JSON.parse(manifestBytes.toString('utf8'));
+    } catch (error) {
+        if (error instanceof MigrationSafetyError) throw error;
+        throw safetyError('The approved backup manifest could not be read or parsed.');
+    }
+
+    const archive = manifest?.archive;
+    const archivePath = typeof archive?.path === 'string' ? path.resolve(archive.path) : '';
+    const relativeArchive = archivePath ? path.relative(path.dirname(resolvedManifest), archivePath) : '..';
+    const aclPrincipals = Array.isArray(archive?.aclPrincipals) ? archive.aclPrincipals : [];
+    const currentOperator = env.USERDOMAIN && env.USERNAME ? `${env.USERDOMAIN}\\${env.USERNAME}` : null;
+    const allowedPrincipals = new Set(['NT AUTHORITY\\SYSTEM', 'BUILTIN\\Administrators', currentOperator].filter(Boolean));
+    if (manifest?.source?.uri !== uri
+        || manifest?.source?.database !== 'hms_demo_v2'
+        || manifest?.source?.replicaSet !== 'hmsTestRs'
+        || archive?.encryption !== 'age passphrase'
+        || archive?.mongodumpExitCode !== 0
+        || archive?.ageExitCode !== 0
+        || archive?.authenticatedDecryptionExitCode !== 0
+        || archive?.restoreTested !== false
+        || manifest?.baselineComparison?.currentMatchesBaseline !== true
+        || !archive?.directoryAclOwner || !archive?.fileAclOwner
+        || !aclPrincipals.includes('NT AUTHORITY\\SYSTEM')
+        || !aclPrincipals.includes('BUILTIN\\Administrators')
+        || (currentOperator && !aclPrincipals.includes(currentOperator))
+        || aclPrincipals.some((principal) => !allowedPrincipals.has(principal))
+        || !relativeArchive || relativeArchive.startsWith('..') || path.isAbsolute(relativeArchive)
+        || path.dirname(archivePath) !== path.dirname(resolvedManifest)
+        || !path.basename(archivePath).startsWith('hms_demo_v2-')
+        || !path.basename(archivePath).endsWith('.archive.gz.age')) {
+        throw safetyError('The backup manifest does not prove the approved encrypted hms_demo_v2 backup and restricted ACL evidence.');
+    }
+
+    try {
+        const stat = fileSystem.statSync(archivePath);
+        if (!stat.isFile() || !Number.isSafeInteger(archive.bytes) || archive.bytes <= 0 || stat.size !== archive.bytes
+            || !/^[a-f0-9]{64}$/i.test(archive.sha256 || '')
+            || crypto.createHash('sha256').update(fileSystem.readFileSync(archivePath)).digest('hex').toLowerCase() !== archive.sha256.toLowerCase()) {
+            throw safetyError('The encrypted backup archive does not match its manifest size and SHA-256.');
+        }
+    } catch (error) {
+        if (error instanceof MigrationSafetyError) throw error;
+        throw safetyError('The encrypted backup archive is missing or could not be verified.');
+    }
+
+    return Object.freeze({ manifestPath: resolvedManifest, manifestSha256: expectedManifestHash.toLowerCase(), archivePath, archiveSha256: archive.sha256.toLowerCase(), archiveBytes: archive.bytes });
+};
+
 const validateTarget = ({ targetName, mode, uri, env = process.env, confirmations = {} }) => {
     const target = TARGETS[targetName];
     if (!target) throw safetyError('Select only the explicitly approved development, rehearsal, or demo database target.');
-    if (!['dry-run', 'apply'].includes(mode)) throw safetyError('Select an explicit dry-run or apply mode.');
+    if (!['dry-run', 'apply', ...COMPLETED_INDEX_MODES].includes(mode)) throw safetyError('Select an explicit dry-run, apply, or completed-state index-preparation mode.');
     if (env.NODE_ENV !== target.nodeEnv) throw safetyError(`The ${target.label.toLowerCase()} migration target requires NODE_ENV=${target.nodeEnv}.`);
     if (typeof uri !== 'string' || !uri || uri !== uri.trim()) {
         throw safetyError('Supply the target URI through HMS_HOUSING_MIGRATION_URI; MONGO_URI is never used as a fallback.');
@@ -123,7 +210,22 @@ const validateTarget = ({ targetName, mode, uri, env = process.env, confirmation
         throw safetyError(`The URI does not match the approved ${target.label.toLowerCase()} host, port, database, and replica set.`);
     }
 
-    if (mode === 'apply') {
+    if (COMPLETED_INDEX_MODES.includes(mode)) {
+        if (targetName !== 'demo_v2') throw safetyError('Completed-state index preparation is authorized only for demo_v2.');
+        if (confirmations.target !== COMPLETED_INDEX_CONFIRMATION) {
+            throw safetyError(`Completed-state index preparation requires --confirm-target=${COMPLETED_INDEX_CONFIRMATION}.`);
+        }
+        if (confirmations.applicationTrafficDisabled !== true || env.APPLICATIONS_ENABLED !== 'false') {
+            throw safetyError('Completed-state index preparation requires --application-traffic-disabled-confirmed and APPLICATIONS_ENABLED=false.');
+        }
+        if (confirmations.verifiedBackup !== true || confirmations.demoFileEncryptionException !== true) {
+            throw safetyError('Completed-state index preparation requires explicit verified-backup and demo file-encryption-exception confirmations.');
+        }
+        if (mode === 'completed-index-apply' && confirmations.completedStateIndexPreparation !== true) {
+            throw safetyError('Completed-state apply requires --completed-state-index-preparation-confirmed.');
+        }
+        verifyCompletedIndexBackup({ uri, env });
+    } else if (mode === 'apply') {
         const expectedConfirmation = `${target.label}:${target.database}`;
         if (confirmations.target !== expectedConfirmation) {
             throw safetyError(`Apply mode requires --confirm-target=${expectedConfirmation}.`);
@@ -143,13 +245,15 @@ const parseCliArguments = (argv) => {
     const parsed = { targetName: null, mode: null, confirmations: {} };
     for (const argument of argv) {
         if (argument.startsWith('--target=')) parsed.targetName = argument.slice('--target='.length);
-        else if (argument === '--target' || argument === '--mode') throw safetyError('Use --target=<development|rehearsal|demo> and --mode=<dry-run|apply>.');
+        else if (argument === '--target' || argument === '--mode') throw safetyError('Use --target=<development|rehearsal|demo|demo_v2> and an explicit supported --mode.');
         else if (argument.startsWith('--mode=')) parsed.mode = argument.slice('--mode='.length);
         else if (argument.startsWith('--confirm-target=')) parsed.confirmations.target = argument.slice('--confirm-target='.length);
         else if (argument === '--maintenance-window-confirmed') parsed.confirmations.maintenanceWindow = true;
         else if (argument === '--verified-backup-confirmed') parsed.confirmations.verifiedBackup = true;
         else if (argument === '--application-traffic-disabled-confirmed') parsed.confirmations.applicationTrafficDisabled = true;
         else if (argument === '--demo-bootstrap-confirmed') parsed.confirmations.demoBootstrap = true;
+        else if (argument === '--completed-state-index-preparation-confirmed') parsed.confirmations.completedStateIndexPreparation = true;
+        else if (argument === '--demo-file-encryption-exception-confirmed') parsed.confirmations.demoFileEncryptionException = true;
         else throw safetyError('Unknown migration command-line option.');
     }
     if (!parsed.targetName || !parsed.mode) throw safetyError('Both --target and --mode are required.');
@@ -500,6 +604,198 @@ const inspectPreflight = async (db, options = {}) => {
     return { inventory, classification, indexPlan, indexMap, collections, names, models: options.models || DEFAULT_MODELS };
 };
 
+const fingerprintBusinessRecords = async (db) => {
+    const collections = [...await getCollections(db)].sort();
+    const digest = crypto.createHash('sha256');
+    let documentCount = 0;
+    for (const name of collections) {
+        const documents = await db.collection(name).find({}).toArray();
+        documents.sort((left, right) => String(left._id).localeCompare(String(right._id)));
+        for (const document of documents) {
+            digest.update(name);
+            digest.update('\0');
+            digest.update(mongoose.mongo.BSON.EJSON.stringify(document, { relaxed: false }));
+            digest.update('\n');
+            documentCount += 1;
+        }
+    }
+    return Object.freeze({ sha256: digest.digest('hex'), documentCount, collectionCount: collections.length });
+};
+
+const readPhysicalIndexInventory = async (db) => {
+    const names = [...await getCollections(db)].sort();
+    const result = new Map();
+    for (const name of names) {
+        try {
+            const indexes = await db.collection(name).listIndexes().toArray();
+            result.set(name, indexes.sort((left, right) => String(left.name).localeCompare(String(right.name))));
+        } catch {
+            throw safetyError('An existing physical index inventory could not be read; no completed-state index changes were attempted.');
+        }
+    }
+    return result;
+};
+
+const assertCompletedStatePreflight = (preflight) => {
+    if (preflight.classification.state !== 'complete') {
+        throw safetyError('Completed-state index preparation requires fully consistent canonical housing; legacy or partial state is not modified.');
+    }
+    const unexpected = preflight.indexPlan.create.filter((requirement) => !COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS.includes(requirement));
+    if (unexpected.length) {
+        throw safetyError(`Unexpected migration work is planned (${unexpected.map((item) => `${item.model}.${Object.keys(item.keys).join('+')}`).join(', ')}); no indexes or collections were created.`);
+    }
+};
+
+const verifyCompletedStateIdentityReadiness = async ({
+    db,
+    models,
+    indexInspector = inspectIdentityIndexes,
+    inventoryLoader = loadIdentityInventory,
+    inventoryAnalyzer = analyzeIdentityInventory
+} = {}) => {
+    // This preparation is specifically intended to add the two AuthSession
+    // indexes, so preflight must validate identity data without requiring those
+    // same indexes to exist already. Normal startup and the post-apply check
+    // continue to use verifyIdentityDatabaseReadiness, which requires all of
+    // them.
+    const indexState = await indexInspector(db, models, { allowEmptyBootstrap: true });
+    const expectedMissing = new Set([
+        'AuthSession.sessionIdHash',
+        'AuthSession.userId+revokedAt+lastActivityAt'
+    ]);
+    const unexpectedMissing = indexState.missing.filter((item) => (
+        !expectedMissing.has(item.label) || item.collection !== 'authsessions'
+    ));
+    if (unexpectedMissing.length) {
+        throw safetyError(`Completed-state identity preflight found unexpected missing indexes (${unexpectedMissing.map((item) => item.label).join(', ')}).`);
+    }
+    if (indexState.obsolete.length) {
+        throw safetyError('Completed-state identity preflight found obsolete identity indexes; no index was changed.');
+    }
+
+    const inventory = await inventoryLoader(db);
+    if (inventory.metadata.length !== 1
+        || inventory.metadata[0]._id !== IDENTITY_MIGRATION_ID
+        || inventory.metadata[0].version !== 1
+        || inventory.metadata[0].state !== 'complete') {
+        throw safetyError('Completed-state identity preflight requires exactly one recognized completed identity migration record.');
+    }
+    const analysis = inventoryAnalyzer(inventory, { requireComplete: true });
+    if (analysis.conflicts.length) {
+        throw safetyError(`Completed-state identity consistency verification found ${analysis.conflicts.length} issue(s).`);
+    }
+    return Object.freeze({ ready: true, missingAuthSessionIndexes: indexState.missing.map((item) => item.label) });
+};
+
+const assertOnlyPlannedIndexesAdded = ({ before, after, planned, authSessionCollectionName }) => {
+    const beforeNames = new Set(before.keys());
+    const afterNames = new Set(after.keys());
+    const removedCollections = [...beforeNames].filter((name) => !afterNames.has(name));
+    const unexpectedCollections = [...afterNames].filter((name) => !beforeNames.has(name) && name !== authSessionCollectionName);
+    if (removedCollections.length || unexpectedCollections.length) {
+        throw safetyError('The physical collection inventory changed outside the authorized AuthSession index namespace. Inspect the database read-only.');
+    }
+    const expectedNewIndexes = [...planned];
+    let addedCount = 0;
+    for (const name of afterNames) {
+        const prior = before.get(name) || [];
+        const current = after.get(name) || [];
+        const signature = (index) => mongoose.mongo.BSON.EJSON.stringify(index, { relaxed: false });
+        const priorSignatures = new Set(prior.map(signature));
+        const currentSignatures = new Set(current.map(signature));
+        if ([...priorSignatures].some((item) => !currentSignatures.has(item))) {
+            throw safetyError('An existing physical index was changed or removed; inspect the database read-only.');
+        }
+        const additions = current.filter((index) => !priorSignatures.has(signature(index)));
+        if (name !== authSessionCollectionName && additions.length) {
+            throw safetyError('An index was added outside the authorized AuthSession collection. Inspect the database read-only.');
+        }
+        for (const definition of additions) {
+            const matchIndex = expectedNewIndexes.findIndex((requirement) => hasRequiredIndex([definition], requirement));
+            const isExpectedAutomaticIdIndex = name === authSessionCollectionName
+                && !beforeNames.has(authSessionCollectionName)
+                && definition.name === '_id_'
+                && hasRequiredIndex([definition], { keys: { _id: 1 }, unique: true, sparse: false });
+            if (matchIndex < 0 && !isExpectedAutomaticIdIndex) {
+                throw safetyError('An unplanned or incompatible index appeared during completed-state preparation.');
+            }
+            if (isExpectedAutomaticIdIndex) continue;
+            expectedNewIndexes.splice(matchIndex, 1);
+            addedCount += 1;
+        }
+    }
+    if (expectedNewIndexes.length || addedCount !== planned.length) {
+        throw safetyError('The prepared index delta did not match the exact approved required-index plan.');
+    }
+};
+
+const runCompletedStateIndexPreparation = async ({
+    db,
+    mode,
+    models = DEFAULT_MODELS,
+    completedIdentityReadinessVerifier = verifyCompletedStateIdentityReadiness,
+    identityReadinessVerifier = verifyIdentityDatabaseReadiness
+}) => {
+    await completedIdentityReadinessVerifier({ db });
+    const preflight = await inspectPreflight(db, { models });
+    assertCompletedStatePreflight(preflight);
+    const documentFingerprintBefore = await fingerprintBusinessRecords(db);
+    const physicalIndexesBefore = await readPhysicalIndexInventory(db);
+    const plan = preflight.indexPlan.create;
+    if (mode === 'completed-index-dry-run') {
+        return Object.freeze({
+            mode, target: 'demo_v2', state: 'dry-run',
+            housingState: preflight.classification.state,
+            indexesToCreate: plan.map((item) => `${item.model}.${Object.keys(item.keys).join('+')}`),
+            documentFingerprint: documentFingerprintBefore.sha256,
+            documents: documentFingerprintBefore.documentCount,
+            existingCounters: preflight.inventory.counterReadiness,
+            writesPerformed: false
+        });
+    }
+
+    for (const requirement of plan) {
+        const collectionName = preflight.names[requirement.model];
+        try {
+            // createIndex is the only DDL command; MongoDB creates an absent
+            // empty AuthSession namespace as part of this required index operation.
+            await db.collection(collectionName).createIndex(requirement.keys, indexOptions(requirement));
+        } catch {
+            throw safetyError(`Additive completed-state index creation failed for ${requirement.model}.${Object.keys(requirement.keys).join('+')}; no existing index was dropped or replaced. Reinspect state before retrying.`);
+        }
+    }
+
+    const finalPreflight = await inspectPreflight(db, { models });
+    await identityReadinessVerifier({ db });
+    assertCompletedStatePreflight(finalPreflight);
+    if (finalPreflight.indexPlan.create.length) throw safetyError('Required indexes remain missing after completed-state preparation.');
+    const documentFingerprintAfter = await fingerprintBusinessRecords(db);
+    if (documentFingerprintAfter.sha256 !== documentFingerprintBefore.sha256
+        || documentFingerprintAfter.documentCount !== documentFingerprintBefore.documentCount) {
+        throw safetyError('Business-record fingerprints changed during index preparation. Keep writes quiesced and investigate the database read-only.');
+    }
+    const physicalIndexesAfter = await readPhysicalIndexInventory(db);
+    assertOnlyPlannedIndexesAdded({
+        before: physicalIndexesBefore,
+        after: physicalIndexesAfter,
+        planned: plan,
+        authSessionCollectionName: preflight.names.AuthSession
+    });
+    if (JSON.stringify(preflight.inventory.counterReadiness) !== JSON.stringify(finalPreflight.inventory.counterReadiness)
+        || preflight.inventory.fingerprint !== finalPreflight.inventory.fingerprint) {
+        throw safetyError('Counters or canonical housing inventory changed during index preparation; inspect the database read-only.');
+    }
+    return Object.freeze({
+        mode, target: 'demo_v2', state: plan.length ? 'prepared' : 'no-op',
+        indexesCreated: plan.map((item) => `${item.model}.${Object.keys(item.keys).join('+')}`),
+        businessRecordWrites: 0,
+        documentFingerprintBefore: documentFingerprintBefore.sha256,
+        documentFingerprintAfter: documentFingerprintAfter.sha256,
+        countersPreserved: finalPreflight.inventory.counterReadiness,
+        identityReady: true
+    });
+};
+
 const ensureCanonicalCollections = async (db, collectionNamesToEnsure) => {
     const existing = await getCollections(db);
     for (const name of collectionNamesToEnsure) {
@@ -676,7 +972,9 @@ const runMigration = async ({
     uri,
     env = process.env,
     confirmations = {},
-    models = DEFAULT_MODELS
+    models = DEFAULT_MODELS,
+    completedIdentityReadinessVerifier = verifyCompletedStateIdentityReadiness,
+    identityReadinessVerifier = verifyIdentityDatabaseReadiness
 }) => {
     const target = validateTarget({ targetName, mode, uri, env, confirmations });
     const base = connection?.base || mongoose;
@@ -690,6 +988,11 @@ const runMigration = async ({
     }
     await verifyTargetTopology(connection, target);
     const db = connection.db;
+    if (COMPLETED_INDEX_MODES.includes(mode)) {
+        return runCompletedStateIndexPreparation({
+            db, mode, models, completedIdentityReadinessVerifier, identityReadinessVerifier
+        });
+    }
     const preflight = await inspectPreflight(db, { models });
     if (mode === 'dry-run') return Object.freeze({ mode, target: target.name, preflight: safePreflightSummary(preflight), writesPerformed: false });
 
@@ -793,9 +1096,15 @@ module.exports = {
     MIGRATION_NAME,
     ORIGINAL_INDEXES,
     TARGETS,
+    COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
+    COMPLETED_INDEX_CONFIRMATION,
+    COMPLETED_INDEX_MODES,
     MigrationSafetyError,
+    assertCompletedStatePreflight,
+    assertOnlyPlannedIndexesAdded,
     classifyInventory,
     executeTransaction,
+    fingerprintBusinessRecords,
     indexOptions,
     inspectRequiredIndexPlan,
     inspectPreflight,
@@ -803,11 +1112,15 @@ module.exports = {
     main,
     parseCliArguments,
     prepareHousingIndexes,
+    readPhysicalIndexInventory,
     requireValidCounterState,
+    runCompletedStateIndexPreparation,
+    verifyCompletedStateIdentityReadiness,
     runMigration,
     safePreflightSummary,
     validateCompleteInventory,
     validateLegacyInventory,
     validateTarget,
+    verifyCompletedIndexBackup,
     verifyTargetTopology
 };
