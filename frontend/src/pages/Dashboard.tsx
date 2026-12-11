@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Card, PageHeader, StatCard } from '../components/ui'
 import { useStudents } from '../lib/students-context'
-import { activityApi, checkInApi, maintenanceApi, paymentsApi, roomsApi, noticesApi, type ActivityItem, type CheckInRecord, type Payment, type Room, type Ticket, type Notice } from '../lib/api'
-import { money } from '../lib/sample'
+import { activityApi, checkInApi, feeLiabilitiesApi, maintenanceApi, paymentsApi, roomsApi, noticesApi, reportsApi, type ActivityItem, type CheckInRecord, type FeeLiability, type FinancialReport, type Payment, type Room, type Ticket, type Notice } from '../lib/api'
+import { formatPaisa } from '../lib/fees'
+import { summarizeOwnFeeLiabilities } from '../lib/reports'
 import { useAuth } from '../lib/auth-context'
 import { formatCampusTimestamp } from '../lib/dates'
 import { activeMaintenanceCount, assignedStudentCount, overdueBalance } from '../lib/dashboardMetrics'
@@ -32,6 +33,13 @@ export default function Dashboard() {
   const [checkIns, setCheckIns] = useState<CheckInRecord[]>([])
   const [recentNotices, setRecentNotices] = useState<Notice[]>([])
   const [noticesError, setNoticesError] = useState('')
+  const [managedFinancial, setManagedFinancial] = useState<FinancialReport | null>(null)
+  const [managedFinancialLoading, setManagedFinancialLoading] = useState(false)
+  const [managedFinancialError, setManagedFinancialError] = useState('')
+  const [ownFeeSummary, setOwnFeeSummary] = useState<ReturnType<typeof summarizeOwnFeeLiabilities> | null>(null)
+  const [ownFeeLoading, setOwnFeeLoading] = useState(false)
+  const [ownFeeError, setOwnFeeError] = useState('')
+  const ownFeeRequest = useRef(0)
   const [loadState, setLoadState] = useState({ rooms: 'loading', payments: 'loading', maintenance: 'loading', checkIns: 'loading', activity: 'loading' } as Record<string, 'loading' | 'loaded' | 'error'>)
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
 
@@ -83,6 +91,35 @@ export default function Dashboard() {
     if (user?.role !== 'student') return
     void noticesApi.list(1, 3).then((result) => setRecentNotices(result.data)).catch((e) => setNoticesError(e instanceof Error ? e.message : 'Notices could not be loaded.'))
   }, [user?.role])
+  const loadManagedFinancial = useCallback(async () => {
+    if (user?.role !== 'admin' && user?.role !== 'university_management') return
+    setManagedFinancialLoading(true); setManagedFinancialError('')
+    try { setManagedFinancial(await reportsApi.financial()) }
+    catch (requestError) { setManagedFinancial(null); setManagedFinancialError(requestError instanceof Error ? requestError.message : 'Managed financial summary could not be loaded.') }
+    finally { setManagedFinancialLoading(false) }
+  }, [user?.role])
+  useEffect(() => { void loadManagedFinancial() }, [loadManagedFinancial])
+  const loadOwnFeeSummary = useCallback(async () => {
+    const requestId = ++ownFeeRequest.current
+    setOwnFeeLoading(true); setOwnFeeError('')
+    try {
+      const firstPage = await feeLiabilitiesApi.listMine({ page: 1, limit: 100 })
+      const records: FeeLiability[] = [...firstPage.data]
+      const pageCount = Math.ceil(firstPage.total / firstPage.limit)
+      if (pageCount > 100) throw new Error('Your fee history is too large to summarize on the dashboard. Open My Fees to review the paginated records.')
+      for (let page = 2; page <= pageCount; page++) records.push(...(await feeLiabilitiesApi.listMine({ page, limit: firstPage.limit })).data)
+      if (records.length !== firstPage.total) throw new Error('Your fee records changed while the dashboard summary was loading. Refresh to try again.')
+      const summary = summarizeOwnFeeLiabilities(records)
+      if (ownFeeRequest.current === requestId) setOwnFeeSummary(summary)
+    } catch (requestError) {
+      if (ownFeeRequest.current === requestId) { setOwnFeeSummary(null); setOwnFeeError(requestError instanceof Error ? requestError.message : 'Your managed-fee summary could not be loaded.') }
+    } finally { if (ownFeeRequest.current === requestId) setOwnFeeLoading(false) }
+  }, [])
+  useEffect(() => {
+    if (user?.role !== 'student') return
+    void loadOwnFeeSummary()
+    return () => { ownFeeRequest.current += 1 }
+  }, [loadOwnFeeSummary, user?.role])
 
   const dataValue = (key: string, value: string | number) => loadState[key] === 'loading' ? '…' : loadState[key] === 'error' ? 'Unavailable' : String(value)
   const failedData = Object.entries(loadErrors).filter(([key]) => key !== 'activity')
@@ -90,11 +127,21 @@ export default function Dashboard() {
   if (isRestrictedLandingRole(user?.role)) {
     return (
       <>
-        <PageHeader title={`Welcome, ${user?.name || 'account holder'}`} description="Your account is active. Dedicated functionality for this institutional role is not available in the current milestone." />
+        <PageHeader title={`Welcome, ${user?.name || 'account holder'}`} description={user?.role === 'university_management' ? 'Aggregate institutional reporting is available for this account.' : 'Your account is active. Dedicated operational functionality is not available for this role.'} />
         <Card title="Access availability">
-          <p className="text-sm text-muted">Signed in as <strong className="text-ink">{authRoleLabel(user?.role)}</strong>. This landing page does not request student, room, payment, maintenance, activity, or other operational records.</p>
+          <p className="text-sm text-muted">Signed in as <strong className="text-ink">{authRoleLabel(user?.role)}</strong>. This landing page does not request student, room, payment, maintenance, activity, or other record-level operational data.</p>
+          {user?.role === 'university_management' && <Button className="mt-4" variant="secondary" onClick={() => (location.hash = '/reports')}>Open aggregate reports</Button>}
           <Button className="mt-4" variant="secondary" onClick={logout}>Sign out</Button>
         </Card>
+        {user?.role === 'university_management' && <Card title="Aggregate managed-fee overview" action={<Button size="sm" variant="ghost" onClick={() => (location.hash = '/reports')}>Open Reports</Button>}>
+          {managedFinancialError ? <Alert tone="error" title="Financial summary unavailable" action={<Button size="sm" variant="secondary" onClick={() => void loadManagedFinancial()}>Retry</Button>}>{managedFinancialError}</Alert> : managedFinancialLoading || !managedFinancial ? <p className="text-sm text-muted">Loading aggregate financial totals…</p> : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard label="Assessed" value={formatPaisa(managedFinancial.current.assessedAmountPaisa)} icon="card" />
+            <StatCard label="Net collected" value={formatPaisa(managedFinancial.current.netCollectedPaisa)} hint="Managed PKR ledger" icon="card" tone="blue" />
+            <StatCard label="Outstanding" value={formatPaisa(managedFinancial.current.outstandingAmountPaisa)} icon="card" />
+            <StatCard label="Overdue" value={formatPaisa(managedFinancial.current.overdueAmountPaisa)} icon="alert" tone="red" />
+          </div>}
+          <p className="mt-3 text-xs text-muted">Aggregate institutional information only. Legacy payment units are unspecified and are excluded from PKR totals.</p>
+        </Card>}
       </>
     )
   }
@@ -103,9 +150,11 @@ export default function Dashboard() {
     return (
       <>
         <PageHeader title={`Welcome, ${user.name}`} description="Your hostel account at a glance." />
+        {ownFeeError && <Alert tone="error" title="Managed fee summary unavailable" action={<Button size="sm" variant="secondary" onClick={() => void loadOwnFeeSummary()}>Retry</Button>}>{ownFeeError}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard label="My room" value={dataValue('rooms', rooms[0]?.number ? `Room ${rooms[0].number}` : 'Unassigned')} icon="bed" />
-          <StatCard label="My payments" value={dataValue('payments', payments.length)} hint="Your payment records" icon="card" />
+          <StatCard label="Managed fee outstanding" value={ownFeeLoading ? '…' : ownFeeError || !ownFeeSummary ? 'Unavailable' : formatPaisa(ownFeeSummary.outstandingAmountPaisa)} hint={ownFeeError ? 'Open My Fees to review the authorized, paginated ledger.' : ownFeeSummary ? `${formatPaisa(ownFeeSummary.overdueAmountPaisa)} overdue · ${ownFeeSummary.liabilityCount} own liabilities` : 'Your canonical fee ledger'} icon="card" />
+          <StatCard label="Legacy payment records" value={dataValue('payments', payments.length)} hint="Your own legacy records; separate from managed fees" icon="card" />
           <StatCard label="Check-in history" value={dataValue('checkIns', checkIns.length)} hint="Your recent records" icon="door" tone="blue" />
           <StatCard label="My maintenance" value={dataValue('maintenance', activeMaintenanceCount(tickets))} hint="Open or in progress" icon="wrench" tone="amber" />
         </div>
@@ -142,12 +191,13 @@ export default function Dashboard() {
     <>
       <PageHeader title="Good day, welcome back" description="Here is what is happening across the hostel today." actions={canCreateStudents(user?.role) ? <Button icon="plus" onClick={() => (location.hash = '/students/new')}>Add student</Button> : undefined} />
       {(error || failedData.length > 0) && <Alert tone="error" title="Some live dashboard data is unavailable" action={<Button size="sm" variant="secondary" onClick={() => { void loadData(); void reloadStudents() }}>Retry failed data</Button>}>{error && <p>Students: {error.message}</p>}{failedData.map(([key, message]) => <p key={key}>{key}: {message}</p>)}</Alert>}
+      {user?.role === 'admin' && managedFinancialError && <Alert tone="error" title="Managed financial summary unavailable" action={<Button size="sm" variant="secondary" onClick={() => void loadManagedFinancial()}>Retry financial summary</Button>}>{managedFinancialError}</Alert>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard label="Total students" value={live(students.length)} hint="Live from /api/students" icon="users" />
         <StatCard label="Assigned students" value={live(assigned)} hint="Students with a room number" icon="door" tone="blue" />
         <StatCard label="Free Room capacity" value={dataValue('rooms', Math.max(0, cap - occ - unavail))} hint={loadState.rooms === 'loaded' ? `${cap} total units less occupied and unavailable capacity; unresolved legacy assignments can still block allocation of named Beds.` : undefined} icon="bed" />
-        <StatCard label="Revenue collected" value={dataValue('payments', money(revenue))} hint="Paid transactions" icon="card" />
-        <StatCard label="Overdue balance" value={dataValue('payments', money(pending))} hint="Payments past due" icon="alert" tone="red" />
+        <StatCard label={user?.role === 'admin' ? 'Net collected' : 'Legacy paid amount (unit unspecified)'} value={user?.role === 'admin' ? managedFinancialLoading || !managedFinancial ? '…' : formatPaisa(managedFinancial.current.netCollectedPaisa) : dataValue('payments', String(revenue))} hint={user?.role === 'admin' ? managedFinancial ? `${managedFinancial.current.liabilityCount} assessed fee liabilities · managed PKR ledger` : 'Authoritative managed-fee totals' : 'Legacy stored numeric units are not inferred or converted'} icon="card" />
+        <StatCard label={user?.role === 'admin' ? 'Overdue balance' : 'Legacy overdue amount (unit unspecified)'} value={user?.role === 'admin' ? managedFinancialLoading || !managedFinancial ? '…' : formatPaisa(managedFinancial.current.overdueAmountPaisa) : dataValue('payments', String(pending))} hint={user?.role === 'admin' ? 'Current managed liabilities past due' : 'Legacy stored numeric units are not inferred or converted'} icon="alert" tone="red" />
         <StatCard label="Maintenance requests" value={dataValue('maintenance', open)} hint="Open or in progress" icon="wrench" tone="amber" />
       </div>
 
