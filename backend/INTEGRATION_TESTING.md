@@ -25,9 +25,9 @@ primary status before permitting setup writes.
 
 Production startup additionally requires a transaction-capable writable
 replica-set primary or a writable sharded deployment through mongos. It runs a
-read-only transaction probe, verifies all 33 required indexes (20 unique and
-13 non-unique across identity, housing, sessions, fees, renewals, transfers,
-visitors, notices, and complaints), and checks both identifier counters
+read-only transaction probe, verifies the required indexes (35 at the I.2
+checkpoint: the earlier 33 plus two AuthSession indexes; 21 unique and 14
+non-unique), and checks both identifier counters
 against existing Payment and MaintenanceTicket IDs before listening. Startup
 readiness creates, changes, or drops neither indexes nor counter documents.
 Standalone MongoDB, missing/incompatible
@@ -35,6 +35,11 @@ indexes, and missing, invalid, or lagging counters block startup with an
 actionable error. Resolve duplicate data before deploying unique indexes and
 use the initialize-once procedure in [COUNTER_INITIALIZATION.md](./COUNTER_INITIALIZATION.md)
 for counters; never repair these prerequisites automatically at startup.
+The AuthSession definitions are unique `{ sessionIdHash: 1 }` and non-unique
+`{ userId: 1, revokedAt: 1, lastActivityAt: -1 }`. They are additive startup
+requirements; ordinary startup never creates them. The guarded preparation
+procedure must be applied to each database before that database is launched
+with session-backed authentication (including a separate demo database).
 
 Do not point this suite at port `27017`, a development database, or production.
 The test script must be run only when the isolated test replica set is available.
@@ -92,12 +97,18 @@ npm test
 The real MongoDB integration suite connects and performs test-database writes.
 Run it only from the dedicated terminal, while the isolated database is
 available and its database writes are authorized. The command runs the
-infrastructure, authentication, Student registration, and Student/Room test
-files serially:
+registered database-backed integration suites serially, including
+authentication sessions, housing, applications, financial operations,
+renewals, transfers, visitors, notices, complaints, and reporting:
 
 ```powershell
 npm run test:integration
 ```
+
+The targeted authentication-session integration command is
+`npm run test:integration:auth-sessions`; it is also included in the complete
+serial command. Its setup uses the same exact-target guards and fixture
+tracking. Do not substitute another database URI.
 
 The helper replaces `JWT_SECRET` in the test process with a fixed, clearly
 test-only value after validating the explicit integration URI. It validates
@@ -1545,3 +1556,50 @@ restore rehearsal; report aggregation performance needs production-sized query
 plan review; Vite warnings remain as described above; and production HTTPS,
 secret management, reverse-proxy/CSP, and deployment readiness are not certified
 by these local test results.
+
+### I.2 session-authentication checkpoint
+
+After the historical H.8 run above, I.2 reported 11/11 focused AuthSession
+offline tests, 9/9 real AuthSession integration tests, 14/14 frontend logout
+tests, and 35/35 required indexes. The two added index definitions and the
+session policies are recorded in [IDENTITY_FOUNDATION.md](IDENTITY_FOUNDATION.md)
+and [the final security summary](../docs/final/SECURITY_AND_ROLES.md). These
+are historical checkpoint results, not a rerun for this documentation task;
+the H.8 120/120 count and its 33-index inventory remain unchanged as evidence
+from their earlier date.
+
+### I.4.1A final regression resolution
+
+The final backend offline suite passed **448/448** (native exit code 0); the
+complete serial integration suite passed **129/129** (native exit code 0,
+stderr empty). The previously completed frontend suite passed **114/114**,
+TypeScript and production build also passed; frontend checks were not repeated
+because this task made no frontend changes. Existing Vite config-loader and
+large-chunk warnings remain.
+
+The post-session legacy-token fixture failures were fixed by creating
+fixture-owned AuthSession records and session-backed JWTs; explicit legacy
+rejection cases remain unchanged. The four later reported failures were two
+leaf assertions plus their failing parent and one seed test: the registration
+Activity rollback assertion expected 500 instead of the generic 503 returned
+when required auth/audit storage fails; the Activity history error was a
+cascade because the assertion prevented the registration retry from
+initializing its User fixture; and the development-seed precondition rejected
+retained authentication failure audits. The seed guard now treats only
+`auth.login.failure` with `actorType=system` and
+`resourceType=authentication` as allowable existing audit records. Unknown,
+malformed and unrelated Activity still block seeding. The seed integration
+test verifies exact preservation of those records. Affected integration files
+passed **22/22** and focused seed offline tests passed **13/13** before the
+final runs.
+
+Read-only preflight and final verification were restricted to
+`mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs`. They
+confirmed the writable `hmsTestRs` primary, **35/35 required indexes**,
+transaction/identity readiness, completed identity migration metadata, and
+empty test-owned business collections. Final counters were payment **700**
+and maintenance **437**; neither was reset. Sixteen Activity records remained:
+one migration completion event and 15 generic system/authentication
+failed-login audit events. No test-owned business or Activity fixtures
+remained. H01 is intentionally absent at rest and is created and removed by
+the per-suite HTTP harness.
