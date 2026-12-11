@@ -12,12 +12,12 @@ const { REQUIRED_INDEXES, hasRequiredIndex } = require('../../../config/indexRea
 const APPROVED_URI = 'mongodb://127.0.0.1:27018/hms_test_identity_migration?replicaSet=hmsTestRs';
 const SYNTHETIC_COUNTER_SEQUENCES = Object.freeze({ payment: 12, maintenance: 19 });
 const MODEL_NAMES = Object.freeze([
-    'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'IdentifierCounter',
-    'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'CheckInRecord', 'HostelApplication', 'IdentityClaim'
+    'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'IdentifierCounter', 'AcademicSession',
+    'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'CheckInRecord', 'HostelApplication', 'IdentityClaim', 'FeeStructure', 'FeeLiability'
 ]);
 const cleanupOrder = Object.freeze([
     'Activity', 'CheckInRecord', 'Payment', 'MaintenanceTicket', 'RegistrationCode', 'RenewalRequest', 'TransferRequest', 'HostelApplication',
-    'IdentityClaim', 'VisitorVisit', 'Allotment', 'Bed', 'User', 'Room', 'Student', 'Hostel', 'IdentifierCounter'
+    'IdentityClaim', 'VisitorVisit', 'FeeLiability', 'FeeStructure', 'Allotment', 'Bed', 'User', 'Room', 'Student', 'Hostel', 'AcademicSession', 'IdentifierCounter'
 ]);
 const err = (message) => Object.assign(new Error(message), { name: 'IdentityMigrationFixtureSafetyError' });
 const id = () => new mongoose.Types.ObjectId();
