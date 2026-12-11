@@ -3,8 +3,7 @@
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing
-records and all 23 required indexes (15 unique constraints and eight
-non-unique Visitor, Notice and Complaint history/queue indexes) are ready.
+records and all 35 required indexes are ready.
 
 ## Approved targets
 
@@ -46,6 +45,83 @@ exact demo target is explicitly confirmed (for `hms_demo_v2`, use
 `--target=demo_v2` and `--confirm-target=DEMO_V2:hms_demo_v2`). It creates H01 after the preceding
 identity and counter prerequisites succeed; it does not provision an
 administrator or sample inventory.
+
+#### Populated completed demo: guarded index preparation
+
+The empty-demo bootstrap policy remains unchanged. Never use
+`--demo-bootstrap-confirmed` to authorize changes to a populated database. A
+separate `prepare:demo-v2:completed-indexes` command supports only the
+completed canonical `hms_demo_v2` state. It requires the exact migration URI,
+`NODE_ENV=test`, `APPLICATIONS_ENABLED=false`, explicit application-writer
+quiescence and target/backup confirmations, plus an exact-SHA-256-verified
+manifest under `%LOCALAPPDATA%\HMS-Mongo-Backups`. The manifest must identify
+the exact demo URI, a nonempty age passphrase-encrypted archive with matching
+size and SHA-256, owner-confirmed successful dump/encryption/authenticated
+decryption exit codes, a restricted ACL inventory, and no restore-test claim.
+The owner-approved file-encryption storage exception is documented in
+`BACKUP_RESTORE.md`; a separate confirmation flag makes its limited use
+explicit.
+
+The dry run is read-only and requires the backup and traffic confirmations. It
+accepts only canonical housing classified `complete`, canonical identity data
+that passes the complete ownership/claim consistency analysis with exactly
+one completed identity migration record, valid counters, all eight original
+indexes, and a required-index plan containing no missing indexes except the
+two predefined AuthSession indexes. Any other missing or incompatible
+identity index is rejected. Apply requires the same checks plus
+`--completed-state-index-preparation-confirmed`, then requires full identity
+database readiness after index creation. Normal application startup continues
+to require all AuthSession indexes before serving requests. Dry run reports the
+exact plan and a private-data-free document fingerprint. It issues
+only the compatible AuthSession `createIndex` operations; if the
+`authsessions` namespace is absent, MongoDB creates it as the necessary empty
+namespace for the first index command. No other collection is created, and no
+business document, counter, activity, or completed migration metadata is
+written. No index is dropped, replaced, or synchronized.
+
+After DDL, the utility rechecks identity and housing readiness, fingerprints
+all documents before and after, compares counters and canonical housing
+inventory, and verifies that every prior physical index is unchanged and the
+only additions are the exact planned AuthSession indexes plus MongoDB's
+automatic unique `_id_` index when the empty `authsessions` collection is
+first created. Index DDL is additive and cannot be rolled back: if a process
+stops midway or post-checks fail, keep writers quiesced and inspect state
+read-only before another run.
+The mode rejects non-demo targets, bootstrap/legacy/partial/contradictory
+states, unexpected missing indexes, incompatible AuthSession definitions,
+invalid backup evidence, and any unexpected physical-index delta.
+
+PowerShell command syntax (review the dry-run output before apply):
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:HMS_HOUSING_MIGRATION_URI = 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs'
+$env:APPLICATIONS_ENABLED = 'false'
+$env:HMS_HOUSING_BACKUP_MANIFEST = 'C:\Users\<owner>\AppData\Local\HMS-Mongo-Backups\hms_demo_v2-<timestamp>\backup-manifest.json'
+$env:HMS_HOUSING_BACKUP_MANIFEST_SHA256 = (Get-FileHash -LiteralPath $env:HMS_HOUSING_BACKUP_MANIFEST -Algorithm SHA256).Hash
+$confirmations = @('--confirm-target=DEMO_V2_COMPLETED_INDEXES:hms_demo_v2', '--application-traffic-disabled-confirmed', '--verified-backup-confirmed', '--demo-file-encryption-exception-confirmed')
+npm.cmd run prepare:demo-v2:completed-indexes -- --mode=completed-index-dry-run @confirmations
+# Proceed only if the complete state is valid and the plan is exactly the approved AuthSession indexes:
+npm.cmd run prepare:demo-v2:completed-indexes -- --mode=completed-index-apply @confirmations --completed-state-index-preparation-confirmed
+```
+
+Use the apply command only in an approved maintenance window after confirming
+all writers are stopped or quiesced. Preserve the manifest and backup; never
+run the bootstrap `apply` command against this populated database.
+
+The owner-authorized `hms_demo_v2` preparation completed on 2026-12-12. The
+first apply created the two planned AuthSession indexes and MongoDB's
+automatic `_id_` index, then returned a post-check error because the verifier
+had not yet allowed that automatic index. A read-only inspection confirmed
+that only those three indexes had been added and that the database contents,
+counters, and completed identity metadata were unchanged. The verifier was
+corrected and covered by 18/18 focused migration tests; a subsequent apply-mode
+verification returned `no-op` with exit code 0. Final demo inventory was 35/35
+required indexes, 24 collections, 138 documents, 71 physical indexes, and zero
+AuthSession documents. The document fingerprint matched the dry-run value;
+pre-existing index definitions, counters (payment 7, maintenance 0), and
+completed identity metadata were preserved. This record applies only to the
+authorized fictional demo database and does not certify production readiness.
 
 ## Preflight and migration behavior
 
@@ -214,7 +290,7 @@ environment, host, port, database, and replica-set guards reject those targets.
 
 After an `applied` result, keep application traffic stopped until the utility's
 post-commit verification succeeds. Then review the sanitized output and run the
-normal read-only startup checks for all 23 indexes, counters, and housing
+normal read-only startup checks for all 35 indexes, counters, and housing
 projections. Resolve each `legacy-unresolved` assignment only after an
 authorized operator physically verifies the student's actual Bed. Do not
 fabricate a Bed, assignment date, academic session, payment link, or historical
@@ -283,7 +359,7 @@ readiness and the existing guarded additive housing index preparation. For an
 already initialized database, follow the same maintenance-window, backup,
 dry-run, and explicit apply procedure described for the renewal pending
 index. The apply/no-op path adds the missing compatible index without dropping
-or replacing existing indexes. Startup remains closed until all 23 required
+or replacing existing indexes. Startup remains closed until all 35 required
 indexes pass readiness. The `/api/transfers` API and role-aware
 frontend support Student requests/history/cancellation and Admin/Warden
 approval or rejection; Admin, Warden and Office Staff can review, with Office
@@ -304,8 +380,8 @@ The two pending-request indexes must be prepared through the existing guarded,
 additive housing migration procedure before application startup. It validates
 the intended database and never drops or replaces an incompatible index;
 startup readiness fails closed until all required indexes pass. The inventory
-currently contains 23 requirements, including three non-unique Complaint
-history and queue indexes.
+currently contains 35 requirements, including history and queue indexes for
+Visitors, Notices, and Complaints.
 For a previously initialized database, follow the documented backup,
 maintenance-window, dry-run and explicit apply safeguards in this runbook.
 Do not use Mongoose automatic index creation as a substitute. The isolated
@@ -388,3 +464,14 @@ published listings. They are part of startup readiness and must be prepared by
 the guarded additive housing migration procedure; startup does not create or
 replace indexes. Notice records are included in migration inventory and
 preservation checks.
+
+## Authentication session indexes
+
+The `AuthSession` collection is checked by startup readiness and its two
+indexes are prepared through the same guarded additive procedure:
+`{ sessionIdHash: 1 }` (unique) and
+`{ userId: 1, revokedAt: 1, lastActivityAt: -1 }` (non-unique). Session
+documents are excluded from the housing migration's business inventory and
+source-state fingerprint; index preparation does not rewrite completed
+housing or identity migration metadata. Ordinary server startup does not
+create, replace, or drop these indexes.
