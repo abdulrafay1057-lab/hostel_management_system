@@ -127,13 +127,15 @@ traffic at `hms_demo` as a workaround. Follow
 Use an authenticated, TLS-protected MongoDB replica set or sharded cluster on
 a private network. Standalone MongoDB is unsupported because application
 workflows require transactions. Grant the application only the database
-permissions it needs. Before starting the API, provision and verify all 33
-required index definitions (20 unique and 13 non-unique) and both identifier
-counter documents through a reviewed, backed-up deployment procedure. The application has `autoIndex` disabled and
+permissions it needs. At the I.2 checkpoint, startup required 35 indexes (the
+prior 33 plus two AuthSession indexes) and both identifier counters; later
+source may add indexes, so inspect current readiness definitions before
+deployment. Prepare and verify prerequisites through a reviewed, backed-up
+deployment procedure. The application has `autoIndex` disabled and
 does not create, replace, or repair indexes or counters.
 
 Startup connects to MongoDB, verifies a writable transaction-capable topology
-with a read-only transaction probe, verifies all 33 index definitions,
+with a read-only transaction probe, verifies all required index definitions,
 and verifies the Payment and Maintenance counters are valid and not behind
 existing identifiers. It starts listening only after these checks pass. A
 failure disconnects from MongoDB and reports a sanitized actionable message.
@@ -170,6 +172,20 @@ account through a separately controlled recovery process. The application does
 not automatically reset or migrate existing password hashes.
 
 ## Smoke checks and operations
+
+New logins and Student registrations issue Bearer JWTs backed by an
+`AuthSession`. Tokens retain a seven-day absolute expiry and authenticated
+requests are rejected after 30 minutes of inactivity. Each request checks
+server-side revocation and advances activity monotonically. Concurrent
+sessions are independent; logout revokes only the presented session, while
+account disablement and linked Student archival revoke that account's active
+sessions. Tokens issued before session-backed claims are required are rejected
+and users must sign in again. Successful authentication/session changes are
+audited transactionally; failed-login audit events do not retain attempted
+emails or credentials. Session and audit records are not automatically
+purged. Prepare AuthSession indexes with guarded procedures before startup;
+automatic index creation remains disabled. See
+[the final security summary](docs/final/SECURITY_AND_ROLES.md).
 
 After deployment, verify the frontend origin, configured API origin, CORS
 preflight and authenticated API behavior from the actual browser environment.
