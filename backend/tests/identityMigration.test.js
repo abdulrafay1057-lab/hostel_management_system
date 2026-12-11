@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
 const { REQUIRED_INDEXES } = require('../config/indexReadiness');
 const {
     APPLICATION_COLLECTION, CLAIM_COLLECTION, CORE_COLLECTIONS, IDENTITY_MIGRATION_ID, METADATA_COLLECTION,
-    analyzeIdentityInventory, classifyIdentityMigrationState, identityIndexRequirements,
+    analyzeIdentityInventory, classifyIdentityMigrationState, identityFingerprint, identityIndexRequirements,
     inspectIdentityIndexes, loadIdentityInventory, parseCliArguments, validateTarget, verifyIdentityDatabaseReadiness
 } = require('../utils/identityMigration');
 const { MODELS } = require('../scripts/migrateIdentity');
@@ -16,10 +16,16 @@ const oid = (n) => new mongoose.Types.ObjectId(n.toString(16).padStart(24, '0'))
 const env = { NODE_ENV: 'development' };
 const devUri = 'mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs';
 const integrationUri = 'mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs';
-const collectionNames = { User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints', AcademicSession: 'academicsessions', FeeStructure: 'feestructures', FeeLiability: 'feeliabilities' };
+const collectionNames = { User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints', AcademicSession: 'academicsessions', FeeStructure: 'feestructures', FeeLiability: 'feeliabilities', AuthSession: 'authsessions' };
 const inventory = (overrides = {}) => ({ students: [], users: [], applications: [], claims: [], metadata: [], academicSessions: [], ...overrides, fingerprint: 'test-digest', collections: new Set() });
 const student = (id, values = {}) => ({ _id: oid(id), registrationNumber: `REG-${id}`, email: `student${id}@example.edu`, registrationNumberKey: `reg-${id}`, isArchived: false, ...values });
 const user = (id, studentId, values = {}) => ({ _id: oid(id), name: 'Synthetic User', email: `student${id}@example.edu`, role: 'student', isActive: true, ...(studentId ? { studentId } : {}), ...values });
+
+test('authentication sessions are excluded from the canonical identity migration plan digest', () => {
+    const original = inventory({ students: [student(1)], users: [user(2, null)] });
+    const withSessions = { ...original, authSessions: [{ _id: oid(3), userId: oid(2), lastActivityAt: new Date() }] };
+    assert.equal(identityFingerprint(withSessions), identityFingerprint(original));
+});
 
 const makeIndexDb = ({ omitIndex, obsoleteIndexes = [], metadata = [{ _id: IDENTITY_MIGRATION_ID, version: 1, state: 'complete' }], documents = {}, writable = true } = {}) => {
     const indexes = new Map();
