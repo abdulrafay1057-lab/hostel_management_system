@@ -22,6 +22,7 @@ const CheckInRecord = require('../models/CheckInRecord');
 const Payment = require('../models/Payment');
 const MaintenanceTicket = require('../models/MaintenanceTicket');
 const Activity = require('../models/Activity');
+const AuthSession = require('../models/AuthSession');
 const { createAccountController, MANAGED_STAFF_ROLES, PROVISIONABLE_ROLES } = require('../controllers/accountController');
 const { requireRole } = require('../middleware/authMiddleware');
 const { createApplicationRouter } = require('../routes/applicationRoutes');
@@ -36,8 +37,8 @@ const responseHarness = () => ({
     json(body) { this.body = body; return this; }
 });
 
-const makeAccountHarness = ({ users = [], students = [], activityError = false, createError } = {}) => {
-    const state = { users: users.map((user) => ({ ...user })), students, activities: [], lookupEmails: [], listFilter: null, projection: null, updateCalls: [], claimCalls: [] };
+const makeAccountHarness = ({ users = [], students = [], activityError = false, createError, sessionRevokeError = false } = {}) => {
+    const state = { users: users.map((user) => ({ ...user })), students, activities: [], lookupEmails: [], listFilter: null, projection: null, updateCalls: [], sessionRevocations: [], claimCalls: [] };
     const UserModel = {
         findOne(filter) {
             state.lookupEmails.push(filter.email);
@@ -70,10 +71,18 @@ const makeAccountHarness = ({ users = [], students = [], activityError = false, 
                         && filter.role.$in.includes(item.role) && item.isActive !== false);
                     if (!user) return null;
                     Object.assign(user, update.$set);
+                    if (update.$inc?.authSessionFence) user.authSessionFence = (user.authSessionFence || 0) + update.$inc.authSessionFence;
                     return { ...user };
                 }
             };
             return query;
+        }
+    };
+    const AuthSessionModel = {
+        async updateMany(filter, update, options) {
+            state.sessionRevocations.push({ filter, update, options });
+            if (sessionRevokeError) throw new Error('session revocation failure');
+            return { matchedCount: 1 };
         }
     };
     const StudentModel = {
@@ -94,6 +103,7 @@ const makeAccountHarness = ({ users = [], students = [], activityError = false, 
         await prior;
         const beforeUsers = state.users.map((user) => ({ ...user }));
         const beforeActivities = [...state.activities];
+        const beforeRevocations = [...state.sessionRevocations];
         const session = { marker: 'account-test-session' };
         try {
             const result = await work(session);
@@ -101,6 +111,7 @@ const makeAccountHarness = ({ users = [], students = [], activityError = false, 
         } catch (error) {
             state.users = beforeUsers;
             state.activities = beforeActivities;
+            state.sessionRevocations = beforeRevocations;
             throw error;
         } finally {
             release();
@@ -121,7 +132,7 @@ const makeAccountHarness = ({ users = [], students = [], activityError = false, 
         },
         async validateEmailOwnership(details) { state.claimCalls.push({ method: 'validate', ...details }); }
     };
-    const controller = createAccountController({ UserModel, StudentModel, passwordHasher: async (password) => `test-hash:${password}`, activityLogger, transaction, claims, assertIdentityReady: () => true });
+    const controller = createAccountController({ UserModel, StudentModel, AuthSessionModel, passwordHasher: async (password) => `test-hash:${password}`, activityLogger, transaction, claims, assertIdentityReady: () => true });
     return { state, controller };
 };
 
@@ -239,13 +250,26 @@ test('Admin can disable all supported institutional and legacy staff roles witho
         assert.equal(response.statusCode, 200, role);
         assert.equal(harness.state.users[0].isActive, false);
         assert.equal(response.body.data.role, role);
-        assert.deepEqual(harness.state.updateCalls[0].update, { $set: { isActive: false } });
+        assert.deepEqual(harness.state.updateCalls[0].update, { $set: { isActive: false }, $inc: { authSessionFence: 1 } });
+        assert.deepEqual(harness.state.sessionRevocations[0].filter, { userId: target._id, revokedAt: null });
+        assert.equal(harness.state.sessionRevocations[0].update.$set.revocationReason, 'account_disabled');
         assert.deepEqual(harness.state.updateCalls[0].filter, {
             _id: String(target._id), role: { $in: MANAGED_STAFF_ROLES }, isActive: { $ne: false }
         });
         assert.equal(harness.state.activities[0].action, 'institutional_account.disable');
         assert.equal(historical.length, 2);
     }
+});
+
+test('session revocation failure aborts account disabling and its audit event', async () => {
+    const target = { _id: id(), role: 'warden', isActive: true };
+    const harness = makeAccountHarness({ users: [target], sessionRevokeError: true });
+    const response = responseHarness();
+    await harness.controller.disableStaffAccount({ user: admin(), params: { id: String(target._id) } }, response);
+    assert.equal(response.statusCode, 500);
+    assert.equal(harness.state.users[0].isActive, true);
+    assert.equal(harness.state.sessionRevocations.length, 0);
+    assert.equal(harness.state.activities.length, 0);
 });
 
 test('Admin and Student targets, invalid IDs, self-disable, and repeated disable are protected', async () => {
@@ -305,7 +329,8 @@ test('Warden, Office Staff and legacy Staff reach approved payment and maintenan
         checkInFind: CheckInRecord.find,
         paymentFind: Payment.find,
         ticketFind: MaintenanceTicket.find,
-        ticketUpdate: MaintenanceTicket.findByIdAndUpdate
+        ticketUpdate: MaintenanceTicket.findByIdAndUpdate,
+        authSessionUpdate: AuthSession.updateOne
     };
     let currentUser;
     User.findById = () => ({ select: async () => currentUser });
@@ -328,6 +353,7 @@ test('Warden, Office Staff and legacy Staff reach approved payment and maintenan
     Payment.find = () => ({ sort: async () => [] });
     MaintenanceTicket.find = () => ({ sort: async () => [] });
     MaintenanceTicket.findByIdAndUpdate = async () => { throw new Error('Unexpected database lookup.'); };
+    AuthSession.updateOne = async () => ({ matchedCount: 1 });
     const app = express();
     app.use(express.json());
     app.use('/api/students', require('../routes/studentRoutes'));
@@ -356,11 +382,12 @@ test('Warden, Office Staff and legacy Staff reach approved payment and maintenan
         Payment.find = originals.paymentFind;
         MaintenanceTicket.find = originals.ticketFind;
         MaintenanceTicket.findByIdAndUpdate = originals.ticketUpdate;
+        AuthSession.updateOne = originals.authSessionUpdate;
     });
     const base = `http://127.0.0.1:${server.address().port}`;
     for (const role of ['warden', 'office_staff', 'staff']) {
         currentUser = { _id: id(), role, isActive: true };
-        const headers = { Authorization: `Bearer ${signToken({ id: String(currentUser._id) })}`, 'Content-Type': 'application/json' };
+        const headers = { Authorization: `Bearer ${signToken({ id: String(currentUser._id), sid: 'T'.repeat(43) })}`, 'Content-Type': 'application/json' };
         for (const [path, init] of [
             ['/api/students', {}], ['/api/rooms', {}], ['/api/checkin', {}], ['/api/payments', {}], ['/api/maintenance', {}], ['/api/hostels', {}], [`/api/beds/rooms/${id()}`, {}], [`/api/allotments/students/${id()}`, {}]
         ]) assert.equal((await fetch(`${base}${path}`, { headers, ...init })).status, 200, `${role} GET ${path}`);
@@ -383,7 +410,7 @@ test('Warden, Office Staff and legacy Staff reach approved payment and maintenan
     }
     for (const role of ['security_staff', 'university_management']) {
         currentUser = { _id: id(), role, isActive: true };
-        const headers = { Authorization: `Bearer ${signToken({ id: String(currentUser._id) })}` };
+        const headers = { Authorization: `Bearer ${signToken({ id: String(currentUser._id), sid: 'G'.repeat(43) })}` };
         for (const path of ['/api/students', '/api/rooms', '/api/checkin', '/api/payments', '/api/maintenance', '/api/hostels']) {
             assert.equal((await fetch(`${base}${path}`, { headers })).status, 403, `${role} GET ${path}`);
         }
@@ -395,7 +422,7 @@ test('Warden, Office Staff and legacy Staff reach approved payment and maintenan
         assert.equal((await fetch(`${base}/api/allotments`, { method: 'POST', headers, body: '{}' })).status, 403, `${role} cannot use operational allotment operations`);
     }
     currentUser = { _id: id(), role: 'admin', isActive: true };
-    const adminHeaders = { Authorization: `Bearer ${signToken({ id: String(currentUser._id) })}`, 'Content-Type': 'application/json' };
+    const adminHeaders = { Authorization: `Bearer ${signToken({ id: String(currentUser._id), sid: 'H'.repeat(43) })}`, 'Content-Type': 'application/json' };
     assert.equal((await fetch(`${base}/api/accounts/staff`, { headers: adminHeaders })).status, 200, 'Admin can list institutional accounts');
     assert.equal((await fetch(`${base}/api/accounts/staff`, { method: 'POST', headers: adminHeaders, body: '{}' })).status, 400, 'Admin reaches account creation validation');
     assert.equal((await fetch(`${base}/api/accounts/staff/not-an-id/disable`, { method: 'PATCH', headers: adminHeaders, body: '{}' })).status, 400, 'Admin reaches disable validation without database access');
