@@ -16,8 +16,8 @@ const oid = (n) => new mongoose.Types.ObjectId(n.toString(16).padStart(24, '0'))
 const env = { NODE_ENV: 'development' };
 const devUri = 'mongodb://127.0.0.1:27017/hostel_management_system?replicaSet=hmsDevRs';
 const integrationUri = 'mongodb://127.0.0.1:27018/hms_test_integration?replicaSet=hmsTestRs';
-const collectionNames = { User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints' };
-const inventory = (overrides = {}) => ({ students: [], users: [], applications: [], claims: [], metadata: [], ...overrides, fingerprint: 'test-digest', collections: new Set() });
+const collectionNames = { User: 'users', RegistrationCode: 'registrationcodes', Student: 'students', Room: 'rooms', Payment: 'payments', MaintenanceTicket: 'maintenancetickets', Hostel: 'hostels', Bed: 'beds', Allotment: 'allotments', RenewalRequest: 'renewalrequests', TransferRequest: 'transferrequests', VisitorVisit: 'visitorvisits', Notice: 'notices', Complaint: 'complaints', AcademicSession: 'academicsessions', FeeStructure: 'feestructures', FeeLiability: 'feeliabilities' };
+const inventory = (overrides = {}) => ({ students: [], users: [], applications: [], claims: [], metadata: [], academicSessions: [], ...overrides, fingerprint: 'test-digest', collections: new Set() });
 const student = (id, values = {}) => ({ _id: oid(id), registrationNumber: `REG-${id}`, email: `student${id}@example.edu`, registrationNumberKey: `reg-${id}`, isArchived: false, ...values });
 const user = (id, studentId, values = {}) => ({ _id: oid(id), name: 'Synthetic User', email: `student${id}@example.edu`, role: 'student', isActive: true, ...(studentId ? { studentId } : {}), ...values });
 
@@ -391,11 +391,11 @@ test('identity database readiness requires complete migration metadata and all c
 test('identity inventory uses projections and does not retrieve credential or personal fields', async () => {
     const calls = [];
     const db = {
-        listCollections: () => ({ toArray: async () => [{ name: 'students' }, { name: 'users' }] }),
+        listCollections: () => ({ toArray: async () => [{ name: 'students' }, { name: 'academicsessions' }, { name: 'users' }] }),
         collection(name) { return { find: (_filter, options) => { calls.push({ name, projection: options.projection }); return { toArray: async () => [] }; } }; }
     };
     await loadIdentityInventory(db);
-    assert.deepEqual(calls.map((x) => x.name), ['students', 'users']);
+    assert.deepEqual(calls.map((x) => x.name), ['students', 'academicsessions', 'users']);
     assert.equal(calls.some((x) => Object.keys(x.projection).some((key) => /password|accessSecretHash|token|secret/i.test(key))), false);
 });
 
