@@ -9,7 +9,7 @@ const APPROVED_URI = 'mongodb://127.0.0.1:27018/hms_test_housing_migration?repli
 const INDEXED_MODEL_NAMES = Object.freeze(['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket']);
 const MODEL_NAMES = Object.freeze([
     'User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket',
-    'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'IdentifierCounter'
+    'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'IdentifierCounter'
 ]);
 const FIXTURE_INSERT_ORDER = Object.freeze([
     'Student', 'User', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord',
@@ -17,12 +17,12 @@ const FIXTURE_INSERT_ORDER = Object.freeze([
 ]);
 const FIXTURE_CLEANUP_ORDER = Object.freeze([
     'Complaint', 'Activity', 'CheckInRecord', 'Payment', 'MaintenanceTicket', 'RegistrationCode', 'RenewalRequest', 'TransferRequest',
-    'Allotment', 'Bed', 'User', 'Room', 'Student', 'Hostel', 'IdentifierCounter'
+    'FeeLiability', 'FeeStructure', 'Allotment', 'Bed', 'User', 'Room', 'Student', 'Hostel', 'AcademicSession', 'IdentifierCounter'
 ]);
 const FIXTURE_COUNTS = Object.freeze({
     Student: 9, Room: 9, User: 5, Payment: 10, MaintenanceTicket: 8,
     CheckInRecord: 2, RegistrationCode: 3, Activity: 44,
-    IdentifierCounter: 2, Hostel: 0, Bed: 0, Allotment: 0, RenewalRequest: 0, TransferRequest: 0, VisitorVisit: 0, Notice: 0, Complaint: 0
+    IdentifierCounter: 2, Hostel: 0, Bed: 0, Allotment: 0, RenewalRequest: 0, TransferRequest: 0, VisitorVisit: 0, Notice: 0, Complaint: 0, AcademicSession: 0, FeeStructure: 0, FeeLiability: 0
 });
 const HASH = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const sameOrderedObject = (left, right) => {
@@ -229,7 +229,7 @@ const buildSyntheticLegacyFixtures = () => {
         RegistrationCode: registrationCodes,
         Activity: activities,
         IdentifierCounter: identifierCounters,
-        Hostel: [], Bed: [], Allotment: [], RenewalRequest: [], TransferRequest: [], VisitorVisit: [], Notice: [], Complaint: []
+        Hostel: [], Bed: [], Allotment: [], RenewalRequest: [], TransferRequest: [], VisitorVisit: [], Notice: [], Complaint: [], AcademicSession: [], FeeStructure: [], FeeLiability: []
     });
 };
 
