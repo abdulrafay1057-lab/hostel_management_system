@@ -12,6 +12,9 @@ const TransferRequest = require('../models/TransferRequest');
 const VisitorVisit = require('../models/VisitorVisit');
 const Notice = require('../models/Notice');
 const Complaint = require('../models/Complaint');
+const AcademicSession = require('../models/AcademicSession');
+const FeeStructure = require('../models/FeeStructure');
+const FeeLiability = require('../models/FeeLiability');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -26,6 +29,10 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'Allotment', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active' } },
     { model: 'Allotment', keys: { bedId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } },
     { model: 'Payment', keys: { transactionId: 1 }, unique: true, sparse: false },
+    { model: 'Payment', keys: { idempotencyKey: 1 }, unique: true, sparse: false, partialFilterExpression: { recordType: 'fee_settlement' } },
+    { model: 'Payment', keys: { bankReferenceNormalized: 1 }, unique: true, sparse: false, partialFilterExpression: { recordType: 'fee_settlement', bankReferenceNormalized: { $type: 'string' } } },
+    { model: 'Payment', keys: { studentId: 1, recordType: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'Payment', keys: { feeLiabilityId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'MaintenanceTicket', keys: { ticketId: 1 }, unique: true, sparse: false },
     { model: 'RenewalRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
     { model: 'TransferRequest', keys: { studentId: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Pending' } },
@@ -36,7 +43,13 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'Notice', keys: { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'Complaint', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
     { model: 'Complaint', keys: { status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
-    { model: 'Complaint', keys: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false }
+    { model: 'Complaint', keys: { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'AcademicSession', keys: { name: 1 }, unique: true, sparse: false },
+    { model: 'AcademicSession', keys: { status: 1 }, unique: true, sparse: false, partialFilterExpression: { status: 'Active' } },
+    { model: 'FeeStructure', keys: { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'FeeLiability', keys: { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, unique: true, sparse: false },
+    { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -53,7 +66,10 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     TransferRequest: TransferRequest.collection,
     VisitorVisit: VisitorVisit.collection,
     Notice: Notice.collection,
-    Complaint: Complaint.collection
+    Complaint: Complaint.collection,
+    AcademicSession: AcademicSession.collection,
+    FeeStructure: FeeStructure.collection,
+    FeeLiability: FeeLiability.collection
 });
 
 const sameOrderedObject = (left, right) => {
