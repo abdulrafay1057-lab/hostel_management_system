@@ -1,8 +1,8 @@
-# Hostel Management System
+# QAU HMS — Quaid-i-Azam University Hostel Management System
 
 ## 1. Project Overview
 
-The **Hostel Management System (HMS)** is a software engineering project designed to manage and organize hostel-related activities efficiently. The system aims to simplify hostel administration, student accommodation, room allocation, student check-in and check-out, and the management of hostel records.
+**QAU HMS** supports hostel administration, student accounts, canonical hostel/room/bed allotments, admissions applications, academic sessions, PKR fee liabilities and settlements, renewal and transfer requests, visitors, notices, complaints, and operational and financial reporting.
 
 The project focuses on improving the accuracy of record management, reducing manual paperwork, and providing a structured approach to hostel operations.
 
@@ -25,8 +25,21 @@ The system is organized around the following functional areas:
 * **Student Check-In:** Record student arrival and hostel admission details.
 * **Student Check-Out:** Record student departure and update room availability.
 * **Hostel Administration:** Support the management of hostel operations and records.
+* **Applications and Academic Sessions:** Manage session lifecycle and session-bound applicant review.
+* **Fees and Reports:** Assess PKR liabilities, record idempotent settlements, reverse erroneous settlements, and view authorized financial and operational summaries.
+* **Renewals and Transfers:** Process student requests against canonical active allotments with transactional decisions.
+* **Visitors, Notices, and Complaints:** Preserve workflow history and enforce audience, ownership, and confidential-note boundaries.
 
-*Note: The final modules will depend on the approved Software Requirements Specification (SRS).*
+### Role access summary
+
+* **Admin:** Institutional administration, academic sessions, fee configuration/assessment/reversal, detailed reports, and notice/complaint management.
+* **Warden:** Housing operations, renewal/transfer decisions, and notice/complaint management.
+* **Office Staff:** Authorized operational workflows, read-only renewal/transfer/notice access, and fee liability/receipt reading and settlement.
+* **Security Staff:** Restricted visitor queue, registration, check-in/out, and denial workflows.
+* **Student:** Own applications, housing history, renewals, transfers, fees/receipts, visits, notices, and complaints.
+* **University Management:** Aggregate institutional reports only.
+
+Backend authorization remains authoritative. Module details are in [INTEGRATION_TESTING.md](backend/INTEGRATION_TESTING.md), [FEE_MANAGEMENT.md](backend/FEE_MANAGEMENT.md), and [REPORTING.md](backend/REPORTING.md).
 
 ## 4. Project Documentation
 
@@ -266,7 +279,7 @@ The repository's automated registration/index tests use mocked collections and s
 
 ### Database model indexes and seed data
 
-Mongoose automatic index creation is disabled (`autoIndex: false`). Startup verifies thirteen required unique indexes: User email and sparse Student link; RegistrationCode hash; Student email and registration number; Hostel code; the retained global Room number and compound Hostel/Room number; Room/Bed label; the two exact active-Allotment uniqueness constraints; Payment transaction ID; and Maintenance ticket ID. Startup does not create or repair these indexes. Other schema-declared query-supporting indexes may require a separately reviewed deployment migration. Current model query indexes include:
+Mongoose automatic index creation is disabled (`autoIndex: false`). Startup verifies **33 required indexes** (20 unique and 13 non-unique), covering identity, housing integrity, payments and settlements, academic sessions, fee structures/liabilities, renewals, transfers, visitors, notices, and complaints. Startup does not create or repair these indexes. Current model query indexes include:
 
 - `students`: unique `registrationNumber` and `email` (existing model constraints).
 - `rooms`: unique `number` (existing model constraint).
@@ -281,19 +294,45 @@ Before applying the new compound or partial unique indexes to an existing databa
 
 Sample records are inserted only by the explicit `npm run seed:dev` command with `NODE_ENV=development`. The seed routine checks all eight housing and sample collections inside one transaction. It creates sample data only when all eight are empty, makes no changes when all eight are already populated, and rejects mixed or partially populated state before writes. Seeded Hostel, Room, Bed, Student, and Allotment records are consistent; writes and identifier allocations are transactional. Existing records are preserved, User accounts are not created or promoted, and identifier counters are never reset. The command is not run during normal server startup.
 
-## Current application operation
+## Setup and verification
 
-Install the backend and frontend dependencies from their respective directories with the committed npm lockfiles:
+Copy the sanitized root `.env.example` to `.env`, configure the private transaction-capable development replica set named `hmsDevRs`, and provide a local JWT secret. Do not use the isolated integration URI for development. Install the committed dependencies and start Vite with:
 
 ```powershell
 npm ci
 Push-Location frontend
 npm ci
+npm run dev
 Pop-Location
 ```
 
-Run the backend with `npm start` or `npm run dev`; run the frontend with `Push-Location frontend; npm run dev; Pop-Location`. Build the production frontend from `frontend` with `npm run build`. See [DEPLOYMENT.md](DEPLOYMENT.md) for production proxy, CSP, MongoDB, environment, and startup readiness requirements, and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for database backup and recovery procedures.
+Run the backend in a separate terminal with `npm start` or `npm run dev`. The frontend uses port 8443 by default; set `CORS_ORIGINS` to the exact frontend origin. See [DEPLOYMENT.md](DEPLOYMENT.md) for HTTPS proxy, CSP, MongoDB, environment, and startup requirements, and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backup/recovery procedures.
+
+Run offline backend tests with `npm test`; the serial, database-backed suite is `npm run test:integration` and is restricted to `hms_test_integration`. See [INTEGRATION_TESTING.md](backend/INTEGRATION_TESTING.md) before running it. Frontend verification commands are:
+
+```powershell
+node --test frontend/tests/*.test.mjs
+Push-Location frontend
+.\node_modules\.bin\tsc.cmd --noEmit
+npm run build
+Pop-Location
+```
+
+Financial amounts use PKR and integer paisa in managed liabilities/settlements. Settlement requests require an idempotency key; bank references are normalized and duplicate-protected. Reversals are accounting corrections, not refunds. Legacy Payment records remain separate from managed financial totals. Fee roles, API behavior, and accounting rules are detailed in [FEE_MANAGEMENT.md](backend/FEE_MANAGEMENT.md).
 
 New Student, Staff, and initial Administrator passwords must be primitive strings containing 15–128 Unicode code points. Login continues to accept existing shorter passwords and limits input to 1,024 code points. An unusually long legacy password exceeding that login bound will not authenticate; such credentials require a separately controlled recovery process. Password hashes retain the existing `salt:hash` encoding; password hashing and verification use asynchronous scrypt. The application does not reset or migrate existing passwords.
 
-Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all thirteen required unique indexes, valid non-lagging Payment and Maintenance identifier counters, and canonical H01/Room/Bed/Allotment consistency. It does not create or repair indexes, counters, or housing data. Existing databases require the reviewed data/index transition described in [HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) before startup; no migration is run automatically. See [DEPLOYMENT.md](DEPLOYMENT.md) and the counter guide for other deployment prerequisites.
+Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all 33 required indexes, valid non-lagging Payment and Maintenance identifier counters, and canonical H01/Room/Bed/Allotment consistency. It does not create or repair indexes, counters, or housing data. Existing databases require the reviewed data/index transition described in [HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) before startup; no migration is run automatically. See [DEPLOYMENT.md](DEPLOYMENT.md) and the counter guide for other deployment prerequisites.
+
+## Deployment and remaining validation
+
+Production deployment is not certified by local tests: provide protected secrets, a private transaction-capable MongoDB deployment, explicit HTTPS CORS origins, restricted reverse-proxy access, and a reviewed frontend CSP. A verified encrypted demo backup has not had a restore rehearsal. Reporting aggregation performance needs review against production-sized data. The current Vite build also emits native config-loader and large-chunk warnings.
+
+## H.8 final verification status
+
+* Backend offline: **433/433**, native exit code **0**.
+* Serial integration: **120/120**, native exit code **0**; exact-ID fixtures cleaned, all **33/33** required indexes verified, migration metadata preserved, counters valid at payment **605** and maintenance **387**.
+* Frontend tests: **108/108**, TypeScript check exit code **0**, production build exit code **0**.
+* The owner reported browser acceptance from earlier milestones and reported the settlement CORS correction browser-tested. No new browser or Compass acceptance was performed during H.8. The earlier Compass observation of zero managed settlements is historical only.
+
+The integration database rests without H01 after test cleanup by design: each HTTP test harness creates and removes its own H01 fixture. This is not a production startup configuration; normal startup requires prepared canonical housing inventory.
