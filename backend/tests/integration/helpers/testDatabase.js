@@ -107,6 +107,7 @@ const getModels = () => {
             AcademicSession: require('../../../models/AcademicSession'),
             FeeStructure: require('../../../models/FeeStructure'),
             FeeLiability: require('../../../models/FeeLiability'),
+            AuthSession: require('../../../models/AuthSession'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -147,7 +148,9 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'FeeStructure', keys: { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'FeeLiability', keys: { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, unique: true, sparse: false },
     { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
-    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false }
+    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'AuthSession', keys: { sessionIdHash: 1 }, unique: true, sparse: false },
+    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {
@@ -197,6 +200,7 @@ const ownedChildRecordFilters = ({ studentIds = [], userIds = [], roomNumbers = 
     const combine = (clauses) => clauses.length === 0 ? null : clauses.length === 1 ? clauses[0] : { $or: clauses };
     return Object.fromEntries(Object.entries({
         User: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        AuthSession: combine(userIds.length ? [{ userId: { $in: userIds } }] : []),
         Payment: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
         FeeLiability: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
         CheckInRecord: combine([
@@ -725,6 +729,33 @@ const createFixtureManager = (db) => {
             }
             resourceIds.add(String(resourceId));
         },
+        async issueToken(user, role = user?.role) {
+            if (!user?._id || typeof role !== 'string') {
+                throw safetyError('A fixture-owned User and role are required to issue a test session token.');
+            }
+            const userId = normalizeFixtureDocumentId('User', user._id);
+            if (baselineIds.get('User')?.has(String(userId))
+                || !owned.some((entry) => entry.modelName === 'User' && String(entry.id) === String(userId))) {
+                throw safetyError('Session tokens may be issued only for exact test-owned User fixtures.');
+            }
+            const crypto = require('node:crypto');
+            const now = new Date();
+            const sessionIdentifier = crypto.randomBytes(32).toString('base64url');
+            const { hashSessionIdentifier } = require('../../../utils/authSessions');
+            const { signToken } = require('../../../utils/auth');
+            const absoluteExpiresAt = new Date(now.getTime() + (7 * 24 * 60 * 60 * 1000));
+            // This is an exact, fixture-owned pre-existing-session record, not
+            // a simulated login, so it deliberately emits no authentication Activity.
+            await this.create('AuthSession', {
+                userId,
+                sessionIdHash: hashSessionIdentifier(sessionIdentifier),
+                createdAt: now,
+                lastActivityAt: now,
+                absoluteExpiresAt,
+                revokedAt: null
+            });
+            return signToken({ id: String(user._id), role, sid: sessionIdentifier }, 7 * 24 * 60 * 60, now.getTime());
+        },
         async create(modelName, document, { session } = {}) {
             let model;
             let created;
@@ -828,7 +859,7 @@ const createFixtureManager = (db) => {
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
                 ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['VisitorVisit', 3], ['Complaint', 3], ['RenewalRequest', 3],
                 ['FeeLiability', 3], ['FeeStructure', 3],
-                ['Allotment', 4], ['Bed', 5], ['AcademicSession', 6],
+                ['AuthSession', 3], ['Allotment', 4], ['Bed', 5], ['AcademicSession', 6],
                 ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
             const orderedOwned = owned.map((entry, index) => ({ entry, index }))
