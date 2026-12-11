@@ -92,6 +92,175 @@ If the installed MongoDB cannot be stopped cleanly, or source and destination
 inventories differ, stop and investigate. Do not overwrite, repair, or delete
 the source data to make a copy succeed.
 
+## Encrypted logical backup of `hms_demo_v2`
+
+This is a database-scoped alternative for `hms_demo_v2`; it does not replace
+the physical data-directory procedure above. It backs up the named database's
+collections, metadata, options, and indexes, but not MongoDB users/roles stored
+in `admin`, replica-set configuration, server configuration, or any other
+database. MongoDB documents that `mongodump --archive` without a filename
+writes the binary archive to standard output and `--gzip` compresses that
+stream. See the official [`mongodump` reference](https://www.mongodb.com/docs/database-tools/mongodump/).
+
+### Preconditions and key custody
+
+- Use a verified, MongoDB-signed Database Tools installation compatible with
+  the source server. Check both `mongodump --version` and
+  `mongorestore --version`; do not install from mirrors. MongoDB documents
+  Windows MSI Authenticode verification in its
+  [package verification guide](https://www.mongodb.com/docs/database-tools/verify/windows/).
+- Use a verified `age` executable and a public recipient from the designated
+  recovery key custodian. Keep the matching private identity outside the
+  backup directory and repository, protected by a restricted Windows ACL, and
+  retain a separately protected recovery copy. Verify that the custodian can
+  recover the identity before relying on the recipient. Do not put a
+  passphrase, private identity, or password in command history, command-line
+  arguments, manifests, or logs. Never generate a permanent backup key as
+  part of the backup run.
+- In the PowerShell 5.1 synthetic test for this procedure, `age-keygen` emitted
+  a “world-readable” warning even though the temporary identity's Windows ACL
+  allowed only the current user, `SYSTEM`, and Administrators. The warning's
+  Windows ACL meaning has not been resolved. Do not dismiss it or generate a
+  permanent backup identity until the key file's effective ACL and this tool
+  warning have been independently reconciled.
+- For this target, accept only the exact URI
+  `mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs`. Reject
+  alternate hosts, ports, database names, credentials, and URI options. Do not
+  use `MONGO_URI` as a fallback.
+- Stop or quiesce the verified HMS backend and every other writer or scheduled
+  job for the entire dump. Confirm no write operation is in progress and keep
+  writes quiesced until `mongodump` exits successfully. This procedure omits
+  `--oplog`: MongoDB documents that a dump without oplog capture is not a
+  point-in-time snapshot if writes occur during the dump. Do not add
+  `--oplog` to this database-only command; MongoDB requires a full replica-set
+  dump for that option.
+- Create a new, timestamped destination directory outside the repository and
+  all MongoDB data paths. Place it only on approved encrypted storage. Apply
+  and inspect an ACL that grants access only to the intended backup operator,
+  `SYSTEM`, and local Administrators. Do not reuse a directory with unknown
+  contents or permissions.
+
+### Binary-safe PowerShell 5.1 streaming
+
+Do not use a PowerShell native pipeline (`mongodump | age`) for binary data:
+Windows PowerShell 5.1 can decode and re-encode native process output. Use
+`.NET Process` standard streams and copy `StandardOutput.BaseStream` directly
+to `age.StandardInput.BaseStream`. Drain both processes' standard-error streams
+asynchronously and check each process's own exit code. The following is the
+required invocation pattern; set executable paths, the already-existing
+dedicated destination, and the public recipient-file path only after the
+preconditions above have been verified. The recipient file contains public
+keys only.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$approvedUri = 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs'
+$uri = $env:HMS_DEMO_V2_BACKUP_URI
+if ($uri -cne $approvedUri) { throw 'Refusing a non-approved backup target.' }
+
+$mongodump = (Get-Command mongodump.exe -ErrorAction Stop).Source
+$age = (Get-Command age.exe -ErrorAction Stop).Source
+$recipientFile = 'C:\protected-config\hms-backup-recipients.txt'
+$backupDirectory = 'D:\HMS-Encrypted-Backups\hms-demo-v2-<UTC-timestamp>'
+if (!(Test-Path -LiteralPath $backupDirectory -PathType Container)) {
+    throw 'Create and verify the new restricted, approved encrypted destination first.'
+}
+$finalArchive = Join-Path $backupDirectory 'hms_demo_v2.archive.gz.age'
+$partialArchive = "$finalArchive.partial"
+if ((Test-Path -LiteralPath $finalArchive) -or (Test-Path -LiteralPath $partialArchive)) {
+    throw 'Choose a new unique archive name; existing files are never overwritten.'
+}
+if ((Get-Content -LiteralPath $recipientFile -Raw) -notmatch '(?m)^age1[0-9a-z]+\s*$') {
+    throw 'The public age recipient file is missing or invalid.'
+}
+
+$dumpInfo = New-Object Diagnostics.ProcessStartInfo
+$dumpInfo.FileName = $mongodump
+$dumpInfo.Arguments = '--uri="' + $uri + '" --db=hms_demo_v2 --archive --gzip'
+$dumpInfo.UseShellExecute = $false
+$dumpInfo.CreateNoWindow = $true
+$dumpInfo.RedirectStandardOutput = $true
+$dumpInfo.RedirectStandardError = $true
+
+$ageInfo = New-Object Diagnostics.ProcessStartInfo
+$ageInfo.FileName = $age
+$ageInfo.Arguments = '-R "' + $recipientFile + '" -o "' + $partialArchive + '"'
+$ageInfo.UseShellExecute = $false
+$ageInfo.CreateNoWindow = $true
+$ageInfo.RedirectStandardInput = $true
+$ageInfo.RedirectStandardError = $true
+
+$dumpProcess = New-Object Diagnostics.Process
+$dumpProcess.StartInfo = $dumpInfo
+$ageProcess = New-Object Diagnostics.Process
+$ageProcess.StartInfo = $ageInfo
+if (!$dumpProcess.Start()) { throw 'mongodump did not start.' }
+if (!$ageProcess.Start()) {
+    if (!$dumpProcess.HasExited) { $dumpProcess.Kill() }
+    $dumpProcess.WaitForExit()
+    throw 'age did not start; the exact mongodump child process was stopped.'
+}
+$dumpErrorTask = $dumpProcess.StandardError.ReadToEndAsync()
+$ageErrorTask = $ageProcess.StandardError.ReadToEndAsync()
+$pipeFailure = $null
+try {
+    $dumpProcess.StandardOutput.BaseStream.CopyTo($ageProcess.StandardInput.BaseStream)
+} catch {
+    $pipeFailure = $_.Exception
+    if (!$dumpProcess.HasExited) { $dumpProcess.Kill() }
+    if (!$ageProcess.HasExited) { $ageProcess.Kill() }
+} finally {
+    $ageProcess.StandardInput.Close()
+}
+$dumpProcess.WaitForExit()
+$ageProcess.WaitForExit()
+$dumpExitCode = $dumpProcess.ExitCode
+$ageExitCode = $ageProcess.ExitCode
+$dumpError = $dumpErrorTask.GetAwaiter().GetResult()
+$ageError = $ageErrorTask.GetAwaiter().GetResult()
+if ($pipeFailure -or $dumpExitCode -ne 0 -or $ageExitCode -ne 0) {
+    throw "Encrypted dump failed (mongodump=$dumpExitCode, age=$ageExitCode). Keep the partial file marked invalid; do not report a backup. Review stderr locally without publishing it."
+}
+if (!(Test-Path -LiteralPath $partialArchive) -or (Get-Item -LiteralPath $partialArchive).Length -le 0) {
+    throw 'The encrypted archive is missing or empty.'
+}
+$partialHash = (Get-FileHash -LiteralPath $partialArchive -Algorithm SHA256).Hash
+Move-Item -LiteralPath $partialArchive -Destination $finalArchive -NoClobber
+$archiveSize = (Get-Item -LiteralPath $finalArchive).Length
+$archiveHash = (Get-FileHash -LiteralPath $finalArchive -Algorithm SHA256).Hash
+if ($archiveHash -ne $partialHash) { throw 'The moved encrypted archive hash changed.' }
+"Encrypted archive created; mongodump exit=$dumpExitCode; age exit=$ageExitCode; bytes=$archiveSize; SHA256=$archiveHash"
+```
+
+`BaseStream.CopyTo` is binary-safe; PowerShell text pipelines are not used.
+Never treat a `.partial` file as a backup. The example intentionally captures
+stderr without printing it because tool diagnostics may contain environment
+details. Record the exact target, UTC timestamp, tool versions, archive size,
+SHA-256, and the two native exit codes in a protected manifest. Hash the final
+encrypted archive again after it has been moved. A matching hash proves the
+file has not changed since hashing; it does not prove restorability.
+
+### Authenticated restore verification
+
+An archive restore is a separate database-writing operation and requires its
+own explicit authorization, isolated loopback target, unused port, separate
+data directory, and protected logs. Never restore into `hms_demo_v2` or any
+operational database. Use the age identity in the protected key store and
+stream `age` standard output directly from its `BaseStream` into
+`mongorestore` standard input using the same `.NET Process` pattern. Run
+`mongorestore --archive --gzip --nsInclude='hms_demo_v2.*'` with approved
+namespace remapping to a newly authorized restore database; do not use
+`--drop`. MongoDB documents archive-from-stdin and namespace remapping in the
+[`mongorestore` reference](https://www.mongodb.com/docs/database-tools/mongorestore/).
+Check both native exit codes and inspect restored counts, indexes, counters,
+metadata, and readiness without repairing records. Keep the restored copy
+isolated until verification and approved cleanup. Successful authenticated
+decryption and a clean isolated restore are separate evidence from the backup
+SHA-256 check.
+
+Retain ciphertext, manifest, and recovery key material under the approved
+retention and access policy. Never delete an older backup automatically.
+
 ## Confidentiality, access, and retention
 
 Treat physical backups, restored copies, and logs as confidential. Restrict
