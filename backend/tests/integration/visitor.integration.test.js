@@ -15,7 +15,13 @@ test('visitor registration, permissions, lifecycle, concurrency, rollback, and c
     let baselineCounters;
     let baselineMetadata;
     await withTestServer(async ({ db, fixtures, models, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const unique = (prefix) => database.uniqueTestIdentifier(prefix);
         const start = await database.inspectTestDatabase(db);
         expectedCounts = Object.fromEntries(start.collections.map(({ name, count }) => [name, count]));
