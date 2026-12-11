@@ -15,6 +15,7 @@ const Complaint = require('../models/Complaint');
 const AcademicSession = require('../models/AcademicSession');
 const FeeStructure = require('../models/FeeStructure');
 const FeeLiability = require('../models/FeeLiability');
+const AuthSession = require('../models/AuthSession');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -49,7 +50,9 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'FeeStructure', keys: { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'FeeLiability', keys: { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, unique: true, sparse: false },
     { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
-    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false }
+    { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
+    { model: 'AuthSession', keys: { sessionIdHash: 1 }, unique: true, sparse: false },
+    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -69,7 +72,8 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     Complaint: Complaint.collection,
     AcademicSession: AcademicSession.collection,
     FeeStructure: FeeStructure.collection,
-    FeeLiability: FeeLiability.collection
+    FeeLiability: FeeLiability.collection,
+    AuthSession: AuthSession.collection
 });
 
 const sameOrderedObject = (left, right) => {
