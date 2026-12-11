@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const HostelApplication = require('../models/HostelApplication');
 const Hostel = require('../models/Hostel');
+const AcademicSession = require('../models/AcademicSession');
 const logActivity = require('../utils/logActivity');
 const { sendTransactionError, withTransaction } = require('../utils/transactions');
 const {
@@ -36,6 +37,7 @@ const invalidBody = (body, allowed) => !body || typeof body !== 'object' || Arra
 const createApplicationController = ({
     ApplicationModel = HostelApplication,
     HostelModel = Hostel,
+    AcademicSessionModel = AcademicSession,
     activityLogger = logActivity,
     transaction = withTransaction,
     credentialsFactory = createApplicationCredentials,
@@ -55,13 +57,24 @@ const createApplicationController = ({
 
         input.academicSession = academicSession;
         input.registrationNumberKey = normalizeApplicationIdentityKey(input.registrationNumber);
-        input.academicSessionKey = normalizeApplicationIdentityKey(academicSession);
 
         for (let attempt = 0; attempt < MAX_CREDENTIAL_ATTEMPTS; attempt += 1) {
             const credentials = credentialsFactory();
             const { accessSecret, ...persistedCredentials } = credentials;
             try {
                 const application = await transaction(async (session) => {
+                    const activeSession = await AcademicSessionModel.findOneAndUpdate(
+                        { status: 'Active' },
+                        { $inc: { submissionFence: 1 } },
+                        { new: true, session }
+                    );
+                    if (!activeSession) throw Object.assign(new Error('No Active academic session is configured.'), { status: 409 });
+                    if (academicSession !== activeSession.name) {
+                        throw Object.assign(new Error('The supplied academic session conflicts with the current Active session.'), { status: 409 });
+                    }
+                    input.academicSession = activeSession.name;
+                    input.academicSessionId = activeSession._id;
+                    input.academicSessionKey = normalizeApplicationIdentityKey(activeSession.name);
                     if (input.preferredHostelId) {
                         const preferredHostel = await HostelModel.findOne({
                             _id: input.preferredHostelId,
