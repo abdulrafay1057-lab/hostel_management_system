@@ -18,7 +18,7 @@ const {
 
 const REVIEW_ROLES = Object.freeze(['admin', 'warden', 'office_staff']);
 const DECISION_ROLES = Object.freeze(['admin', 'warden']);
-const REVIEW_PROJECTION = '_id applicationReference applicantName registrationNumber email phone department academicSession preferredHostelId status submittedAt reviewedBy reviewedAt reviewNotes decidedBy decidedAt rejectionReason studentId identityVerifiedBy identityVerifiedAt identityVerificationDescription identityVerificationState identityVerificationHistory createdAt updatedAt';
+const REVIEW_PROJECTION = '_id applicationReference applicantName registrationNumber email phone department academicSession academicSessionId preferredHostelId status submittedAt reviewedBy reviewedAt reviewNotes decidedBy decidedAt rejectionReason studentId identityVerifiedBy identityVerifiedAt identityVerificationDescription identityVerificationState identityVerificationHistory createdAt updatedAt';
 const setNoStore = (res) => res.set('Cache-Control', 'no-store');
 const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value)
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null));
