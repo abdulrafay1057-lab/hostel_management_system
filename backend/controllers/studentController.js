@@ -1,6 +1,7 @@
 
 const Student = require('../models/Student');
 const User = require('../models/User');
+const AuthSession = require('../models/AuthSession');
 const Allotment = require('../models/Allotment');
 const { denyUnlessRole, ownsStudentRecord } = require('../utils/accessControl');
 const { allocateByRoomNumber, releaseStudentAllotment, syncStudentNameProjection } = require('../utils/allotments');
@@ -344,10 +345,13 @@ const deleteStudent = async (req, res) => {
             if (linkedUser) {
                 const disabled = await User.findOneAndUpdate(
                     { _id: linkedUser._id, studentId: student._id, role: 'student' },
-                    { $set: { isActive: false }, $unset: { studentId: '' } },
+                    { $set: { isActive: false }, $unset: { studentId: '' }, $inc: { authSessionFence: 1 } },
                     { new: true, runValidators: true, session }
                 );
                 if (!disabled) throw Object.assign(new Error('Linked Student account changed during archival.'), { status: 409 });
+                await AuthSession.updateMany({ userId: disabled._id, revokedAt: null }, {
+                    $set: { revokedAt: new Date(), revocationReason: 'account_disabled' }
+                }, { session });
             }
             student.isArchived = true;
             student.archivedAt = new Date();
