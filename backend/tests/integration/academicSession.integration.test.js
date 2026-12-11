@@ -11,7 +11,13 @@ const describeResponse = (response) => JSON.stringify(response.body && {
 
 test('academic session API, submission fencing, references, closure preservation, and Activity rollback', { timeout: 360_000 }, async () => {
     await withTestServer(async ({ fixtures, models, request }) => {
-        const { signToken } = require('../../utils/auth');
+        const { signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const unique = (prefix) => database.uniqueTestIdentifier(prefix);
         const actorIds = {};
         const tokens = {};
