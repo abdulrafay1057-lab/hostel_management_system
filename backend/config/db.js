@@ -1,15 +1,18 @@
 
 const mongoose = require('mongoose');
+const { config } = require('./env');
+
+// Indexes are managed by deployment tooling and verified before the server listens.
+mongoose.set('autoIndex', false);
 
 const connectDB = async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI);
+        await mongoose.connect(config.mongoUri, { autoIndex: false });
 
         console.log('MongoDB connected successfully!');
     }
     catch (error) {
-        console.error('MongoDB connection failed:', error.message);
-        process.exit(1);
+        throw new Error('MongoDB connection failed. Verify MONGO_URI and database availability.');
     }
 };
 

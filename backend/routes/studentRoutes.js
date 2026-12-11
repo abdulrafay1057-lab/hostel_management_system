@@ -9,12 +9,15 @@ const {
     updateStudent,
     deleteStudent
 } = require('../controllers/studentController');
+const { requireAuth, requireRole } = require('../middleware/authMiddleware');
+
+router.use(requireAuth);
 
 // Register student
-router.post('/', createStudent);
+router.post('/', requireRole('admin', 'warden', 'staff', 'office_staff'), createStudent);
 
 // Get all students
-router.get('/', getStudents);
+router.get('/', requireRole('admin', 'warden', 'staff', 'office_staff'), getStudents);
 
 // Get single student
 router.get('/:id', getStudentById);
@@ -23,6 +26,6 @@ router.get('/:id', getStudentById);
 router.put('/:id', updateStudent);
 
 // Delete student
-router.delete('/:id', deleteStudent);
+router.delete('/:id', requireRole('admin'), deleteStudent);
 
 module.exports = router;

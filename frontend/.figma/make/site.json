@@ -1,0 +1,14 @@
+{
+  "title": "QAU HMS",
+  "description": "Quaid-i-Azam University Hostel Management System for student records, rooms, payments, maintenance, and check-ins.",
+  "icons": {
+    "icon": "/favicon.svg"
+  },
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

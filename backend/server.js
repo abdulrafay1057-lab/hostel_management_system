@@ -1,19 +1,68 @@
 
+// Load and validate configuration before importing modules that read it.
+require('./config/env');
 const express = require('express');
-const dotenv = require('dotenv');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { verifyIndexReadiness } = require('./config/indexReadiness');
+const { verifyHousingReadiness, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('./config/databaseReadiness');
+const { verifyIdentityReadiness } = require('./config/identityReadiness');
+const { config } = require('./config/env');
+const { createGracefulShutdown } = require('./utils/shutdown');
 
+const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
-
-dotenv.config();
+const roomRoutes = require('./routes/roomRoutes');
+const checkInRoutes = require('./routes/checkInRoutes');
+const paymentRoutes = require('./routes/paymentRoutes');
+const maintenanceRoutes = require('./routes/maintenanceRoutes');
+const activityRoutes = require('./routes/activityRoutes');
+const accountRoutes = require('./routes/accountRoutes');
+const hostelRoutes = require('./routes/hostelRoutes');
+const bedRoutes = require('./routes/bedRoutes');
+const allotmentRoutes = require('./routes/allotmentRoutes');
+const applicationRoutes = require('./routes/applicationRoutes');
+const renewalRoutes = require('./routes/renewalRoutes');
+const transferRoutes = require('./routes/transferRoutes');
+const visitorRoutes = require('./routes/visitorRoutes');
+const noticeRoutes = require('./routes/noticeRoutes');
+const complaintRoutes = require('./routes/complaintRoutes');
+const academicSessionRoutes = require('./routes/academicSessionRoutes');
+const feeRoutes = require('./routes/feeRoutes');
+const reportingRoutes = require('./routes/reportingRoutes');
+const { cors, errorHandler, securityHeaders } = require('./middleware/securityMiddleware');
 
 const app = express();
 
-// Middleware
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', config.trustedProxies);
+app.use(securityHeaders);
+app.use(cors(new Set(config.corsOrigins)));
 
-// Student API routes
+// Middleware
+app.use(express.json({ limit: '32kb' }));
+
+// API routes
+app.use('/api/auth', authRoutes);
 app.use('/api/students', studentRoutes);
+app.use('/api/rooms', roomRoutes);
+app.use('/api/checkin', checkInRoutes);
+app.use('/api/payments', paymentRoutes);
+app.use('/api/maintenance', maintenanceRoutes);
+app.use('/api/activity', activityRoutes);
+app.use('/api/accounts', accountRoutes);
+app.use('/api/hostels', hostelRoutes);
+app.use('/api/beds', bedRoutes);
+app.use('/api/allotments', allotmentRoutes);
+app.use('/api/applications', applicationRoutes);
+app.use('/api/renewals', renewalRoutes);
+app.use('/api/transfers', transferRoutes);
+app.use('/api/visitors', visitorRoutes);
+app.use('/api/notices', noticeRoutes);
+app.use('/api/complaints', complaintRoutes);
+app.use('/api/academic-sessions', academicSessionRoutes);
+app.use('/api/fees', feeRoutes);
+app.use('/api/reports', reportingRoutes);
 
 // Test route
 app.get('/', (req, res) => {
@@ -27,15 +76,64 @@ app.get('/api/test', (req, res) => {
     });
 });
 
+app.use((req, res, next) => {
+    const error = new Error('Route not found.');
+    error.status = 404;
+    next(error);
+});
+
+app.use(errorHandler);
+
 // Start server after database connection
-const startServer = async () => {
-    await connectDB();
+const startServer = async ({
+    connect = connectDB,
+    verifyTransactions = verifyTransactionReadiness,
+    verifyIndexes = verifyIndexReadiness,
+    verifyCounters = verifyIdentifierCounterReadiness,
+    verifyHousing = verifyHousingReadiness,
+    verifyIdentity = verifyIdentityReadiness,
+    disconnect = () => mongoose.disconnect(),
+    listen = (port, callback) => app.listen(port, callback),
+    port = config.port
+} = {}) => {
+    let connected = false;
+    try {
+        await connect();
+        connected = true;
+        await verifyTransactions();
+        await verifyIndexes();
+        await verifyCounters();
+        await verifyHousing();
+        await verifyIdentity();
+    } catch (error) {
+        if (connected) {
+            try {
+                await disconnect();
+            } catch {
+                // Preserve the sanitized readiness failure as the startup error.
+            }
+        }
+        throw error;
+    }
 
-    const PORT = process.env.PORT || 5000;
-
-    app.listen(PORT, () => {
-        console.log(`HMS Server is running on port ${PORT}`);
+    return listen(port, () => {
+        console.log(`HMS Server is running on port ${port}`);
     });
 };
 
-startServer();
+if (require.main === module) {
+    startServer().then((server) => {
+        const shutdown = createGracefulShutdown({
+            server,
+            disconnect: () => mongoose.disconnect(),
+            forceExit: () => process.exit(1)
+        });
+        process.on('SIGINT', shutdown);
+        process.on('SIGTERM', shutdown);
+    }).catch((error) => {
+        console.error('HMS server failed to start:', error.message);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { app, startServer };
