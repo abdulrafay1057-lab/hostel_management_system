@@ -40,6 +40,7 @@ const applicationSchema = new mongoose.Schema({
     department: { type: String, required: true, trim: true, maxlength: 120 },
     academicSession: { type: String, required: true, trim: true, maxlength: 32 },
     academicSessionKey: { type: String, required: true, maxlength: 100 },
+    academicSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicSession', default: null, immutable: true },
     preferredHostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', default: null },
     status: { type: String, enum: ['Pending', 'Under Review', 'Approved', 'Rejected'], required: true, default: 'Pending' },
     submittedAt: { type: Date, required: true, default: Date.now },
