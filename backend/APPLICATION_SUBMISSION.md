@@ -92,3 +92,23 @@ The future canonical identity integrity correction must cover every writer, not 
 Do not activate public application traffic on the assumption that the existing per-path scans prevent concurrent cross-collection conflicts. C.3.6 must define the canonical identity key, perform duplicate preflight/reconciliation, and make all applicable writers claim it consistently before HMS-032 can be considered resolved.
 
 The recovery tests use in-memory model and transaction doubles plus local HTTP routing. They verify application behavior and conditional-update intent, but do not prove MongoDB transaction isolation, rollback, unique-index enforcement, or real concurrent recovery outcomes. Verify transaction rollback and concurrency on an isolated transaction-capable MongoDB replica set before enabling application traffic.
+# Academic session registry
+
+The Academic Session domain uses canonical names in `Spring YYYY` or `Fall YYYY`
+form, required inclusive start/end calendar dates stored at UTC midnight, and a
+`Draft → Active → Closed` lifecycle. Only one session may be Active; the database
+enforces this with a partial unique index. Closed sessions are terminal and do
+not terminate accommodation or block settlement of historical fees.
+
+Applications, Allotments, and Renewal Requests retain their existing session
+strings. They are not automatically mapped to Academic Session records; historical
+values must remain unchanged unless an explicitly reviewed mapping is approved.
+The required unique name and single-Active indexes are part of guarded database
+index readiness and must be prepared through the existing additive deployment
+procedure before enabling session management. Session API authorization and
+transactional activation are described below.
+## Academic session API and workflow integration
+
+Academic sessions are managed at `/api/academic-sessions`. Admins create and edit Draft sessions, list and inspect session history, activate a Draft, and close the Active session. The minimal `GET /api/academic-sessions/current` response exposes only the current session name, semester, year, date range and status for the public application form and other session readers; it returns a clear not-configured response when no session is Active. Session changes and their Activity events commit in one transaction. A unique partial index permits only one Active session, and Closed sessions cannot be reopened.
+
+New public application submissions must identify the Active session, and the server persists both its canonical name and `academicSessionId`; a conflicting client session is rejected. Student renewal requests retain their requested next-session string and also store the canonical Active session ID at submission. Both submission paths conditionally increment the Active session's internal fence in the same transaction, serializing submissions against closure. Application review retains the original reference, renewals retain it on the request and propagate it when extending an allotment, and transfer operations preserve the source allotment reference. Historical string-only application, allotment and renewal records remain unchanged; session closure does not retarget pending records or end accommodation. Existing application review and transfer routes retain their established authorization; only Admin can manage sessions.
