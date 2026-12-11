@@ -73,7 +73,7 @@ const cors = (allowedOrigins) => (req, res, next) => {
     if (origin) {
         res.set('Access-Control-Allow-Origin', origin);
         res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
     }
 
     if (req.method === 'OPTIONS') return res.sendStatus(204);
