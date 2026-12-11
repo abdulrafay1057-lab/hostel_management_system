@@ -11,7 +11,13 @@ const USER_TIMEOUT_MS = 20_000;
 test('real HTTP registration-code issuance and Student account linking', { timeout: 240_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, request }) => {
         const mongoose = require('mongoose');
-        const { hashPassword, signToken, verifyPassword } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken, verifyPassword } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const { hashRegistrationCode } = require('../../utils/registrationCode');
         const uniqueEmail = (label) => `${database.uniqueTestIdentifier(label)}@integration.invalid`;
         const makeStudent = (name, email = uniqueEmail('student-email')) => fixtures.create('Student', {
