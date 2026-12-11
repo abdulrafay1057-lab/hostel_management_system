@@ -27,6 +27,7 @@ const { REQUIRED_INDEXES, verifyIndexReadiness } = require('../config/indexReadi
 const { numericSuffixSequence, verifyIdentifierCounterReadiness, verifyTransactionReadiness } = require('../config/databaseReadiness');
 const { hashPassword, signToken, verifyPassword, verifyToken } = require('../utils/auth');
 const User = require('../models/User');
+const AuthSession = require('../models/AuthSession');
 const Student = require('../models/Student');
 const RegistrationCode = require('../models/RegistrationCode');
 const Activity = require('../models/Activity');
@@ -42,6 +43,14 @@ const authController = require('../controllers/authController');
 const { requireAuth, requireRole } = require('../middleware/authMiddleware');
 const { createRateLimiter } = require('../middleware/securityMiddleware');
 const { app, startServer } = require('../server');
+
+// Controller unit tests keep session creation offline; focused session semantics
+// are covered separately in authSessions.test.js.
+AuthSession.create = async (documents, options) => {
+    assert.ok(options?.session, 'authentication sessions must be created transactionally');
+    return documents.map((document) => ({ ...document, _id: new mongoose.Types.ObjectId() }));
+};
+AuthSession.updateOne = async () => ({ matchedCount: 1 });
 const { provisionAdmin } = require('../provisionAdmin');
 const seedDatabase = require('../seed');
 const { hashRegistrationCode } = require('../utils/registrationCode');
@@ -81,6 +90,34 @@ const responseHarness = () => ({
         return this;
     }
 });
+
+const runLoginWithSessionMocks = async (user, body, response) => {
+    const originals = { startSession: mongoose.startSession, update: User.findOneAndUpdate, activity: Activity.create };
+    const transactionSession = {
+        async withTransaction(callback) { return callback(); },
+        async endSession() {}
+    };
+    mongoose.startSession = async () => transactionSession;
+    User.findOneAndUpdate = async (filter, update, options) => {
+        assert.equal(options.session, transactionSession);
+        assert.equal(String(filter._id), String(user._id));
+        assert.equal(update.$inc.authSessionFence, 1);
+        return user.isActive === false ? null : user;
+    };
+    Activity.create = async (documents, options) => {
+        const entries = Array.isArray(documents) ? documents : [documents];
+        if (entries[0]?.action === 'auth.login.success') assert.equal(options.session, transactionSession);
+        const created = entries.map((document) => ({ ...document, _id: new mongoose.Types.ObjectId() }));
+        return Array.isArray(documents) ? created : created[0];
+    };
+    try {
+        await authController.login({ body }, response);
+    } finally {
+        mongoose.startSession = originals.startSession;
+        User.findOneAndUpdate = originals.update;
+        Activity.create = originals.activity;
+    }
+};
 
 // These session/model doubles exercise controller flow only; they are not MongoDB transaction tests.
 const makeTransactionSession = ({ onCommit, onRollback, transactionError } = {}) => ({
@@ -158,6 +195,10 @@ const completeIndexCollections = () => ({
         { key: { bankReferenceNormalized: 1 }, unique: true, partialFilterExpression: { recordType: 'fee_settlement', bankReferenceNormalized: { $type: 'string' } } },
         { key: { studentId: 1, recordType: 1, createdAt: -1, _id: -1 } },
         { key: { feeLiabilityId: 1, createdAt: -1, _id: -1 } }
+    ]),
+    AuthSession: indexCollection([
+        { key: { sessionIdHash: 1 }, unique: true },
+        { key: { userId: 1, revokedAt: 1, lastActivityAt: -1 } }
     ]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -340,7 +381,7 @@ test('legacy users without isActive can still log in', async () => {
     try {
         identityCalls.length = 0;
         const res = responseHarness();
-        await authController.login({ body: { email: '  ＳＴＵＤＥＮＴ@Example.Test ', password: 'legacy-pass' } }, res);
+        await runLoginWithSessionMocks(user, { email: '  ＳＴＵＤＥＮＴ@Example.Test ', password: 'legacy-pass' }, res);
         assert.equal(res.statusCode, 200);
         assert.equal(res.body.success, true);
         assert.equal(res.body.user.role, 'student');
@@ -366,7 +407,7 @@ test('active users can still log in', async () => {
 
     try {
         const res = responseHarness();
-        await authController.login({ body: { email: user.email, password: 'correct-password' } }, res);
+        await runLoginWithSessionMocks(user, { email: user.email, password: 'correct-password' }, res);
         assert.equal(res.statusCode, 200);
         assert.equal(res.body.success, true);
         assert.ok(res.body.token);
@@ -388,7 +429,7 @@ test('disabled users cannot log in and receive no token', async () => {
     try {
         identityCalls.length = 0;
         const res = responseHarness();
-        await authController.login({ body: { email: 'disabled@example.test', password: 'correct-password' } }, res);
+        await runLoginWithSessionMocks({ email: 'disabled@example.test', passwordHash: await hashPassword('correct-password'), isActive: false }, { email: 'disabled@example.test', password: 'correct-password' }, res);
         assert.equal(res.statusCode, 401);
         assert.deepEqual(res.body, { success: false, message: 'Invalid email or password.' });
         assert.equal(Object.hasOwn(res.body, 'token'), false);
@@ -407,7 +448,7 @@ test('login rejects an incorrect password for an existing account', async () => 
 
     try {
         const res = responseHarness();
-        await authController.login({ body: { email: 'student@example.test', password: 'wrong-password' } }, res);
+        await runLoginWithSessionMocks({ email: 'student@example.test', passwordHash: await hashPassword('correct-password') }, { email: 'student@example.test', password: 'wrong-password' }, res);
         assert.equal(res.statusCode, 401);
         assert.deepEqual(res.body, { success: false, message: 'Invalid email or password.' });
     } finally {
@@ -524,11 +565,13 @@ test('auth middleware rejects missing, malformed, invalid and expired bearer tok
 
 test('auth middleware rejects deleted and disabled accounts', async () => {
     const originalFindById = User.findById;
+    const originalSessionUpdate = AuthSession.updateOne;
     let currentUser = null;
     User.findById = () => ({ select: async () => currentUser });
+    AuthSession.updateOne = async () => ({ matchedCount: 1 });
 
     try {
-        const token = `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin' })}`;
+        const token = `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin', sid: 'A'.repeat(43) })}`;
         for (const account of [null, { _id: '507f1f77bcf86cd799439011', role: 'admin', isActive: false }]) {
             currentUser = account;
             const res = responseHarness();
@@ -539,11 +582,13 @@ test('auth middleware rejects deleted and disabled accounts', async () => {
         }
     } finally {
         User.findById = originalFindById;
+        AuthSession.updateOne = originalSessionUpdate;
     }
 });
 
 test('auth middleware attaches active database user and uses its current role', async () => {
     const originalFindById = User.findById;
+    const originalSessionUpdate = AuthSession.updateOne;
     const currentUser = { _id: '507f1f77bcf86cd799439011', name: 'Current User', role: 'staff' };
     let queriedId;
     let selectedFields;
@@ -551,9 +596,10 @@ test('auth middleware attaches active database user and uses its current role', 
         queriedId = id;
         return { select: async (fields) => { selectedFields = fields; return currentUser; } };
     };
+    AuthSession.updateOne = async () => ({ matchedCount: 1 });
 
     try {
-        const req = { headers: { authorization: `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin' })}` } };
+        const req = { headers: { authorization: `Bearer ${signToken({ id: '507f1f77bcf86cd799439011', role: 'admin', sid: 'B'.repeat(43) })}` } };
         const res = responseHarness();
         let continued = false;
         await requireAuth(req, res, () => { continued = true; });
@@ -570,6 +616,7 @@ test('auth middleware attaches active database user and uses its current role', 
         assert.equal(outdatedRoleRes.statusCode, 403);
     } finally {
         User.findById = originalFindById;
+        AuthSession.updateOne = originalSessionUpdate;
     }
 });
 
@@ -698,12 +745,12 @@ test('admin can generate codes for an eligible student without invalidating prio
 
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin' })}` }
+        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin', sid: 'C'.repeat(43) })}` }
     });
     const body = await response.json();
     const secondResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin' })}` }
+        headers: { Authorization: `Bearer ${signToken({ id: adminId, role: 'admin', sid: 'D'.repeat(43) })}` }
     });
     const secondBody = await secondResponse.json();
 
@@ -734,14 +781,14 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all thirty-three required index definitions without creating indexes', async () => {
+test('index readiness accepts all thirty-five required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 33);
+    assert.equal(REQUIRED_INDEXES.length, 35);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });
@@ -1045,7 +1092,7 @@ test('staff and students receive 403 when attempting to generate registration co
     for (const [id, role] of [['507f1f77bcf86cd799439013', 'staff'], ['507f1f77bcf86cd799439014', 'student']]) {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/registration-codes/${studentId}`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${signToken({ id, role })}` }
+            headers: { Authorization: `Bearer ${signToken({ id, role, sid: 'E'.repeat(43) })}` }
         });
         assert.equal(response.status, 403);
     }
@@ -1093,7 +1140,7 @@ test('valid registration code creates a student account linked to its associated
     const code = { _id: 'code-record-id', studentId: student._id, expiresAt: new Date(Date.now() + 60_000) };
     const plaintext = 'valid-registration-code';
     let created;
-    let activityDocument;
+    const activityDocuments = [];
     let activityOptions;
     const session = makeTransactionSession();
     mongoose.startSession = async () => session;
@@ -1122,7 +1169,7 @@ test('valid registration code creates a student account linked to its associated
             return code;
         }
     });
-    Activity.create = async (documents, options) => { activityDocument = documents[0]; activityOptions = options; return []; };
+    Activity.create = async (documents, options) => { activityDocuments.push(...documents); activityOptions = options; return documents; };
 
     try {
         identityCalls.length = 0;
@@ -1135,12 +1182,16 @@ test('valid registration code creates a student account linked to its associated
         assert.equal(created.studentId, student._id);
         assert.ok(res.body.token);
         assert.equal(activityOptions.session, session);
-        assert.equal(activityDocument.action, 'account.register');
+        const activityDocument = activityDocuments.find((entry) => entry.action === 'account.register');
+        const sessionActivity = activityDocuments.find((entry) => entry.action === 'auth.session.create');
+        assert.ok(activityDocument);
+        assert.ok(sessionActivity);
         assert.equal(activityDocument.actorId, 'new-user-id');
         assert.equal(activityDocument.actorRole, 'student');
         assert.equal(activityDocument.resourceType, 'user');
         assert.equal(activityDocument.resourceId, 'new-user-id');
-        assert.doesNotMatch(JSON.stringify(activityDocument), /strong-passphrase|valid-registration-code/);
+        assert.equal(sessionActivity.resourceType, 'auth_session');
+        assert.doesNotMatch(JSON.stringify(activityDocuments), /strong-passphrase|valid-registration-code/);
         assert.equal(identityCalls.some((call) => call.method === 'email-validate' && call.session === session), true);
         assert.equal(identityCalls.some((call) => call.method === 'email-attach' && call.session === session && String(call.userId) === 'new-user-id'), true);
     } finally {
@@ -1311,7 +1362,7 @@ test('User creation failure rolls back registration-code consumption', async () 
     try {
         const res = responseHarness();
         await authController.register({ body: { registrationCode: 'rollback-code', email: student.email, password: 'valid-long-password' } }, res);
-        assert.equal(res.statusCode, 500);
+        assert.equal(res.statusCode, 503);
         assert.equal(rolledBack, true);
         assert.equal(consumed, false);
     } finally {
@@ -2794,7 +2845,7 @@ const createRoleApi = (t, role, studentId) => {
         request: (path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
             ...options,
             headers: {
-                Authorization: `Bearer ${signToken({ id: String(user._id) })}`,
+                Authorization: `Bearer ${signToken({ id: String(user._id), sid: 'F'.repeat(43) })}`,
                 ...(options.body ? { 'Content-Type': 'application/json' } : {}),
                 ...(options.headers || {})
             }
@@ -3220,19 +3271,28 @@ test('admin can list only safe institutional staff roles and active status', asy
 
 test('admin can disable institutional and legacy staff without deleting history or changing Admin accounts', async (t) => {
     const api = createRoleApi(t, 'admin');
-    const originals = { startSession: mongoose.startSession, findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate, validateEmailOwnership: identityClaims.validateEmailOwnership, studentDelete: Student.deleteMany, checkInDelete: CheckInRecord.deleteMany, paymentDelete: Payment.deleteMany, ticketDelete: MaintenanceTicket.deleteMany, activity: Activity.create };
+    const originals = { startSession: mongoose.startSession, findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate, authSessionUpdateMany: AuthSession.updateMany, validateEmailOwnership: identityClaims.validateEmailOwnership, studentDelete: Student.deleteMany, checkInDelete: CheckInRecord.deleteMany, paymentDelete: Payment.deleteMany, ticketDelete: MaintenanceTicket.deleteMany, activity: Activity.create };
     const targetId = new mongoose.Types.ObjectId();
     let filter;
     let update;
     let options;
     const history = { students: [{ id: 's1' }], checkIns: [{ id: 'c1' }], payments: [{ id: 'p1' }], tickets: [{ id: 'm1' }] };
     let historyDeleteCalls = 0;
+    let sessionRevocationCalls = 0;
     let activity;
     const session = { ...makeTransactionSession({}), marker: 'account-disable' };
     mongoose.startSession = async () => session;
     User.findOne = () => mockSessionQuery({ _id: targetId, email: 'one@example.com', role: 'warden' });
     identityClaims.validateEmailOwnership = async ({ session: received }) => { assert.equal(received, session); };
     Activity.create = async (documents, options) => { assert.equal(options.session, session); activity = documents[0]; };
+    AuthSession.updateMany = async (query, change, opts) => {
+        assert.deepEqual(query, { userId: targetId, revokedAt: null });
+        assert.ok(change.$set.revokedAt instanceof Date);
+        assert.equal(change.$set.revocationReason, 'account_disabled');
+        assert.equal(opts.session, session);
+        sessionRevocationCalls += 1;
+        return { acknowledged: true, modifiedCount: 0 };
+    };
     User.findOneAndUpdate = (query, change, opts) => {
         filter = query; update = change; options = opts;
         assert.equal(opts.session, session);
@@ -3244,12 +3304,13 @@ test('admin can disable institutional and legacy staff without deleting history 
         const body = await response.json();
         assert.equal(response.status, 200);
         assert.deepEqual(filter, { _id: String(targetId), role: { $in: ['warden', 'office_staff', 'security_staff', 'university_management', 'staff'] }, isActive: { $ne: false } });
-        assert.deepEqual(update, { $set: { isActive: false } });
+        assert.deepEqual(update, { $set: { isActive: false }, $inc: { authSessionFence: 1 } });
         assert.equal(options.new, true);
         assert.equal(body.data.isActive, false);
         assert.equal(body.data.role, 'warden');
         assert.equal(activity.action, 'institutional_account.disable');
         assert.equal(activity.required, undefined);
+        assert.equal(sessionRevocationCalls, 1);
         assert.equal(historyDeleteCalls, 0);
         assert.equal(Object.values(history).flat().length, 4);
 
@@ -3258,6 +3319,7 @@ test('admin can disable institutional and legacy staff without deleting history 
     } finally {
         User.findOneAndUpdate = originals.findOneAndUpdate;
         User.findOne = originals.findOne;
+        AuthSession.updateMany = originals.authSessionUpdateMany;
         identityClaims.validateEmailOwnership = originals.validateEmailOwnership;
         mongoose.startSession = originals.startSession;
         Student.deleteMany = originals.studentDelete;
