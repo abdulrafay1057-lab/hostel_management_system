@@ -8,7 +8,13 @@ const { withTestServer } = require('./helpers/testServer');
 
 test('canonical Hostel, Bed, and Allotment APIs enforce ownership, uniqueness, capacity, and lifecycle rules', { timeout: 240_000 }, async () => {
     await withTestServer(async ({ db, fixtures, models, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const unique = (prefix) => database.uniqueTestIdentifier(prefix);
         const passwordHash = await hashPassword('Housing-integration-password-2026');
         const admin = await fixtures.create('User', { name: 'Housing Admin', email: `${unique('housing-admin')}@integration.invalid`, passwordHash, role: 'admin', isActive: true });
