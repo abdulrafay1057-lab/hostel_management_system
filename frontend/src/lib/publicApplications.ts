@@ -1,11 +1,11 @@
 import type { PublicApplicationInput } from './api.ts'
 
-export type ApplicationDraft = Pick<PublicApplicationInput, 'applicantName' | 'registrationNumber' | 'email' | 'phone' | 'department'> & {
-  sessionTerm: 'Fall' | 'Spring' | ''
-  sessionYear: string
-}
+export type ApplicationDraft = Pick<PublicApplicationInput, 'applicantName' | 'registrationNumber' | 'email' | 'phone' | 'department'>
 
 export type ApplicationFieldErrors = Partial<Record<keyof ApplicationDraft, string>>
+
+export const canSubmitPublicApplication = (loading: boolean, activeSessionName: string | null | undefined) =>
+  !loading && typeof activeSessionName === 'string' && activeSessionName.length > 0
 
 const textFields = [
   ['applicantName', 120],
@@ -26,19 +26,17 @@ export function validateApplicationDraft(draft: ApplicationDraft): ApplicationFi
   if (draft.email.trim() && draft.email.trim().length <= 254 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) {
     errors.email = 'Enter a valid email address.'
   }
-  if (draft.sessionTerm !== 'Fall' && draft.sessionTerm !== 'Spring') errors.sessionTerm = 'Choose Fall or Spring.'
-  if (!/^[1-9]\d{3}$/.test(draft.sessionYear)) errors.sessionYear = 'Enter a four-digit year from 1000 to 9999.'
   return errors
 }
 
-export function toApplicationInput(draft: ApplicationDraft): PublicApplicationInput {
+export function toApplicationInput(draft: ApplicationDraft, activeSessionName: string): PublicApplicationInput {
   return {
     applicantName: draft.applicantName.trim(),
     registrationNumber: draft.registrationNumber.trim(),
     email: draft.email.trim().toLowerCase(),
     phone: draft.phone.trim(),
     department: draft.department.trim(),
-    academicSession: `${draft.sessionTerm} ${draft.sessionYear}`,
+    academicSession: activeSessionName,
   }
 }
 
