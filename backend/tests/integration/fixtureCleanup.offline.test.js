@@ -53,6 +53,7 @@ test('operational fixture cleanup filters are restricted to tracked Student, Use
     assert.deepEqual(ownedChildRecordFilters({ studentIds: [studentId], userIds: [userId], roomNumbers: [roomNumber] }), {
         User: { studentId: { $in: [studentId] } },
         Payment: { studentId: { $in: [studentId] } },
+        FeeLiability: { studentId: { $in: [studentId] } },
         CheckInRecord: { $or: [{ studentId: { $in: [studentId] } }, { roomNumber: { $in: [roomNumber] } }] },
         MaintenanceTicket: { $or: [{ studentId: { $in: [studentId] } }, { room: { $in: [roomNumber] } }] },
         RegistrationCode: { $or: [{ studentId: { $in: [studentId] } }, { createdBy: { $in: [userId] } }] },
@@ -67,5 +68,17 @@ test('Complaint API-created fixtures are tracked by exact response IDs and their
     const fixtureSource = fs.readFileSync(path.join(__dirname, 'helpers', 'testDatabase.js'), 'utf8');
     assert.ok(source.includes("pathname === '/api/complaints') track('Complaint', responseData?._id);"));
     assert.ok(source.includes('const complaintMutation = pathname.match('));
-    assert.ok(fixtureSource.includes("['VisitorVisit', 3], ['Complaint', 3], ['Allotment', 4]"));
+    assert.ok(fixtureSource.includes("['Complaint', 3]"));
+    assert.ok(fixtureSource.includes("['FeeLiability', 3], ['FeeStructure', 3]"));
+    assert.ok(fixtureSource.includes("['Allotment', 4], ['Bed', 5]"));
+});
+
+test('fee settlement API-created Payment fixtures are tracked by exact transaction ID before cleanup', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'helpers', 'testServer.js'), 'utf8');
+    const fixtureSource = fs.readFileSync(path.join(__dirname, 'helpers', 'testDatabase.js'), 'utf8');
+    assert.ok(source.includes("responseData?.recordType === 'fee_settlement'"));
+    assert.ok(source.includes("transactionId: responseData.transactionId, recordType: 'fee_settlement'"));
+    assert.ok(source.includes("fixtures.track('Payment', settlement._id)"));
+    assert.ok(fixtureSource.includes("['FeeLiability', 3], ['FeeStructure', 3]"));
+    assert.ok(fixtureSource.includes("['CheckInRecord', 1], ['Payment', 1]"));
 });
