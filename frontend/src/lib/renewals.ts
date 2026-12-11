@@ -9,6 +9,9 @@ export const canDecideRenewals = (role: string | undefined) => role === 'admin' 
 export const canSubmitRenewal = (role: string | undefined, allotment: Allotment | null) =>
   role === 'student' && allotment?.status === 'active' && allotment.assignmentResolution === 'verified'
 
+export const canSubmitRenewalRequest = (role: string | undefined, allotment: Allotment | null, activeSessionName: string | null | undefined, sessionLoading: boolean) =>
+  canSubmitRenewal(role, allotment) && !sessionLoading && typeof activeSessionName === 'string' && activeSessionName.length > 0
+
 export const canCancelRenewal = (role: string | undefined, request: RenewalRequest) =>
   role === 'student' && request.status === 'Pending'
 
