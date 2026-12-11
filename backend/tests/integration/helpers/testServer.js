@@ -66,10 +66,11 @@ const withTestServer = async (work) => {
 
         const request = async (path, { method = 'GET', body, token, headers = {}, timeoutMs = HTTP_TIMEOUT_MS, sourceAddress } = {}) => {
             const requestHeaders = { accept: 'application/json', ...headers };
+            const authToken = token && typeof token.then === 'function' ? await token : token;
             if (body !== undefined && !Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'content-type')) {
                 requestHeaders['content-type'] = 'application/json';
             }
-            if (token) requestHeaders.authorization = `Bearer ${token}`;
+            if (authToken) requestHeaders.authorization = `Bearer ${authToken}`;
 
             let response;
             let text;
