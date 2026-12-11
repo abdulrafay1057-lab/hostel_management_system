@@ -10,7 +10,13 @@ const responseSummary = (response) => JSON.stringify({ status: response.status, 
 
 test('financial HTTP workflows preserve PKR ledger, idempotency, reversal, ownership and legacy compatibility', { timeout: 900_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, db, request }) => {
-        const { hashPassword, signToken } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const { IDENTIFIERS } = require('../../utils/identifiers');
         const maintenanceCounterAtStart = await models.IdentifierCounter.findById(IDENTIFIERS.maintenance.counterId)
             .select('sequence').lean();
