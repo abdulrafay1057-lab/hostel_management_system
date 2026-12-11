@@ -41,6 +41,13 @@ test('real MongoDB canonical identity ownership, lifecycle, institutional accoun
             return { user, token: signToken({ id: String(user._id), role }) };
         };
         const admin = await userFor('admin');
+        await fixtures.create('AcademicSession', {
+            name: 'Fall 2026', semester: 'Fall', year: 2026,
+            startDate: new Date('2026-08-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+            status: 'Active', submissionFence: 0,
+            createdBy: admin.user._id, updatedBy: admin.user._id,
+            activatedBy: admin.user._id, activatedAt: new Date('2026-08-01T00:00:00.000Z')
+        });
         const linkedStudent = await fixtures.create('Student', studentPayload('linked'));
         const studentUser = await userFor('student', linkedStudent._id);
 
