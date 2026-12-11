@@ -102,7 +102,12 @@ const seedDatabase = async ({
             for (const model of collections) {
                 counts.push(await model.countDocuments({}, { session }));
             }
-            const existingSampleActivity = await models.Activity.countDocuments({ action: { $ne: IDENTITY_MIGRATION_ACTIVITY } }, { session });
+            const existingSampleActivity = await models.Activity.countDocuments({
+                $nor: [
+                    { action: IDENTITY_MIGRATION_ACTIVITY },
+                    { action: 'auth.login.failure', actorType: 'system', resourceType: 'authentication' }
+                ]
+            }, { session });
             const migrationActivityCount = await models.Activity.countDocuments({ action: IDENTITY_MIGRATION_ACTIVITY }, { session });
 
             if (migrationActivityCount > 1) throw stateError();
