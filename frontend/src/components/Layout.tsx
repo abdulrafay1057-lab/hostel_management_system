@@ -50,7 +50,7 @@ function Brand() {
 }
 
 export function Layout({ path, children }: { path: string; children: ReactNode }) {
-  const { user, logout } = useAuth()
+  const { user, logout, logoutPending, logoutError } = useAuth()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const [bell, setBell] = useState(false)
@@ -155,11 +155,14 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
             <span className="block text-sm font-bold">{user?.name}</span>
             <span className="block text-xs text-muted">{authRoleLabel(user?.role)}</span>
           </span>
-          <Button size="sm" variant="ghost" onClick={logout}>Sign out</Button>
+          <Button size="sm" variant="ghost" disabled={logoutPending} onClick={() => void logout()}>{logoutPending ? 'Signing out…' : 'Sign out'}</Button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">{children}</main>
+      <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
+        {logoutError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{logoutError}</div>}
+        {children}
+      </main>
     </div>
   )
 }
