@@ -48,7 +48,7 @@ const compatibleIndex = (requirement) => ({
 });
 
 const makeDryRunHarness = ({ complete = false } = {}) => {
-    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'IdentifierCounter'];
+    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'IdentifierCounter'];
     const models = Object.fromEntries(modelNames.map((name) => [name, {
         schema: { options: { autoIndex: true, autoCreate: true } },
         collection: { collectionName: `test_${name.toLowerCase()}` }
@@ -72,6 +72,8 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
         legacyNames.add(models.Allotment.collection.collectionName);
         legacyNames.add(models.VisitorVisit.collection.collectionName);
         legacyNames.add(models.Notice.collection.collectionName);
+        legacyNames.add(models.FeeStructure.collection.collectionName);
+        legacyNames.add(models.FeeLiability.collection.collectionName);
         docs.set(models.Hostel.collection.collectionName, [{ _id: hostelId, code: 'H01', name: 'Harbor Hostel', status: 'Active', archivedAt: null }]);
         docs.set(models.Room.collection.collectionName, [{ _id: roomId, number: '201', hostelId, type: 'Single', floor: 1, capacity: 1, occupied: 0, unavailable: 0, status: 'Available', occupants: [], archivedAt: null }]);
         docs.set(models.Bed.collection.collectionName, [{ _id: oid(), roomId, label: 'A', operationalState: 'Available', archivedAt: null }]);
@@ -79,6 +81,8 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
         docs.set(models.VisitorVisit.collection.collectionName, []);
         docs.set(models.Notice.collection.collectionName, []);
         docs.set(models.Complaint.collection.collectionName, []);
+        docs.set(models.FeeStructure.collection.collectionName, []);
+        docs.set(models.FeeLiability.collection.collectionName, []);
         for (const requirement of HOUSING_INDEXES) {
             const name = models[requirement.model].collection.collectionName;
             if (!indexes.has(name)) indexes.set(name, []);
@@ -142,9 +146,9 @@ test('migration target guard accepts only explicit development or rehearsal iden
 });
 
 test('migration requires original indexes and plans additive housing, renewal, transfer, and complaint indexes', () => {
-    assert.equal(REQUIRED_INDEXES.length, 23);
+    assert.equal(REQUIRED_INDEXES.length, 33);
     assert.equal(ORIGINAL_INDEXES.length, 8);
-    assert.equal(HOUSING_INDEXES.length, 15);
+    assert.equal(HOUSING_INDEXES.length, 25);
     const all = Object.fromEntries([...new Set(REQUIRED_INDEXES.map((item) => item.model))].map((model) => [model, []]));
     for (const requirement of ORIGINAL_INDEXES) all[requirement.model].push(compatibleIndex(requirement));
     const plan = inspectRequiredIndexPlan(all);
@@ -155,6 +159,10 @@ test('migration requires original indexes and plans additive housing, renewal, t
         ['Bed', { roomId: 1, label: 1 }, { unique: true }],
         ['Allotment', { studentId: 1 }, { unique: true, partialFilterExpression: { status: 'active' } }],
         ['Allotment', { bedId: 1 }, { unique: true, partialFilterExpression: { status: 'active', bedId: { $type: 'objectId' } } }],
+        ['Payment', { idempotencyKey: 1 }, { unique: true, partialFilterExpression: { recordType: 'fee_settlement' } }],
+        ['Payment', { bankReferenceNormalized: 1 }, { unique: true, partialFilterExpression: { recordType: 'fee_settlement', bankReferenceNormalized: { $type: 'string' } } }],
+        ['Payment', { studentId: 1, recordType: 1, createdAt: -1, _id: -1 }, {}],
+        ['Payment', { feeLiabilityId: 1, createdAt: -1, _id: -1 }, {}],
         ['RenewalRequest', { studentId: 1 }, { unique: true, partialFilterExpression: { status: 'Pending' } }],
         ['TransferRequest', { studentId: 1 }, { unique: true, partialFilterExpression: { status: 'Pending' } }],
         ['VisitorVisit', { studentId: 1, createdAt: -1, _id: -1 }, {}],
@@ -164,7 +172,13 @@ test('migration requires original indexes and plans additive housing, renewal, t
         ['Notice', { status: 1, audienceType: 1, audienceRoles: 1, publishedAt: -1, _id: -1 }, {}],
         ['Complaint', { studentId: 1, createdAt: -1, _id: -1 }, {}],
         ['Complaint', { status: 1, createdAt: -1, _id: -1 }, {}],
-        ['Complaint', { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, {}]
+        ['Complaint', { assignedTo: 1, status: 1, createdAt: -1, _id: -1 }, {}],
+        ['AcademicSession', { name: 1 }, { unique: true }],
+        ['AcademicSession', { status: 1 }, { unique: true, partialFilterExpression: { status: 'Active' } }],
+        ['FeeStructure', { academicSessionId: 1, isActive: 1, dueDate: 1, _id: -1 }, {}],
+        ['FeeLiability', { studentId: 1, academicSessionId: 1, feeStructureId: 1 }, { unique: true }],
+        ['FeeLiability', { studentId: 1, dueDate: 1, _id: -1 }, {}],
+        ['FeeLiability', { academicSessionId: 1, dueDate: 1, _id: -1 }, {}]
     ];
     assert.deepEqual(HOUSING_INDEXES.map((item) => [item.model, item.keys, indexOptions(item)]), expectedHousingIndexes);
     assert.deepEqual(indexOptions(HOUSING_INDEXES.find((item) => item.model === 'Allotment' && item.keys.studentId)), {
@@ -188,7 +202,7 @@ test('dry-run performs only reads and reports planned migration work', async () 
     });
     assert.equal(result.writesPerformed, false);
     assert.equal(result.preflight.state, 'legacy');
-    assert.equal(result.preflight.housingIndexesToCreate.length, 15);
+    assert.equal(result.preflight.housingIndexesToCreate.length, 25);
     assert.deepEqual(writeAttempts, []);
 });
 
@@ -196,10 +210,10 @@ test('housing migration index preparation additively creates missing housing, re
     const { models, db, writeAttempts } = makeDryRunHarness();
     const preflight = await inspectPreflight(db, { models });
     const added = await prepareHousingIndexes(db, preflight);
-    assert.equal(added.length, 15);
-    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 15);
+    assert.equal(added.length, 25);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 25);
     assert.deepEqual(writeAttempts.filter((item) => item.kind === 'index').map((item) => item.keys), HOUSING_INDEXES.map((item) => item.keys));
-    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 7);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 10);
     const after = await inspectPreflight(db, { models });
     assert.equal(after.indexPlan.create.length, 0);
     assert.equal(after.classification.state, 'legacy');
@@ -217,6 +231,7 @@ test('fully migrated state prepares the request indexes and returns a no-op with
     assert.deepEqual(writeAttempts, [
         { kind: 'collection', collection: 'test_renewalrequest' },
         { kind: 'collection', collection: 'test_transferrequest' },
+        { kind: 'collection', collection: 'test_academicsession' },
         {
             kind: 'index', collection: 'test_renewalrequest', keys: { studentId: 1 },
             options: { unique: true, partialFilterExpression: { status: 'Pending' } }
@@ -224,6 +239,14 @@ test('fully migrated state prepares the request indexes and returns a no-op with
         {
             kind: 'index', collection: 'test_transferrequest', keys: { studentId: 1 },
             options: { unique: true, partialFilterExpression: { status: 'Pending' } }
+        },
+        {
+            kind: 'index', collection: 'test_academicsession', keys: { name: 1 },
+            options: { unique: true }
+        },
+        {
+            kind: 'index', collection: 'test_academicsession', keys: { status: 1 },
+            options: { unique: true, partialFilterExpression: { status: 'Active' } }
         }
     ]);
 });
