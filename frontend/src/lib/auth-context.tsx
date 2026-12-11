@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { authApi, getToken, registerUnauthorizedHandler, setToken, type AuthUser } from './api'
+import { createSessionLogout } from './sessionLogout'
 
 type AuthCtx = {
   user: AuthUser | null
@@ -7,7 +8,9 @@ type AuthCtx = {
   login: (email: string, password: string) => Promise<void>
   register: (registrationCode: string, email: string, password: string) => Promise<void>
   refreshUser: () => Promise<void>
-  logout: () => void
+  logout: () => Promise<void>
+  logoutPending: boolean
+  logoutError: string | null
 }
 
 const C = createContext<AuthCtx>(null as never)
@@ -16,9 +19,13 @@ export const useAuth = () => useContext(C)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+  const [logoutPending, setLogoutPending] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
 
   useEffect(() => registerUnauthorizedHandler(() => {
-    setUser((current) => current ? null : current)
+    setUser(null)
+    setLogoutPending(false)
+    setLogoutError(null)
   }), [])
 
   useEffect(() => {
@@ -41,12 +48,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await authApi.login(email, password)
     setToken(res.token)
     setUser(res.user)
+    setLogoutPending(false)
+    setLogoutError(null)
   }, [])
 
   const register = useCallback(async (registrationCode: string, email: string, password: string) => {
     const res = await authApi.register({ registrationCode, email, password })
     setToken(res.token)
     setUser(res.user)
+    setLogoutPending(false)
+    setLogoutError(null)
   }, [])
 
   const refreshUser = useCallback(async () => {
@@ -54,10 +65,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user)
   }, [])
 
-  const logout = useCallback(() => {
-    setToken(null)
-    setUser(null)
-  }, [])
+  const logout = useMemo(() => createSessionLogout({
+    currentToken: getToken,
+    revoke: (token) => authApi.logout(token),
+    onStart: () => { setLogoutPending(true); setLogoutError(null) },
+    onSuccess: () => { setToken(null); setUser(null); setLogoutPending(false); setLogoutError(null) },
+    onFailure: () => setLogoutError('Could not confirm server sign-out. Your local session is still active; retry when the service is available.'),
+    onFinish: () => setLogoutPending(false),
+    onMissingToken: () => { setUser(null); setLogoutPending(false); setLogoutError(null) },
+  }), [])
 
-  return <C.Provider value={{ user, loading, login, register, refreshUser, logout }}>{children}</C.Provider>
+  return <C.Provider value={{ user, loading, login, register, refreshUser, logout, logoutPending, logoutError }}>{children}</C.Provider>
 }
