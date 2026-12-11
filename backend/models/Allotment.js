@@ -18,7 +18,8 @@ const allotmentSchema = new mongoose.Schema({
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     closedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     releaseReason: { type: String, trim: true, default: '' },
-    academicSession: { type: String, trim: true, default: null }
+    academicSession: { type: String, trim: true, default: null },
+    academicSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicSession', default: null }
 }, { timestamps: true });
 
 allotmentSchema.index({ studentId: 1 }, { unique: true, partialFilterExpression: { status: 'active' } });
