@@ -23,7 +23,7 @@ function fmtTime(iso?: string) {
 }
 
 export default function Dashboard() {
-  const { user, logout } = useAuth()
+  const { user, logout, logoutPending } = useAuth()
   const { students, loading, error, reload: reloadStudents } = useStudents()
   const [rooms, setRooms] = useState<Room[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
@@ -131,7 +131,7 @@ export default function Dashboard() {
         <Card title="Access availability">
           <p className="text-sm text-muted">Signed in as <strong className="text-ink">{authRoleLabel(user?.role)}</strong>. This landing page does not request student, room, payment, maintenance, activity, or other record-level operational data.</p>
           {user?.role === 'university_management' && <Button className="mt-4" variant="secondary" onClick={() => (location.hash = '/reports')}>Open aggregate reports</Button>}
-          <Button className="mt-4" variant="secondary" onClick={logout}>Sign out</Button>
+          <Button className="mt-4" variant="secondary" disabled={logoutPending} onClick={() => void logout()}>{logoutPending ? 'Signing out…' : 'Sign out'}</Button>
         </Card>
         {user?.role === 'university_management' && <Card title="Aggregate managed-fee overview" action={<Button size="sm" variant="ghost" onClick={() => (location.hash = '/reports')}>Open Reports</Button>}>
           {managedFinancialError ? <Alert tone="error" title="Financial summary unavailable" action={<Button size="sm" variant="secondary" onClick={() => void loadManagedFinancial()}>Retry</Button>}>{managedFinancialError}</Alert> : managedFinancialLoading || !managedFinancial ? <p className="text-sm text-muted">Loading aggregate financial totals…</p> : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
