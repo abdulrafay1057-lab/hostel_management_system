@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Alert, Badge, Button, Card, Dialog, EmptyState, Field, Input, PageHeader, Select, Spinner, Table, Td, Th, Textarea } from '../components/ui'
-import { applicationsApi, type ApplicationAccessRecoveryReceipt, type ApplicationDecisionInput, type ApplicationStatus, type ReviewerApplication } from '../lib/api.ts'
-import { formatCampusTimestamp } from '../lib/dates.ts'
+import { academicSessionsApi, applicationsApi, type AcademicSession, type ApplicationAccessRecoveryReceipt, type ApplicationDecisionInput, type ApplicationStatus, type ReviewerApplication } from '../lib/api.ts'
+import { formatCampusTimestamp, formatDateOnly } from '../lib/dates.ts'
 import { useAuth } from '../lib/auth-context'
 import { useStudents } from '../lib/students-context'
 import { go } from '../lib/router'
@@ -31,6 +31,8 @@ export default function Applications({ query }: { query: URLSearchParams }) {
   const [filterSession, setFilterSession] = useState(initialSession)
   const [filterStatus, setFilterStatus] = useState<ApplicationStatus | ''>(() => parsedStatus(query.get('status')))
   const [filterError, setFilterError] = useState('')
+  const [activeSession, setActiveSession] = useState<AcademicSession | null>(null)
+  const [currentSessionError, setCurrentSessionError] = useState('')
   const [data, setData] = useState<{ page: number; limit: number; total: number; pages: number; data: ReviewerApplication[] } | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -60,6 +62,13 @@ export default function Applications({ query }: { query: URLSearchParams }) {
     void load()
     return () => { requestEpoch.current.invalidate() }
   }, [load])
+
+  useEffect(() => {
+    let current = true
+    academicSessionsApi.current().then((session) => { if (current) setActiveSession(session) })
+      .catch((error: unknown) => { if (current) setCurrentSessionError(error instanceof Error && 'status' in error && error.status === 404 ? 'No Active session is configured.' : 'Current session information is unavailable.') })
+    return () => { current = false }
+  }, [])
 
   const applyFilters = (event: FormEvent) => {
     event.preventDefault()
@@ -99,6 +108,7 @@ export default function Applications({ query }: { query: URLSearchParams }) {
 
   return <div className="space-y-6">
     <PageHeader title="Applications" description="Review public Hostel applications. Results are paginated by the server." actions={<Button variant="secondary" onClick={() => void load()} disabled={loading}>Refresh</Button>} />
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-white p-4 text-sm"><div><span className="font-semibold">Current Active session: </span>{activeSession ? <>{activeSession.name} <span className="text-muted">({formatDateOnly(activeSession.startDate)} – {formatDateOnly(activeSession.endDate)})</span></> : <span className="text-muted">{currentSessionError || 'Loading…'}</span>}<p className="mt-1 text-xs text-muted">Application records retain their original session labels, including historical legacy values.</p></div>{activeSession && <Button size="sm" variant="secondary" onClick={() => { setFilterSession(activeSession.name); setFilterError('') }}>Use as session filter</Button>}</div>
     {filterError && <Alert tone="error">{filterError}</Alert>}
     <Card title="Filter applications">
       <form onSubmit={applyFilters} className="grid gap-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end">
