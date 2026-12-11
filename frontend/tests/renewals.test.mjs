@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ApiError, renewalsApi, setToken } from '../src/lib/api.ts'
 import { routeAccess, navigationForRole } from '../src/lib/router.ts'
-import { accommodationEndDateLabel, canCancelRenewal, canDecideRenewal, canSubmitRenewal, canViewRenewals, createRenewalActionGate, renewalSubmissionPayload, validateRenewalInput } from '../src/lib/renewals.ts'
+import { accommodationEndDateLabel, canCancelRenewal, canDecideRenewal, canSubmitRenewal, canSubmitRenewalRequest, canViewRenewals, createRenewalActionGate, renewalSubmissionPayload, validateRenewalInput } from '../src/lib/renewals.ts'
 import { fmtDate } from '../src/lib/sample.ts'
 
 const storage = new Map()
@@ -45,6 +45,9 @@ test('renewal access and action permissions match the approved role policy', () 
   assert.equal(canCancelRenewal('office_staff', request()), false)
   const active = { status: 'active', assignmentResolution: 'verified' }
   assert.equal(canSubmitRenewal('student', active), true)
+  assert.equal(canSubmitRenewalRequest('student', active, 'Fall 2027', false), true)
+  assert.equal(canSubmitRenewalRequest('student', active, null, false), false)
+  assert.equal(canSubmitRenewalRequest('student', active, 'Fall 2027', true), false)
   assert.equal(canSubmitRenewal('student', { ...active, assignmentResolution: 'legacy-unresolved' }), false)
   assert.equal(canSubmitRenewal('admin', active), false)
 
