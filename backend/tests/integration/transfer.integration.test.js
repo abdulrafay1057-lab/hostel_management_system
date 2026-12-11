@@ -25,6 +25,12 @@ test('transfer requests enforce physical uniqueness, transactional rollback, des
             actorIds.push(user._id);
             tokens[role] = signToken({ id: String(user._id), role });
         }
+        const activeSession = await fixtures.create('AcademicSession', {
+            name: 'Fall 2026', semester: 'Fall', year: 2026,
+            startDate: new Date('2026-08-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+            status: 'Active', submissionFence: 0, createdBy: (await models.User.findById(actorIds[0]).lean())._id,
+            updatedBy: actorIds[0], activatedBy: actorIds[0], activatedAt: new Date('2026-08-01T00:00:00.000Z')
+        });
 
         const students = [];
         const fixtureLabels = [
@@ -298,6 +304,7 @@ test('transfer requests enforce physical uniqueness, transactional rollback, des
         const withAccommodation = await models.Allotment.findById(compatibilityStudent.allotment._id);
         withAccommodation.accommodationEndDate = new Date('2027-06-30T00:00:00.000Z');
         withAccommodation.academicSession = 'Fall 2026';
+        withAccommodation.academicSessionId = activeSession._id;
         await withAccommodation.save();
         const compatibilityMove = await call(`/api/allotments/${compatibilityStudent.allotment._id}/transfer`, {
             method: 'POST', token: tokens.staff,
@@ -307,6 +314,8 @@ test('transfer requests enforce physical uniqueness, transactional rollback, des
         const compatibilityActive = await models.Allotment.findOne({ studentId: compatibilityStudent.student._id, status: 'active' }).lean();
         assert.equal(String(compatibilityActive.bedId), String(compatibilityBed._id));
         assert.equal(compatibilityActive.academicSession, 'Fall 2026');
+        assert.equal(String(compatibilityActive.academicSessionId), String(activeSession._id),
+            'operational transfer preserves the canonical AcademicSession reference');
         assert.equal(compatibilityActive.accommodationEndDate.toISOString(), '2027-06-30T00:00:00.000Z');
         await assertStudentAssignment(compatibilityStudent.student._id, compatibilityBed._id, compatibilityStudent.room._id);
 
