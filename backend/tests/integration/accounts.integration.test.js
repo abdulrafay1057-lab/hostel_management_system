@@ -11,7 +11,13 @@ const CASE_TIMEOUT_MS = 30_000;
 
 test('real HTTP account administration and role permission boundaries', { timeout: 180_000 }, async (t) => {
     await withTestServer(async ({ fixtures, models, request }) => {
-        const { hashPassword, signToken, verifyPassword } = require('../../utils/auth');
+        const { hashPassword, signToken: signJwtToken, verifyPassword } = require('../../utils/auth');
+        const signToken = async (claims, ...options) => {
+            if (options.length) return signJwtToken(claims, ...options);
+            const user = await models.User.findById(claims.id).select('_id role').lean();
+            if (!user) throw new Error('Cannot issue an integration session for a missing fixture User.');
+            return fixtures.issueToken(user, claims.role || user.role);
+        };
         const uniqueEmail = (role) => `${database.uniqueTestIdentifier(`account-${role}`)}@integration.invalid`;
         const ownedEmails = new Set();
         const actorIds = [];
