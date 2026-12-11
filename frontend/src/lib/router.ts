@@ -32,9 +32,11 @@ export const routeRules: Record<string, AuthUserRole[]> = {
   '/rooms': [...operationalRoles, 'student'],
   '/checkin': [...operationalRoles, 'student'],
   '/payments': [...operationalRoles, 'student'],
+  '/fees': ['admin', 'office_staff', 'student'],
   '/maintenance': [...operationalRoles, 'student'],
-  '/reports': ['admin'],
+  '/reports': ['admin', 'university_management'],
   '/accounts': ['admin'],
+  '/academic-sessions': ['admin'],
   '/activity': ['admin'],
   '/applications': ['admin', 'warden', 'office_staff'],
   '/renewals': ['admin', 'warden', 'office_staff', 'student'],
@@ -51,9 +53,11 @@ export const ROLE_NAVIGATION = {
     { to: '/rooms', label: 'Hostels, Rooms & Beds', icon: 'bed' },
     { to: '/checkin', label: 'Check-in / out', icon: 'door' },
     { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/fees', label: 'Fee Management', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
     { to: '/reports', label: 'Reports', icon: 'info' },
     { to: '/accounts', label: 'Institutional Accounts', icon: 'users' },
+    { to: '/academic-sessions', label: 'Academic Sessions', icon: 'info' },
     { to: '/activity', label: 'Activity', icon: 'info' },
     { to: '/applications', label: 'Applications', icon: 'users' },
     { to: '/renewals', label: 'Renewals', icon: 'info' },
@@ -82,6 +86,7 @@ export const ROLE_NAVIGATION = {
     { to: '/rooms', label: 'Rooms & Beds', icon: 'bed' },
     { to: '/checkin', label: 'Check-in / out', icon: 'door' },
     { to: '/payments', label: 'Payments', icon: 'card' },
+    { to: '/fees', label: 'Fees', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
     { to: '/applications', label: 'Applications', icon: 'users' },
     { to: '/renewals', label: 'Renewals', icon: 'info' },
@@ -104,6 +109,7 @@ export const ROLE_NAVIGATION = {
     { to: '/rooms', label: 'My Room', icon: 'bed' },
     { to: '/checkin', label: 'My Check-in History', icon: 'door' },
     { to: '/payments', label: 'My Payments', icon: 'card' },
+    { to: '/fees', label: 'My Fees', icon: 'card' },
     { to: '/maintenance', label: 'My Maintenance', icon: 'wrench' },
     { to: '/renewals', label: 'My Renewals', icon: 'info' },
     { to: '/transfers', label: 'My Transfers', icon: 'refresh' },
@@ -115,7 +121,10 @@ export const ROLE_NAVIGATION = {
     { to: '/visitors', label: 'Visitors', icon: 'users' },
     { to: '/notices', label: 'Notices', icon: 'info' },
   ],
-  university_management: [{ to: '/notices', label: 'Notices', icon: 'info' }],
+  university_management: [
+    { to: '/reports', label: 'Reports', icon: 'info' },
+    { to: '/notices', label: 'Notices', icon: 'info' },
+  ],
 } satisfies Record<AuthUserRole, { to: string; label: string; icon: string }[]>
 
 export const navigationForRole = (role: string | undefined) => isAuthUserRole(role) ? ROLE_NAVIGATION[role] : []
@@ -126,6 +135,7 @@ export const canLoadStudentCollection = (role: string | undefined) => !!role && 
 export const canOperateAllotments = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'staff' || role === 'office_staff'
 export const canResolveLegacyAllotments = (role: string | undefined) => role === 'admin' || role === 'warden'
 export const canReviewApplications = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'office_staff'
+export const canManageAcademicSessions = (role: string | undefined) => role === 'admin'
 export const canDecideApplications = (role: string | undefined) => role === 'admin' || role === 'warden'
 export const canCreateStudents = (role: string | undefined) => role === 'admin' || role === 'warden' || role === 'staff' || role === 'office_staff'
 export const canLoadOperationalRecords = (role: string | undefined) => isAuthUserRole(role) && operationalRoles.includes(role)
