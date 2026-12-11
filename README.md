@@ -4,6 +4,11 @@
 
 **QAU HMS** supports hostel administration, student accounts, canonical hostel/room/bed allotments, admissions applications, academic sessions, PKR fee liabilities and settlements, renewal and transfer requests, visitors, notices, complaints, and operational and financial reporting.
 
+The versioned final requirements, traceability matrix, editable diagrams, role
+and security model, and verification evidence are collected in
+[docs/final](docs/final/README.md). Original SRS and design artifacts remain
+historical references; see the source limitations documented there.
+
 The project focuses on improving the accuracy of record management, reducing manual paperwork, and providing a structured approach to hostel operations.
 
 ## 2. Objectives
@@ -183,9 +188,11 @@ Completed and reviewed changes can be merged into the `main` branch to maintain 
 
 **Project:** Hostel Management System
 **Project Type:** Software Engineering / Academic Project
-**Status:** Under Development
+**Status:** Approved implementation milestones complete; production readiness
+and listed verification gaps remain open.
 
-The repository serves as the central location for project documentation, diagrams, source code, and testing materials as they become available.
+The repository contains the implementation, operational guides, historical
+project references and [final requirements/design package](docs/final/README.md).
 
 ## Complaint Management
 
@@ -200,14 +207,15 @@ Maintenance workflow. See [INTEGRATION_TESTING.md](backend/INTEGRATION_TESTING.m
 for lifecycle safeguards, indexes, verification evidence, and the guarded demo
 index procedure.
 
-## 10. Future Enhancements
+## 10. Scope boundaries and remaining work
 
-Potential future improvements include:
-
-* Automated room allocation.
-* Online hostel admission requests.
-* Fee and payment management.
-* Reports for hostel occupancy and student records.
+The approved project modules are implemented; production deployment and
+operational acceptance are separate. Explicit initial-scope exclusions include
+an online payment gateway, native mobile app, biometrics, smart cards, QR
+visitor passes, mess billing and inventory management. Performance/availability
+targets, mobile/tablet acceptance, encrypted-backup restoration, and production
+controls remain unverified. See the [final SRS and limitations](docs/final/SRS.md)
+and [evidence record](docs/final/UAT_AND_EVIDENCE.md).
 
 ## 11. License
 
@@ -279,7 +287,7 @@ The repository's automated registration/index tests use mocked collections and s
 
 ### Database model indexes and seed data
 
-Mongoose automatic index creation is disabled (`autoIndex: false`). Startup verifies **33 required indexes** (20 unique and 13 non-unique), covering identity, housing integrity, payments and settlements, academic sessions, fee structures/liabilities, renewals, transfers, visitors, notices, and complaints. Startup does not create or repair these indexes. Current model query indexes include:
+Mongoose automatic index creation is disabled (`autoIndex: false`). At the I.2 checkpoint startup required **35 indexes**, adding the two AuthSession indexes to the previous 33 (20 unique and 13 non-unique). Use current index-readiness definitions as authoritative if later changes add indexes. Startup does not create or repair indexes. Current model query indexes include:
 
 - `students`: unique `registrationNumber` and `email` (existing model constraints).
 - `rooms`: unique `number` (existing model constraint).
@@ -322,7 +330,7 @@ Financial amounts use PKR and integer paisa in managed liabilities/settlements. 
 
 New Student, Staff, and initial Administrator passwords must be primitive strings containing 15–128 Unicode code points. Login continues to accept existing shorter passwords and limits input to 1,024 code points. An unusually long legacy password exceeding that login bound will not authenticate; such credentials require a separately controlled recovery process. Password hashes retain the existing `salt:hash` encoding; password hashing and verification use asynchronous scrypt. The application does not reset or migrate existing passwords.
 
-Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, all 33 required indexes, valid non-lagging Payment and Maintenance identifier counters, and canonical H01/Room/Bed/Allotment consistency. It does not create or repair indexes, counters, or housing data. Existing databases require the reviewed data/index transition described in [HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) before startup; no migration is run automatically. See [DEPLOYMENT.md](DEPLOYMENT.md) and the counter guide for other deployment prerequisites.
+Before the backend listens, startup verifies a writable transaction-capable replica set or sharded topology, required indexes (35 at the I.2 checkpoint), valid non-lagging Payment and Maintenance identifier counters, canonical H01/Room/Bed/Allotment consistency, identity readiness, and AuthSession index readiness. It does not create or repair indexes, counters, sessions, or housing data. Existing databases require the reviewed data/index transition described in [HOUSING_MIGRATION.md](backend/HOUSING_MIGRATION.md) before startup; no migration is run automatically. See [DEPLOYMENT.md](DEPLOYMENT.md) and the counter guide for other deployment prerequisites.
 
 ## Deployment and remaining validation
 
@@ -331,8 +339,36 @@ Production deployment is not certified by local tests: provide protected secrets
 ## H.8 final verification status
 
 * Backend offline: **433/433**, native exit code **0**.
-* Serial integration: **120/120**, native exit code **0**; exact-ID fixtures cleaned, all **33/33** required indexes verified, migration metadata preserved, counters valid at payment **605** and maintenance **387**.
+* Serial integration: **120/120**, native exit code **0**; exact-ID fixtures cleaned, **33/33** required indexes verified at the H.8 checkpoint before I.2 added AuthSession indexes, migration metadata preserved, counters valid at payment **605** and maintenance **387**.
 * Frontend tests: **108/108**, TypeScript check exit code **0**, production build exit code **0**.
 * The owner reported browser acceptance from earlier milestones and reported the settlement CORS correction browser-tested. No new browser or Compass acceptance was performed during H.8. The earlier Compass observation of zero managed settlements is historical only.
 
 The integration database rests without H01 after test cleanup by design: each HTTP test harness creates and removes its own H01 fixture. This is not a production startup configuration; normal startup requires prepared canonical housing inventory.
+
+## I.4 final acceptance evidence
+
+The project owner supplied final regression results of **448/448 backend
+offline**, **129/129 MongoDB integration**, and **114/114 frontend tests**;
+TypeScript verification and the production build passed. The reported combined
+full-regression result was **691/691**. These are owner-provided results, not
+commands run for this documentation update, and the combined regression was
+not rerun after the subsequent completed-state migration utility corrections;
+those corrections passed **18/18 focused migration tests**.
+
+The owner also confirmed browser and MongoDB Compass acceptance of login and
+hashed AuthSession creation, seven-day absolute-expiry behavior and activity
+updates, server-side logout/revocation, login/logout and privacy-safe failed
+login audit events, independent concurrent sessions, desktop resizing and
+collapsible navigation, and restart persistence with business records and JWT
+secret preserved. This is owner-reported acceptance, not an independent
+browser run.
+
+The authorized `hms_demo_v2` preparation now has **35/35 required indexes**,
+**24 collections**, **138 documents**, and **71 physical indexes**; existing
+business records were preserved. The encrypted backup archive, manifest,
+checksum, and authenticated decryption were verified. Restore testing remains
+deferred. Mobile-device acceptance, deferred H.7 manual checks, Mermaid
+rendering, room-number uniqueness policy, performance/availability evidence,
+and production readiness remain open limitations. See
+[`docs/final/UAT_AND_EVIDENCE.md`](docs/final/UAT_AND_EVIDENCE.md) for the
+evidence distinctions and remaining acceptance gaps.
