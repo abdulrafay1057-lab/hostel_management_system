@@ -89,6 +89,7 @@ test('canonical housing schemas declare required references, lifecycle state, an
     assert.equal(Allotment.schema.path('studentId').options.ref, 'Student');
     assert.equal(Allotment.schema.path('roomId').options.ref, 'Room');
     assert.equal(Allotment.schema.path('bedId').options.ref, 'Bed');
+    assert.equal(Allotment.schema.path('academicSessionId').options.ref, 'AcademicSession');
     assert.ok(Allotment.schema.indexes().some(([keys, options]) => keys.studentId === 1 && options.unique && options.partialFilterExpression?.status === 'active'));
     assert.ok(Allotment.schema.indexes().some(([keys, options]) => keys.bedId === 1 && options.unique && options.partialFilterExpression?.status === 'active'));
 });
