@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const Student = require('../models/Student');
+const AuthSession = require('../models/AuthSession');
 const { hashPassword } = require('../utils/auth');
 const { isNewPasswordValid } = require('../utils/passwordPolicy');
 const logActivity = require('../utils/logActivity');
@@ -28,6 +29,7 @@ const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !
 const createAccountController = ({
     UserModel = User,
     StudentModel = Student,
+    AuthSessionModel = AuthSession,
     passwordHasher = hashPassword,
     activityLogger = logActivity,
     transaction = withTransaction,
@@ -125,10 +127,13 @@ const createAccountController = ({
                 await claims.validateEmailOwnership({ email: current.email, ownerType: 'user', ownerId: current._id, session });
                 const updated = await UserModel.findOneAndUpdate(
                     { _id: id, role: { $in: MANAGED_STAFF_ROLES }, isActive: { $ne: false } },
-                    { $set: { isActive: false } },
+                    { $set: { isActive: false }, $inc: { authSessionFence: 1 } },
                     { new: true, runValidators: true, session }
                 ).select('_id name email role isActive createdAt');
                 if (!updated) throw Object.assign(new Error('Institutional staff account not found.'), { status: 404 });
+                await AuthSessionModel.updateMany({ userId: updated._id, revokedAt: null }, {
+                    $set: { revokedAt: new Date(), revocationReason: 'account_disabled' }
+                }, { session });
                 await activityLogger('Institutional staff account disabled', 'slate', {
                     session,
                     required: true,
