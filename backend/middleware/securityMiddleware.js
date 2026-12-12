@@ -1,3 +1,5 @@
+const { createHmac } = require('node:crypto');
+
 const createRateLimiter = ({
     windowMs = 15 * 60 * 1000,
     max = 10,
@@ -49,7 +51,75 @@ const createRateLimiter = ({
 
 const API_CONTENT_SECURITY_POLICY = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const authRateLimit = createRateLimiter();
+const createSharedRateLimiter = ({
+    url,
+    token,
+    keySecret,
+    windowMs = 15 * 60 * 1000,
+    max = 10,
+    message = 'Too many authentication attempts. Please try again later.',
+    fetchImpl = globalThis.fetch
+} = {}) => {
+    const reject = (res, status, retryAfterSeconds) => {
+        if (retryAfterSeconds) res.set('Retry-After', String(Math.max(1, retryAfterSeconds)));
+        return res.status(status).json({
+            success: false,
+            message: status === 429 ? message : 'Authentication service is temporarily unavailable.'
+        });
+    };
+    const script = [
+        "local count = redis.call('INCR', KEYS[1])",
+        "if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end",
+        "local ttl = redis.call('PTTL', KEYS[1])",
+        "if ttl < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); ttl = tonumber(ARGV[1]) end",
+        'return {count, ttl}'
+    ].join('\n');
+
+    return async (req, res, next) => {
+        const ip = typeof req.ip === 'string' ? req.ip.trim() : '';
+        if (!url || !token || !keySecret || typeof fetchImpl !== 'function' || !ip || ip === 'unknown') {
+            return reject(res, 503);
+        }
+
+        const digest = createHmac('sha256', keySecret).update(ip).digest('hex');
+        const redisKey = `hms:auth-rate-limit:v1:${digest}`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2500);
+        timeout.unref?.();
+        try {
+            const response = await fetchImpl(url, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(['EVAL', script, '1', redisKey, String(windowMs)]),
+                signal: controller.signal
+            });
+            if (!response?.ok) return reject(res, 503);
+            const payload = await response.json();
+            const [count, ttl] = payload?.result ?? [];
+            if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(ttl) || ttl < 0) {
+                return reject(res, 503);
+            }
+            if (count > max) return reject(res, 429, Math.ceil(ttl / 1000));
+            return next();
+        } catch {
+            return reject(res, 503);
+        } finally {
+            clearTimeout(timeout);
+        }
+    };
+};
+
+const { config } = require('../config/env');
+const authRateLimit = config.isVercelServerless
+    ? createSharedRateLimiter({
+        url: config.authRateLimitRestUrl,
+        token: config.authRateLimitRestToken,
+        keySecret: config.jwtSecret
+    })
+    : createRateLimiter();
 
 const securityHeaders = (req, res, next) => {
     res.set({
@@ -97,4 +167,12 @@ const errorHandler = (error, req, res, next) => {
     return res.status(status).json({ success: false, message });
 };
 
-module.exports = { API_CONTENT_SECURITY_POLICY, authRateLimit, cors, createRateLimiter, errorHandler, securityHeaders };
+module.exports = {
+    API_CONTENT_SECURITY_POLICY,
+    authRateLimit,
+    cors,
+    createRateLimiter,
+    createSharedRateLimiter,
+    errorHandler,
+    securityHeaders
+};
