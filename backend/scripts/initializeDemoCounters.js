@@ -1,6 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const { validateAcademicDemoTarget, verifyAcademicDemoTopology } = require('../utils/academicDemoTarget');
 
 const DEMO_URIS = Object.freeze({
     hms_demo: 'mongodb://127.0.0.1:27018/hms_demo?replicaSet=hmsTestRs',
@@ -58,8 +59,16 @@ const verifyEmptyDemoBaseline = async (db) => {
     return names;
 };
 
-const initializeDemoCounters = async ({ connection = mongoose.connection, database = 'hms_demo' } = {}) => {
-    await verifyDemoTopology(connection, database);
+const initializeDemoCounters = async ({ connection = mongoose.connection, database = 'hms_demo', academicDemoTarget = null } = {}) => {
+    if (database === 'hms_academic_demo') {
+        if (academicDemoTarget?.atlas !== true || academicDemoTarget.database !== database) {
+            throw new Error('Hosted academic-demo counter initialization requires its separately validated exact target.');
+        }
+        const approved = validateAcademicDemoTarget({ uri: academicDemoTarget.uri, env: process.env,
+            confirmations: academicDemoTarget.confirmations, mode: 'apply' });
+        if (approved.host !== academicDemoTarget.host) throw new Error('Academic-demo counter target confirmation changed.');
+        await verifyAcademicDemoTopology(connection);
+    } else await verifyDemoTopology(connection, database);
     const db = connection.db;
     await require('../utils/identityMigration').verifyIdentityDatabaseReadiness({ db });
     const names = await verifyEmptyDemoBaseline(db);
