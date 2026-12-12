@@ -58,10 +58,11 @@ existing secret without a planned token invalidation window.
 
 ## HTTPS reverse proxy
 
-Deploy one backend instance behind a trusted HTTPS-terminating reverse proxy.
-Terminate TLS at the proxy, restrict direct network access to the backend
-port, and have the proxy overwrite forwarded headers from the actual
-connection. For an Nginx proxy on the same host, a representative API block is:
+For a conventional server deployment, use one backend instance behind a
+trusted HTTPS-terminating reverse proxy. Terminate TLS at the proxy, restrict
+direct network access to the backend port, and have the proxy overwrite
+forwarded headers from the actual connection. For an Nginx proxy on the same
+host, a representative API block is:
 
 ```nginx
 location /api/ {
@@ -88,11 +89,10 @@ loopback-only binding is not currently configurable. Until that is addressed,
 verify the actual listener and enforce the firewall/reverse-proxy restriction
 above so port 5000 is not reachable directly from untrusted networks.
 
-Authentication endpoints retain the in-memory limit of ten attempts per
-15-minute window, with expired-entry cleanup and a 10,000-address cap. This
-state is local to one backend process: a restart clears it, and it is not
-shared across multiple instances. Deploy one backend instance as described
-here; horizontal scaling requires a separately approved shared limiter design.
+For conventional/local deployments, authentication endpoints use the
+in-memory limit of ten attempts per 15-minute window, with expired-entry
+cleanup and a 10,000-address cap. That state is local to one backend process.
+The Vercel deployment instead uses the shared atomic limiter described below.
 
 Shutdown allows up to 10 seconds to drain HTTP requests and up to 5 seconds to
 close MongoDB. The CLI installs a final process deadline of 16 seconds; if
@@ -361,6 +361,89 @@ proxy/TLS/HSTS headers; check CSP reports before enforcement; and verify logs
 contain no secrets. Test SIGTERM and SIGINT with active requests in a staging
 deployment to confirm the bounded drain and MongoDB disconnect behavior.
 Mocked shutdown tests do not replace this operational check.
+
+## Split Vercel Hobby deployment
+
+The repository can be connected to two Vercel projects on the same branch:
+the backend project uses the repository root, and the frontend project uses
+`frontend`. The root `index.js` exports the existing Express app. On Vercel,
+the app runs as one Node.js Function; it does not call `listen()`. A warm
+function instance reuses its Mongoose connection and runs transaction, index,
+counter, housing and identity readiness once before serving requests. Local
+`npm start` continues to use `backend/server.js` and the ordinary listener.
+
+### Backend Vercel project
+
+- Git branch: `deployment/academic-demo`.
+- Root Directory: repository root (`.`); do not restrict access to parent
+  directories.
+- Framework Preset: Express; Node.js runtime: 22.x.
+- Install Command: `npm ci`; Build Command and Output Directory: leave at the
+  Express framework defaults (no frontend build output is served here).
+- The committed `vercel.json` sets the Function maximum duration to 60 seconds.
+- Use the generated backend project HTTPS origin as the frontend's API host.
+
+Set these Production environment values in the backend project. Keep secrets
+out of `vercel.json`, source, CLI arguments and frontend variables:
+
+| Variable | Required value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `MONGO_URI` | Secret Atlas URI for the existing `hms_academic_demo` database using TLS and the least-privilege `hms_backend` user. Do not provision or migrate the database from the app. |
+| `JWT_SECRET` | Stable random secret, at least 32 bytes; changing it invalidates existing JWTs. |
+| `CORS_ORIGINS` | Exact HTTPS origin of the frontend project, without path, slash, wildcard or query. Add another exact origin only for a separately controlled deployment. |
+| `AUTH_RATE_LIMIT_REST_URL` | HTTPS origin of a shared Upstash Redis REST database. |
+| `AUTH_RATE_LIMIT_REST_TOKEN` | Secret Upstash REST token, server-side only. |
+| `APPLICATIONS_ENABLED` | `true` only when public application submission is intended; otherwise `false`. |
+| `REGISTRATION_CODE_TTL_HOURS` | Optional integer 1–720; defaults to 24. |
+
+Vercel supplies `VERCEL=1`. The backend then trusts one Vercel proxy hop,
+because Vercel overwrites `X-Forwarded-For` with the public client IP. Do not
+set `TRUSTED_PROXY_CIDRS` for this project or enable unrestricted proxy trust.
+The shared Redis limiter atomically preserves the existing ten-attempt,
+15-minute IP budget across concurrent function instances. Its keys are
+HMAC-hashed with the server JWT secret. A limiter outage fails authentication
+closed with HTTP 503. Configure the Redis URL/token before the first function
+request; the process-local development limiter is retained for local use.
+
+### Frontend Vercel project
+
+- Git branch: `deployment/academic-demo`.
+- Root Directory: `frontend`.
+- Framework Preset: Vite.
+- Install Command: `npm ci`; Build Command: `npm run build`; Output Directory:
+  `dist`.
+- Set `VITE_API_BASE_URL` to `https://<backend-project-domain>/api` for the
+  Production environment. It is a public URL, never a secret.
+- `frontend/vercel.json` supplies the SPA fallback and baseline security
+  headers. The Vercel build injects an enforced CSP containing the exact API
+  origin derived from the HTTPS `VITE_API_BASE_URL`; missing or non-HTTPS API
+  configuration fails the Vercel build. `X-Frame-Options` protects framing
+  because browsers ignore `frame-ancestors` in a CSP meta element.
+
+Deploy the backend first to obtain its origin, then configure and deploy the
+frontend. Add that frontend's exact origin to backend `CORS_ORIGINS`, then
+redeploy the backend. For Preview, use isolated Preview variables and a
+non-production database; never give untrusted Preview deployments production
+credentials. Verify SPA deep links, security headers, CSP violations, CORS
+preflight and authenticated requests after deployment.
+
+### Vercel Hobby and Atlas network access blocker
+
+Vercel Hobby functions use dynamic outbound IPs. Atlas cannot securely
+allowlist a fixed Vercel Hobby egress address. MongoDB's Vercel integration
+documents that Atlas connectivity requires `0.0.0.0/0`; it may also create a
+`readWriteAnyDatabase` user, which is not appropriate for the existing
+least-privilege `hms_backend` account. Do not add that broad access rule or use
+that integration account as a workaround. A secure connection to the existing
+Atlas cluster is blocked until the owner approves an acceptable network path,
+such as moving the backend to a plan with static egress or introducing an
+approved private/static-egress relay. This repository does not alter Atlas
+network rules or database users.
+
+Vercel Hobby Firewall rate limiting can be added as extra edge protection, but
+its documented maximum window is ten minutes, so it does not replace the
+server-side 15-minute shared authentication limiter.
 
 Run tests without pointing at production. `npm test` runs mocked backend
 tests. The real database suite is the explicit `npm run test:integration`
