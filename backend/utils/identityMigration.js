@@ -10,6 +10,7 @@ const Student = require('../models/Student');
 const HostelApplication = require('../models/HostelApplication');
 const IdentityClaim = require('../models/IdentityClaim');
 const AcademicSession = require('../models/AcademicSession');
+const { DATABASE: ACADEMIC_DEMO_DATABASE, validateAcademicDemoTarget } = require('./academicDemoTarget');
 
 const TARGETS = Object.freeze({
     development: Object.freeze({ host: '127.0.0.1', port: 27017, database: 'hostel_management_system', replicaSet: 'hmsDevRs', nodeEnv: 'development' }),
@@ -33,6 +34,12 @@ class IdentityMigrationError extends Error {
 const fail = (message, code) => { throw new IdentityMigrationError(message, code); };
 
 const validateTarget = ({ targetName, mode, uri, env = process.env, confirmations = {}, initializeEmpty = false }) => {
+    if (targetName === 'academic_demo') {
+        const target = validateAcademicDemoTarget({ uri, env, confirmations, mode });
+        if (initializeEmpty !== (mode === 'apply')) fail('The hosted academic demo supports only empty bootstrap apply or a read-only dry run.');
+        return Object.freeze({ name: targetName, host: target.host, port: null, database: ACADEMIC_DEMO_DATABASE, replicaSet: null,
+            nodeEnv: 'test', mode, uri, initializeEmpty, atlas: true });
+    }
     const target = TARGETS[targetName];
     if (!target) fail('Select the explicitly approved development, integration, rehearsal, or demo target.');
     if (!['dry-run', 'apply'].includes(mode)) fail('Select an explicit dry-run or apply mode.');
