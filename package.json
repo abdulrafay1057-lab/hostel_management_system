@@ -29,7 +29,8 @@
     "prepare:demo-v2:complaint-indexes": "node backend/scripts/prepareDemoComplaintIndexes.js",
     "migrate:identity": "node backend/scripts/migrateIdentity.js",
     "seed:dev": "node backend/seed.js",
-    "provision:admin": "node backend/provisionAdmin.js"
+    "provision:admin": "node backend/provisionAdmin.js",
+    "initialize:academic-demo": "node backend/scripts/initializeAcademicDemo.js"
   },
   "repository": {
     "type": "git",

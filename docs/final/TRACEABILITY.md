@@ -58,3 +58,13 @@ not rerun after those later corrections. None of these suites was rerun for
 this documentation update. Owner-confirmed browser/Compass results are
 identified as such, not independent verification. Backup integrity and
 authenticated decryption do not prove successful restoration.
+
+The owner reports a live Vercel Hobby deployment at the frontend and backend
+URLs in [UAT_AND_EVIDENCE.md](UAT_AND_EVIDENCE.md), a prepared Atlas
+`hms_academic_demo` database with 35 required indexes, shared Upstash rate
+limiting, and successful functional, role-based, mobile, and public-access
+checks. This is owner-reported deployment/acceptance evidence, not independent
+verification. Temporary unrestricted Atlas IP access, unverified populated
+cloud backup/restoration, and unprovided acceptance edge-case details remain
+limitations; the live deployment does not change the requirements compliance
+statuses above or establish production readiness.

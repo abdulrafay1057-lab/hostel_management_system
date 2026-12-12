@@ -9,6 +9,7 @@ const { verifyHousingReadiness, verifyIdentifierCounterReadiness, verifyTransact
 const { verifyIdentityReadiness } = require('./config/identityReadiness');
 const { config } = require('./config/env');
 const { createGracefulShutdown } = require('./utils/shutdown');
+const { createReadinessGate } = require('./utils/readinessGate');
 
 const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
@@ -38,6 +39,47 @@ app.disable('x-powered-by');
 app.set('trust proxy', config.trustedProxies);
 app.use(securityHeaders);
 app.use(cors(new Set(config.corsOrigins)));
+
+const verifyStartupReadiness = async ({
+    connect = connectDB,
+    verifyTransactions = verifyTransactionReadiness,
+    verifyIndexes = verifyIndexReadiness,
+    verifyCounters = verifyIdentifierCounterReadiness,
+    verifyHousing = verifyHousingReadiness,
+    verifyIdentity = verifyIdentityReadiness,
+    disconnect = () => mongoose.disconnect()
+} = {}) => {
+    let connected = false;
+    try {
+        await connect();
+        connected = true;
+        await verifyTransactions();
+        await verifyIndexes();
+        await verifyCounters();
+        await verifyHousing();
+        await verifyIdentity();
+    } catch (error) {
+        if (connected) {
+            try {
+                await disconnect();
+            } catch {
+                // Preserve the readiness failure as the startup error.
+            }
+        }
+        throw error;
+    }
+};
+
+const ensureServerlessReady = createReadinessGate(() => verifyStartupReadiness());
+if (config.isVercelServerless) {
+    app.use((req, res, next) => {
+        ensureServerlessReady().then(() => next()).catch(() => {
+            if (!res.headersSent) {
+                res.status(503).json({ success: false, message: 'Service is temporarily unavailable.' });
+            }
+        });
+    });
+}
 
 // Middleware
 app.use(express.json({ limit: '32kb' }));
@@ -96,25 +138,7 @@ const startServer = async ({
     listen = (port, callback) => app.listen(port, callback),
     port = config.port
 } = {}) => {
-    let connected = false;
-    try {
-        await connect();
-        connected = true;
-        await verifyTransactions();
-        await verifyIndexes();
-        await verifyCounters();
-        await verifyHousing();
-        await verifyIdentity();
-    } catch (error) {
-        if (connected) {
-            try {
-                await disconnect();
-            } catch {
-                // Preserve the sanitized readiness failure as the startup error.
-            }
-        }
-        throw error;
-    }
+    await verifyStartupReadiness({ connect, verifyTransactions, verifyIndexes, verifyCounters, verifyHousing, verifyIdentity, disconnect });
 
     return listen(port, () => {
         console.log(`HMS Server is running on port ${port}`);
@@ -136,4 +160,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { app, startServer };
+module.exports = { app, ensureServerlessReady, startServer };

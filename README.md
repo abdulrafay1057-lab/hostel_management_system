@@ -334,7 +334,23 @@ Before the backend listens, startup verifies a writable transaction-capable repl
 
 ## Deployment and remaining validation
 
-Production deployment is not certified by local tests: provide protected secrets, a private transaction-capable MongoDB deployment, explicit HTTPS CORS origins, restricted reverse-proxy access, and a reviewed frontend CSP. A verified encrypted demo backup has not had a restore rehearsal. Reporting aggregation performance needs review against production-sized data. The current Vite build also emits native config-loader and large-chunk warnings.
+The owner reports the academic demo is live on Vercel Hobby:
+[QAU HMS frontend](https://hostel-management-system-ahst.vercel.app) and
+[backend API](https://qau-hms-backend-ahst.vercel.app). The owner reports
+`hms_academic_demo` is initialized with 35 required indexes, Upstash shared
+rate limiting is configured for authentication and public applications, and
+functional, role-based, mobile, and public-access checks succeeded. These
+deployment and acceptance results were not independently verified for this
+documentation update.
+
+The owner reports temporary unrestricted Atlas IP access is in use because
+Vercel Hobby functions have dynamic egress. This broad network exposure is a
+security limitation, not a production-ready network control; replace it with
+an approved restricted-egress path. A populated-cloud backup and restoration
+have not been verified. Individual acceptance edge cases and quantified
+reporting performance remain unverified. The current Vite build also emits
+native config-loader and large-chunk warnings. See [deployment guidance](DEPLOYMENT.md)
+and the [acceptance evidence](docs/final/UAT_AND_EVIDENCE.md).
 
 ## H.8 final verification status
 

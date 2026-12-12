@@ -58,10 +58,11 @@ existing secret without a planned token invalidation window.
 
 ## HTTPS reverse proxy
 
-Deploy one backend instance behind a trusted HTTPS-terminating reverse proxy.
-Terminate TLS at the proxy, restrict direct network access to the backend
-port, and have the proxy overwrite forwarded headers from the actual
-connection. For an Nginx proxy on the same host, a representative API block is:
+For a conventional server deployment, use one backend instance behind a
+trusted HTTPS-terminating reverse proxy. Terminate TLS at the proxy, restrict
+direct network access to the backend port, and have the proxy overwrite
+forwarded headers from the actual connection. For an Nginx proxy on the same
+host, a representative API block is:
 
 ```nginx
 location /api/ {
@@ -88,11 +89,10 @@ loopback-only binding is not currently configurable. Until that is addressed,
 verify the actual listener and enforce the firewall/reverse-proxy restriction
 above so port 5000 is not reachable directly from untrusted networks.
 
-Authentication endpoints retain the in-memory limit of ten attempts per
-15-minute window, with expired-entry cleanup and a 10,000-address cap. This
-state is local to one backend process: a restart clears it, and it is not
-shared across multiple instances. Deploy one backend instance as described
-here; horizontal scaling requires a separately approved shared limiter design.
+For conventional/local deployments, authentication endpoints use the
+in-memory limit of ten attempts per 15-minute window, with expired-entry
+cleanup and a 10,000-address cap. That state is local to one backend process.
+The Vercel deployment instead uses the shared atomic limiter described below.
 
 Shutdown allows up to 10 seconds to drain HTTP requests and up to 5 seconds to
 close MongoDB. The CLI installs a final process deadline of 16 seconds; if
@@ -121,6 +121,173 @@ traffic at `hms_demo` as a workaround. Follow
 [`backend/IDENTITY_MIGRATION.md`](backend/IDENTITY_MIGRATION.md) and
 [`backend/HOUSING_MIGRATION.md`](backend/HOUSING_MIGRATION.md) for the guarded
 `hms_demo_v2` initialization sequence.
+
+### New hosted academic demonstration database
+
+`npm run initialize:academic-demo` is a separate empty-database bootstrap for
+the exact database name `hms_academic_demo`. It does not add an Atlas hostname
+to the existing local migration allowlists. The operator must obtain owner
+approval for the Atlas hostname, set that exact value in
+`HMS_ACADEMIC_DEMO_ATLAS_HOST`, repeat it in the CLI confirmation, and supply
+an authenticated SRV or exact approved three-host standard URI through
+`HMS_ACADEMIC_DEMO_MIGRATION_URI`. The URI and credentials are never printed;
+do not place them in command arguments, logs or source control.
+
+For the existing encrypted-backup mode, quiesce every application writer, set
+`APPLICATIONS_ENABLED=false`, prepare a fresh restricted encrypted backup,
+and create the documented `backup-manifest.json` for this exact database.
+The manifest must contain `source.atlasHost` and `source.database`, archive
+path/size/SHA-256, age passphrase encryption and successful dump/encryption/
+authenticated-decryption exit codes, restricted ACL owner/principal evidence,
+`restoreTested: false`, and a matching pre/post baseline comparison. Set
+`HMS_ACADEMIC_DEMO_BACKUP_MANIFEST`, its exact SHA-256 in
+`HMS_ACADEMIC_DEMO_BACKUP_MANIFEST_SHA256`, and the protected directory in
+`HMS_ACADEMIC_DEMO_BACKUP_ROOT`. The archive and manifest must be within that
+restricted directory. The passphrase remains in the operator's local custody;
+the utility does not request or store it. This evidence verifies a backup
+copy, not restoration recoverability.
+
+For a first-time initialization only, the separately guarded `empty-evidence`
+mode may be used when a valid encrypted backup cannot be created for the
+verified empty Atlas database. It writes an evidence file locally but performs
+no database writes. The file records the exact approved Atlas target, standard
+URI hosts, replica-set identity, validated TLS, writable-primary and
+transaction checks, UTC timestamp, empty collection and document inventory,
+and a canonical inventory SHA-256. It explicitly records `isBackup: false`
+and `restoreTested: false`; it is neither a backup nor proof of restoration.
+Store the evidence outside the repository in a restricted owner-controlled
+directory. Preserve its printed checksum for explicit confirmation in both
+the dry run and apply.
+
+Run from the repository root in a dedicated PowerShell session. Replace the
+hostname only with the independently approved Atlas hostname; populate the
+URI from protected secret configuration without displaying or logging its
+credential value. Both accepted forms require `authSource=admin`,
+`replicaSet=atlas-12trs6-shard-0`, `retryWrites=true`, `tls=true`, and
+`w=majority`, with TLS certificate and hostname verification enabled. The
+approved SRV seed is `qau-hms-cluster.jymgmam.mongodb.net`. The standard URI
+must contain exactly these three seeds on port 27017:
+`ac-pxrlltj-shard-00-00.jymgmam.mongodb.net`,
+`ac-pxrlltj-shard-00-01.jymgmam.mongodb.net`, and
+`ac-pxrlltj-shard-00-02.jymgmam.mongodb.net`. Additional URI options, hosts,
+ports, direct-connection mode, and invalid-certificate flags are rejected.
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:APPLICATIONS_ENABLED = 'false'
+$env:HMS_ACADEMIC_DEMO_ATLAS_HOST = 'qau-hms-cluster.jymgmam.mongodb.net'
+# Inject from the approved secret manager; do not echo or type credentials
+# into a command that will be retained in shell history.
+$env:HMS_ACADEMIC_DEMO_MIGRATION_URI = '<secret-manager supplied URI>'
+$env:HMS_ACADEMIC_DEMO_BACKUP_ROOT = '<restricted backup directory>'
+$env:HMS_ACADEMIC_DEMO_BACKUP_MANIFEST = '<restricted directory>\backup-manifest.json'
+$env:HMS_ACADEMIC_DEMO_BACKUP_MANIFEST_SHA256 = '<verified manifest SHA-256>'
+$confirm = @(
+  '--owner-approved-atlas-host=qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-target=ACADEMIC_DEMO:hms_academic_demo:qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-empty=ACADEMIC_DEMO:hms_academic_demo:EMPTY',
+  '--application-traffic-disabled-confirmed',
+  '--all-writers-quiesced-confirmed',
+  '--verified-backup-confirmed',
+  '--empty-inventory-confirmed'
+)
+npm.cmd run initialize:academic-demo -- --mode=dry-run @confirm
+# Apply only after independently reviewing the read-only plan and confirming
+# the Atlas hostname, empty inventory, backup and quiesced writers again:
+npm.cmd run initialize:academic-demo -- --mode=apply @confirm --apply-authorized-confirmed
+
+# After full startup readiness passes, provision Admin through the existing CLI.
+$env:NODE_ENV = 'production'
+$env:MONGO_URI = '<same protected Atlas target>'
+$env:JWT_SECRET = '<stable secret of at least 32 bytes from the secret manager>'
+$env:CORS_ORIGINS = 'https://<approved-frontend-origin>'
+$env:INITIAL_ADMIN_EMAIL = '<fictional administrator email>'
+$env:INITIAL_ADMIN_PASSWORD = '<locally generated compliant password>'
+npm.cmd run provision:admin
+```
+
+When the verified empty database cannot yield a usable encrypted archive, use
+the separately approved empty-state evidence sequence instead. Create a new
+restricted directory outside the repository first. The evidence file is not a
+backup and does not prove restore capability.
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:APPLICATIONS_ENABLED = 'false'
+$env:HMS_ACADEMIC_DEMO_ATLAS_HOST = 'qau-hms-cluster.jymgmam.mongodb.net'
+$env:HMS_ACADEMIC_DEMO_MIGRATION_URI = '<inject from protected secret configuration>'
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT = '<new restricted directory outside the repository>'
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_PATH = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'empty-state-evidence.json'
+$common = @(
+  '--owner-approved-atlas-host=qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-target=ACADEMIC_DEMO:hms_academic_demo:qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-empty=ACADEMIC_DEMO:hms_academic_demo:EMPTY',
+  '--application-traffic-disabled-confirmed',
+  '--all-writers-quiesced-confirmed',
+  '--empty-inventory-confirmed'
+)
+
+# Stage 1: database-read-only evidence generation; output file must be new.
+$evidenceOutput = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'evidence-generation-output.txt'
+npm.cmd run initialize:academic-demo -- --mode=empty-evidence @common 2>&1 |
+  Tee-Object -FilePath $evidenceOutput
+$evidenceExitCode = $LASTEXITCODE
+if ($evidenceExitCode -ne 0) { throw 'Evidence generation failed; do not continue.' }
+# Copy the printed evidence checksum into the next value; do not edit the file.
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_SHA256 = '<printed evidence SHA-256>'
+$evidenceMode = @(
+  '--empty-state-evidence-mode',
+  "--confirm-empty-evidence=$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_SHA256"
+)
+
+# Stage 2: read-only plan. Preserve and review the complete JSON plan.
+$planOutput = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'initializer-dry-run-plan.txt'
+npm.cmd run initialize:academic-demo -- --mode=dry-run @common @evidenceMode 2>&1 |
+  Tee-Object -FilePath $planOutput
+$initializerDryRunExitCode = $LASTEXITCODE
+if ($initializerDryRunExitCode -ne 0) { throw 'Dry run failed; do not apply.' }
+
+# Apply separately after owner review and fresh confirmation of quiescence.
+npm.cmd run initialize:academic-demo -- --mode=apply @common @evidenceMode `
+  --empty-state-initialization-authorized-confirmed
+$initializerApplyExitCode = $LASTEXITCODE
+if ($initializerApplyExitCode -ne 0) { throw 'Apply failed; stop and inspect the target read-only.' }
+```
+
+The initializer rejects a wrong target/database, missing confirmations,
+unverified backup evidence, nonempty or incompatible state, and failed
+transaction/readiness checks. Dry-run performs no DDL or document writes.
+Apply calls the existing guarded identity bootstrap, counter initializer and
+housing migration in order, then verifies transaction, all current required
+indexes, counters, canonical housing and identity readiness before returning
+success. It creates the canonical H01 `Harbor Hostel`, but no Students,
+accounts, academic sessions, fee structures, or other sample records. Create
+fictional users and demo data only through approved application workflows
+after readiness. Encrypted-backup mode is restartable only from its recognized
+phase boundaries. Empty-state evidence mode is first-initialization only: it
+rechecks the evidence checksum, live topology and zero-collection inventory
+immediately before the first mutation. If interrupted, the now-populated
+target fails the empty-inventory check; the evidence cannot authorize resume.
+Keep traffic disabled and obtain a separate read-only recovery review. Existing
+local target allowlists and empty-bootstrap restrictions are unchanged.
+
+Atlas access review: the initializer and readiness path use database-scoped
+`readWrite` capabilities for collection/index inspection and creation, CRUD,
+and transactions. The Atlas topology check uses `hello` plus the driver
+topology view; it does not request cluster-wide `replSetGetStatus`. The
+identity utility contains an obsolete-index removal branch, but an empty
+inventory has no application collection or obsolete index, so that branch is
+not part of this initialization path. A database user scoped only to
+`hms_academic_demo` with Atlas `readWrite` is sufficient for the described
+operations; no project-wide or cluster-administrator database role is
+required. Confirm the Atlas user is actually assigned that database role in
+the target project before running the dry run.
+
+Encrypted-backup mode still requires a positive-size archive, matching hash,
+successful dump/encryption/authenticated-decryption evidence and target-matched
+manifest. If an empty database cannot produce that archive, do not fabricate
+backup evidence; use only the separately selected empty-state evidence mode.
+That evidence is not a backup and cannot be used to resume partial state.
 
 ## MongoDB and startup readiness
 
@@ -194,6 +361,111 @@ proxy/TLS/HSTS headers; check CSP reports before enforcement; and verify logs
 contain no secrets. Test SIGTERM and SIGINT with active requests in a staging
 deployment to confirm the bounded drain and MongoDB disconnect behavior.
 Mocked shutdown tests do not replace this operational check.
+
+## Split Vercel Hobby deployment
+
+The repository can be connected to two Vercel projects on the same branch:
+the backend project uses the repository root, and the frontend project uses
+`frontend`. The root `index.js` exports the existing Express app. On Vercel,
+the app runs as one Node.js Function; it does not call `listen()`. A warm
+function instance reuses its Mongoose connection and runs transaction, index,
+counter, housing and identity readiness once before serving requests. Local
+`npm start` continues to use `backend/server.js` and the ordinary listener.
+
+### Backend Vercel project
+
+- Git branch: `deployment/academic-demo`.
+- Root Directory: repository root (`.`); do not restrict access to parent
+  directories.
+- Framework Preset: Express; Node.js runtime: 22.x.
+- Install Command: `npm ci`; Build Command and Output Directory: leave at the
+  Express framework defaults (no frontend build output is served here).
+- The committed `vercel.json` sets the Function maximum duration to 60 seconds.
+- Use the generated backend project HTTPS origin as the frontend's API host.
+
+Set these Production environment values in the backend project. Keep secrets
+out of `vercel.json`, source, CLI arguments and frontend variables:
+
+| Variable | Required value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `MONGO_URI` | Secret Atlas URI for the existing `hms_academic_demo` database using TLS and the least-privilege `hms_backend` user. Do not provision or migrate the database from the app. |
+| `JWT_SECRET` | Stable random secret, at least 32 bytes; changing it invalidates existing JWTs. |
+| `CORS_ORIGINS` | Exact HTTPS origin of the frontend project, without path, slash, wildcard or query. Add another exact origin only for a separately controlled deployment. |
+| `AUTH_RATE_LIMIT_REST_URL` | HTTPS origin of a shared Upstash Redis REST database. |
+| `AUTH_RATE_LIMIT_REST_TOKEN` | Secret Upstash REST token, server-side only. |
+| `APPLICATIONS_ENABLED` | `true` only when public application submission is intended; otherwise `false`. |
+| `REGISTRATION_CODE_TTL_HOURS` | Optional integer 1–720; defaults to 24. |
+
+Vercel supplies `VERCEL=1`. The backend then trusts one Vercel proxy hop,
+because Vercel overwrites `X-Forwarded-For` with the public client IP. Do not
+set `TRUSTED_PROXY_CIDRS` for this project or enable unrestricted proxy trust.
+The shared Redis limiter atomically preserves the existing ten-attempt,
+15-minute authentication IP budget across concurrent function instances. The
+public application submission and tracking routes also use this store with
+separate 5-per-15-minute and 20-per-15-minute limits and independent Redis
+key namespaces. Keys are HMAC-hashed with the server JWT secret. A limiter
+outage fails the corresponding operation closed with HTTP 503. Configure the
+Redis URL/token before the first function request; process-local development
+limiters are retained for local use.
+
+### Frontend Vercel project
+
+- Git branch: `deployment/academic-demo`.
+- Root Directory: `frontend`.
+- Framework Preset: Vite.
+- Install Command: `npm ci`; Build Command: `npm run build`; Output Directory:
+  `dist`.
+- Set `VITE_API_BASE_URL` to `https://<backend-project-domain>/api` for the
+  Production environment. It is a public URL, never a secret.
+- `frontend/vercel.json` supplies the SPA fallback and baseline security
+  headers. The Vercel build injects an enforced CSP containing the exact API
+  origin derived from the HTTPS `VITE_API_BASE_URL`; missing or non-HTTPS API
+  configuration fails the Vercel build. `X-Frame-Options` protects framing
+  because browsers ignore `frame-ancestors` in a CSP meta element.
+
+Deploy the backend first to obtain its origin, then configure and deploy the
+frontend. Add that frontend's exact origin to backend `CORS_ORIGINS`, then
+redeploy the backend. For Preview, use isolated Preview variables and a
+non-production database; never give untrusted Preview deployments production
+credentials. Verify SPA deep links, security headers, CSP violations, CORS
+preflight and authenticated requests after deployment.
+
+### Current hosted academic demo status and network limitation
+
+The project owner reports the live Vercel Hobby sites are
+[hostel-management-system-ahst.vercel.app](https://hostel-management-system-ahst.vercel.app)
+and [qau-hms-backend-ahst.vercel.app](https://qau-hms-backend-ahst.vercel.app).
+The owner also reports the existing Atlas `hms_academic_demo` database is
+initialized with 35 required indexes and that the shared Upstash REST limiter
+is configured for authentication and public application submission/tracking.
+These live settings and database state were not independently inspected for
+this documentation update.
+
+Vercel Hobby functions use dynamic outbound IPs. The project owner reports
+temporary unrestricted Atlas IP access to support connectivity. This leaves
+Atlas ingress broadly exposed (effectively an all-source allowlist) even when
+TLS and the least-privilege `hms_backend` database user are used. Treat this
+as a temporary security limitation, not a production-ready network control.
+Replace it with an approved restricted-egress path, such as a platform with
+static egress or an approved private/static-egress relay, and then remove the
+broad Atlas rule. Do not use a broad database role as a workaround. The exact
+current Atlas access-list entry was not independently checked here.
+
+No populated-cloud backup or restore rehearsal has been verified for
+`hms_academic_demo`. The local encrypted `hms_demo_v2` backup evidence does
+not establish a backup or recovery for this hosted database. Follow
+[`BACKUP_RESTORE.md`](BACKUP_RESTORE.md) before establishing a hosted backup
+procedure; authenticated decryption alone is not restore verification.
+
+The owner reports successful online functional, role-based, mobile, and
+public-access checks. They are owner-reported acceptance, not independent
+browser tests. The detailed tested scenarios, devices, and any unverified
+edge cases were not provided, so they remain unverified.
+
+Vercel Hobby Firewall rate limiting can be added as extra edge protection, but
+its documented maximum window is ten minutes, so it does not replace the
+server-side 15-minute shared authentication and public-application limiters.
 
 Run tests without pointing at production. `npm test` runs mocked backend
 tests. The real database suite is the explicit `npm run test:integration`

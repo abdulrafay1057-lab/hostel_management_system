@@ -62,6 +62,7 @@ const validateEnvironment = (env = process.env) => {
     }
 
     let trustedProxies = false;
+    const isVercelServerless = env.VERCEL === '1';
     if (env.TRUSTED_PROXY_CIDRS !== undefined && typeof env.TRUSTED_PROXY_CIDRS !== 'string') {
         throw new Error('Configuration error: TRUSTED_PROXY_CIDRS must be a comma-separated string.');
     }
@@ -81,6 +82,32 @@ const validateEnvironment = (env = process.env) => {
         trustedProxies = ranges;
     }
 
+    let authRateLimitRestUrl = '';
+    let authRateLimitRestToken = '';
+    if (isVercelServerless) {
+        const rawRateLimitUrl = typeof env.AUTH_RATE_LIMIT_REST_URL === 'string'
+            ? env.AUTH_RATE_LIMIT_REST_URL.trim()
+            : '';
+        authRateLimitRestToken = typeof env.AUTH_RATE_LIMIT_REST_TOKEN === 'string'
+            ? env.AUTH_RATE_LIMIT_REST_TOKEN.trim()
+            : '';
+        let parsedRateLimitUrl;
+        try { parsedRateLimitUrl = new URL(rawRateLimitUrl); } catch {
+            throw new Error('Configuration error: AUTH_RATE_LIMIT_REST_URL must be a valid HTTPS URL on Vercel.');
+        }
+        if (parsedRateLimitUrl.protocol !== 'https:' || parsedRateLimitUrl.username || parsedRateLimitUrl.password
+            || parsedRateLimitUrl.search || parsedRateLimitUrl.hash || parsedRateLimitUrl.pathname !== '/') {
+            throw new Error('Configuration error: AUTH_RATE_LIMIT_REST_URL must be an HTTPS origin without credentials, path, query, or fragment.');
+        }
+        if (!authRateLimitRestToken) {
+            throw new Error('Configuration error: AUTH_RATE_LIMIT_REST_TOKEN is required on Vercel.');
+        }
+        authRateLimitRestUrl = parsedRateLimitUrl.origin;
+        // Vercel overwrites X-Forwarded-For with the public client address.
+        // Trust exactly the platform proxy hop; never trust arbitrary client headers.
+        trustedProxies = 1;
+    }
+
     if (!Number.isInteger(registrationCodeTtlHours) || registrationCodeTtlHours < 1 || registrationCodeTtlHours > 720) {
         throw new Error('Configuration error: REGISTRATION_CODE_TTL_HOURS must be an integer between 1 and 720.');
     }
@@ -93,7 +120,10 @@ const validateEnvironment = (env = process.env) => {
         port,
         corsOrigins: Object.freeze(corsOrigins),
         trustedProxies,
-        applicationsEnabled: applicationsEnabledValue === 'true'
+        applicationsEnabled: applicationsEnabledValue === 'true',
+        isVercelServerless,
+        authRateLimitRestUrl,
+        authRateLimitRestToken
     });
 };
 

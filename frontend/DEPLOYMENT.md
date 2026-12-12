@@ -41,8 +41,12 @@ calculated progress-bar width. The app currently has no inline JavaScript,
 external script host, or other external image requirement. Review these
 requirements again if adding external resources or custom site scripts.
 
-Apply CSP to the production frontend HTML at its static host or HTTPS reverse
+Apply CSP to production frontend HTML at its static host or HTTPS reverse
 proxy. The backend serves the API and does not serve the frontend document.
+The Vercel production build injects an enforced CSP meta policy using the exact
+HTTPS origin from `VITE_API_BASE_URL`; its Vercel headers separately deny
+framing and set baseline browser security headers. Meta CSP cannot enforce
+`frame-ancestors`, so retain the Vercel `X-Frame-Options: DENY` response header.
 Replace `<backend-origin>` with the exact origin used by
 `VITE_API_BASE_URL`, without its `/api` path. Start in report-only mode, review
 browser violations and normal application behavior, then enforce the reviewed

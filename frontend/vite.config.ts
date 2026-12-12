@@ -6,6 +6,55 @@ import path from 'node:path'
 
 import siteConfiguration from './.figma/make/site.json'
 
+function vercelContentSecurityPolicy(): Plugin {
+  return {
+    name: 'qau-hms-vercel-content-security-policy',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (process.env.VERCEL !== '1') return html
+
+        const configuredApiUrl = process.env.VITE_API_BASE_URL?.trim()
+        let apiOrigin: string
+        try {
+          const parsed = new URL(configuredApiUrl || '')
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
+            throw new Error('invalid API URL')
+          }
+          apiOrigin = parsed.origin
+        } catch {
+          throw new Error('VITE_API_BASE_URL must be an absolute HTTPS API URL for Vercel production builds.')
+        }
+
+        const policy = [
+          "default-src 'self'",
+          "base-uri 'self'",
+          "object-src 'none'",
+          "form-action 'self'",
+          "frame-ancestors 'none'",
+          "script-src 'self'",
+          "style-src 'self' https://fonts.googleapis.com",
+          "style-src-attr 'unsafe-inline'",
+          "font-src 'self' https://fonts.gstatic.com",
+          "img-src 'self' data:",
+          `connect-src 'self' ${apiOrigin}`,
+          'upgrade-insecure-requests',
+        ].join('; ')
+
+        return {
+          html,
+          tags: [{
+            tag: 'meta',
+            attrs: { 'http-equiv': 'Content-Security-Policy', content: policy },
+            injectTo: 'head-prepend',
+          }],
+        }
+      },
+    },
+  }
+}
+
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -28,6 +77,7 @@ react(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
       figmaLinkedPackageSourcemaps(),
+      vercelContentSecurityPolicy(),
     ],
     resolve: {
       alias: {
