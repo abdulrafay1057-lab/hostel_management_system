@@ -401,10 +401,13 @@ Vercel supplies `VERCEL=1`. The backend then trusts one Vercel proxy hop,
 because Vercel overwrites `X-Forwarded-For` with the public client IP. Do not
 set `TRUSTED_PROXY_CIDRS` for this project or enable unrestricted proxy trust.
 The shared Redis limiter atomically preserves the existing ten-attempt,
-15-minute IP budget across concurrent function instances. Its keys are
-HMAC-hashed with the server JWT secret. A limiter outage fails authentication
-closed with HTTP 503. Configure the Redis URL/token before the first function
-request; the process-local development limiter is retained for local use.
+15-minute authentication IP budget across concurrent function instances. The
+public application submission and tracking routes also use this store with
+separate 5-per-15-minute and 20-per-15-minute limits and independent Redis
+key namespaces. Keys are HMAC-hashed with the server JWT secret. A limiter
+outage fails the corresponding operation closed with HTTP 503. Configure the
+Redis URL/token before the first function request; process-local development
+limiters are retained for local use.
 
 ### Frontend Vercel project
 
