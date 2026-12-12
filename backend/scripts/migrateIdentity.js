@@ -13,6 +13,7 @@ const {
     METADATA_COLLECTION, TARGETS, IdentityMigrationError, analyzeIdentityInventory, classifyIdentityMigrationState, inspectIdentityIndexes,
     compatibleIndex, loadIdentityInventory, parseCliArguments, validateTarget, verifyIdentityDatabaseReadiness
 } = require('../utils/identityMigration');
+const { verifyAcademicDemoTopology } = require('../utils/academicDemoTarget');
 
 const MAX_COMMIT_TIME_MS = 30_000;
 const MODELS = Object.freeze({ User, Student, HostelApplication, IdentityClaim, Activity });
@@ -23,6 +24,7 @@ const obsoleteApplicationIndex = (keys) => Object.keys(keys || {}).length === 2
 const migrationError = (message, code) => new IdentityMigrationError(message, code);
 
 const verifyTargetTopology = async (connection, target) => {
+    if (target.atlas === true) return verifyAcademicDemoTopology(connection);
     if (!connection?.db || connection.name !== target.database || connection.host !== target.host
         || Number(connection.port) !== target.port || typeof connection.startSession !== 'function') {
         throw migrationError('Connected database identity does not match the explicitly selected identity migration target.');
