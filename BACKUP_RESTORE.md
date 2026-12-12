@@ -295,6 +295,36 @@ was created for that step, and the archive was not restored. The scoped
 exception does not establish restore recoverability or change backup policy
 for any other target.
 
+### Hosted academic demo encrypted backup
+
+`backend/scripts/backupAcademicDemo.ps1` is a PowerShell 5.1 procedure pinned to
+the approved Atlas `hms_academic_demo` cluster and database. Run it from an
+interactive Windows PowerShell 5.1 console during an owner-approved quiet
+maintenance window, after confirming application traffic and all writers are
+quiesced:
+
+```powershell
+powershell.exe -NoProfile -File .\backend\scripts\backupAcademicDemo.ps1
+```
+
+It prompts for the Atlas username and password using masked secure input,
+creates a temporary YAML connection file under a restricted ACL outside the
+repository, passes only that file path to `mongodump --config`, and removes
+temporary files in `finally`. The compressed archive streams directly from
+`mongodump` to `age` through .NET process streams; no plaintext dump is staged.
+The owner enters the encryption passphrase at the local `age` prompt. The
+script verifies native exit codes, archive size and SHA-256, restricted ACLs,
+and authenticated decryption to a discard stream. It records a protected
+manifest with no credentials or record contents and `restoreTested: false`.
+
+Read-only pre/post inventories use the repository's MongoDB driver and record
+only collection counts and BSON fingerprints. Equal inventories show that
+observed records matched before and after the dump; they do not establish
+point-in-time consistency. A quiet maintenance window and writer quiescence
+remain mandatory. The script does not restore data. Restore verification is a
+separate operation requiring separate authorization and an isolated,
+protected destination; successful decryption is not restore evidence.
+
 ### Authenticated restore verification
 
 An archive restore is a separate database-writing operation and requires its
