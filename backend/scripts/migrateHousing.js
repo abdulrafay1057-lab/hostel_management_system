@@ -30,6 +30,7 @@ const { numericSuffixSequence } = require('../config/databaseReadiness');
 const { IDENTIFIERS } = require('../utils/identifiers');
 const { computeRoomStatus } = require('../utils/roomHelpers');
 const { generateBedLabels } = require('../utils/bedLabels');
+const { DATABASE: ACADEMIC_DEMO_DATABASE, validateAcademicDemoTarget, verifyAcademicDemoTopology } = require('../utils/academicDemoTarget');
 const {
     IDENTITY_MIGRATION_ID,
     analyzeIdentityInventory,
@@ -59,7 +60,7 @@ const TARGETS = Object.freeze({
         database: 'hms_demo_v2', replicaSet: 'hmsTestRs', nodeEnv: 'test'
     })
 });
-const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2']);
+const EMPTY_DEMO_TARGETS = Object.freeze(['demo', 'demo_v2', 'academic_demo']);
 const COMPLETED_INDEX_MODES = Object.freeze(['completed-index-dry-run', 'completed-index-apply']);
 const COMPLETED_INDEX_CONFIRMATION = 'DEMO_V2_COMPLETED_INDEXES:hms_demo_v2';
 
@@ -187,6 +188,16 @@ const verifyCompletedIndexBackup = ({ uri, env = process.env, fileSystem = fs } 
 };
 
 const validateTarget = ({ targetName, mode, uri, env = process.env, confirmations = {} }) => {
+    if (targetName === 'academic_demo') {
+        const approved = validateAcademicDemoTarget({ uri, env, confirmations, mode });
+        if (mode === 'apply' && (confirmations.demoBootstrap !== true
+            || confirmations.empty !== `ACADEMIC_DEMO:${ACADEMIC_DEMO_DATABASE}:EMPTY`
+            || confirmations.applicationTrafficDisabled !== true || env.APPLICATIONS_ENABLED !== 'false')) {
+            throw safetyError('Hosted academic-demo apply requires exact empty-inventory and disabled-traffic confirmations.');
+        }
+        return Object.freeze({ label: 'ACADEMIC_DEMO', host: approved.host, port: null, database: ACADEMIC_DEMO_DATABASE,
+            replicaSet: null, nodeEnv: 'test', name: targetName, mode, uri, atlas: true });
+    }
     const target = TARGETS[targetName];
     if (!target) throw safetyError('Select only the explicitly approved development, rehearsal, or demo database target.');
     if (!['dry-run', 'apply', ...COMPLETED_INDEX_MODES].includes(mode)) throw safetyError('Select an explicit dry-run, apply, or completed-state index-preparation mode.');
@@ -925,6 +936,7 @@ const applyLegacyWrites = async ({ inventory, session, models = DEFAULT_MODELS }
 };
 
 const verifyTargetTopology = async (connection, target) => {
+    if (target.atlas === true) return verifyAcademicDemoTopology(connection);
     if (!connection?.db || connection.name !== target.database || connection.host !== target.host
         || Number(connection.port) !== target.port || typeof connection.startSession !== 'function') {
         throw safetyError('Connected MongoDB identity does not match the explicitly approved migration target.');
