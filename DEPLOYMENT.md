@@ -431,22 +431,41 @@ non-production database; never give untrusted Preview deployments production
 credentials. Verify SPA deep links, security headers, CSP violations, CORS
 preflight and authenticated requests after deployment.
 
-### Vercel Hobby and Atlas network access blocker
+### Current hosted academic demo status and network limitation
 
-Vercel Hobby functions use dynamic outbound IPs. Atlas cannot securely
-allowlist a fixed Vercel Hobby egress address. MongoDB's Vercel integration
-documents that Atlas connectivity requires `0.0.0.0/0`; it may also create a
-`readWriteAnyDatabase` user, which is not appropriate for the existing
-least-privilege `hms_backend` account. Do not add that broad access rule or use
-that integration account as a workaround. A secure connection to the existing
-Atlas cluster is blocked until the owner approves an acceptable network path,
-such as moving the backend to a plan with static egress or introducing an
-approved private/static-egress relay. This repository does not alter Atlas
-network rules or database users.
+The project owner reports the live Vercel Hobby sites are
+[hostel-management-system-ahst.vercel.app](https://hostel-management-system-ahst.vercel.app)
+and [qau-hms-backend-ahst.vercel.app](https://qau-hms-backend-ahst.vercel.app).
+The owner also reports the existing Atlas `hms_academic_demo` database is
+initialized with 35 required indexes and that the shared Upstash REST limiter
+is configured for authentication and public application submission/tracking.
+These live settings and database state were not independently inspected for
+this documentation update.
+
+Vercel Hobby functions use dynamic outbound IPs. The project owner reports
+temporary unrestricted Atlas IP access to support connectivity. This leaves
+Atlas ingress broadly exposed (effectively an all-source allowlist) even when
+TLS and the least-privilege `hms_backend` database user are used. Treat this
+as a temporary security limitation, not a production-ready network control.
+Replace it with an approved restricted-egress path, such as a platform with
+static egress or an approved private/static-egress relay, and then remove the
+broad Atlas rule. Do not use a broad database role as a workaround. The exact
+current Atlas access-list entry was not independently checked here.
+
+No populated-cloud backup or restore rehearsal has been verified for
+`hms_academic_demo`. The local encrypted `hms_demo_v2` backup evidence does
+not establish a backup or recovery for this hosted database. Follow
+[`BACKUP_RESTORE.md`](BACKUP_RESTORE.md) before establishing a hosted backup
+procedure; authenticated decryption alone is not restore verification.
+
+The owner reports successful online functional, role-based, mobile, and
+public-access checks. They are owner-reported acceptance, not independent
+browser tests. The detailed tested scenarios, devices, and any unverified
+edge cases were not provided, so they remain unverified.
 
 Vercel Hobby Firewall rate limiting can be added as extra edge protection, but
 its documented maximum window is ten minutes, so it does not replace the
-server-side 15-minute shared authentication limiter.
+server-side 15-minute shared authentication and public-application limiters.
 
 Run tests without pointing at production. `npm test` runs mocked backend
 tests. The real database suite is the explicit `npm run test:integration`
