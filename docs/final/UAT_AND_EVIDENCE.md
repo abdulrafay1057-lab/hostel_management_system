@@ -143,8 +143,48 @@ encrypted backup archive and manifest checksums and authenticated decryption
 were verified. Decryption is not restoration; no isolated restore test is
 claimed.
 
-Remaining limitations are actual mobile-device acceptance, deferred H.7
-manual checks, isolated encrypted-backup restoration, Mermaid rendering,
-resolution of the Room-number uniqueness policy, measured performance and
-availability, and production deployment/security readiness. The reported
-desktop resizing does not establish mobile or tablet acceptance.
+Remaining limitations at the I.4.4 checkpoint were deferred H.7 manual checks,
+isolated encrypted-backup restoration, Mermaid rendering, resolution of the
+Room-number uniqueness policy, measured performance and availability, and
+production deployment/security readiness. The owner later reported mobile
+acceptance for the live demo below; device and scenario details were not
+supplied and were not independently verified.
+
+## Vercel academic demo deployment
+
+The project owner reports the following live sites, both hosted on Vercel
+Hobby:
+
+- Frontend: [hostel-management-system-ahst.vercel.app](https://hostel-management-system-ahst.vercel.app)
+- Backend: [qau-hms-backend-ahst.vercel.app](https://qau-hms-backend-ahst.vercel.app)
+
+The owner reports Atlas database `hms_academic_demo` is initialized with 35
+required indexes and that Upstash shared rate limiting is active for
+authentication and public application submission/tracking. The owner also
+reports successful online functional, role-based, mobile, and public-access
+testing. These deployment and acceptance results are not independently
+verified here. Specific test scenarios, device/browser matrix, and individual
+edge-case outcomes were not supplied; those remain unverified.
+
+The owner reports temporary unrestricted Atlas IP access is used for Vercel
+Hobby connectivity. This is a security limitation: broad source-IP access is
+not equivalent to a restricted production network boundary. A populated
+`hms_academic_demo` backup and successful restoration have not been verified.
+The earlier encrypted `hms_demo_v2` archive/decryption evidence is for a
+different database and does not prove hosted database recoverability.
+
+The 448/448 backend, 129/129 integration, 114/114 frontend, and 691/691
+combined results above are historical owner-provided regression evidence,
+not fresh deployment tests. The migration utility passed 18/18 focused tests
+after those regression results. Subsequent Vercel-specific and application
+rate-limit focused checks passed 22/22, with syntax checks and `git diff --check`
+passing; these targeted results do not replace a full post-deployment
+regression. TypeScript and local/Vercel-mode frontend builds passed during the
+earlier Vercel implementation work; deployment behavior was not independently
+tested.
+
+Outstanding deployment actions include replacing the broad Atlas ingress
+with an approved restricted-egress path, creating and verifying a backup and
+restore procedure for the populated cloud database, and recording detailed
+acceptance evidence for scenarios and devices not covered by the owner's
+summary.
