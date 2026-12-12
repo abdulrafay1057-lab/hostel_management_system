@@ -5,8 +5,47 @@ const { createApplicationController } = require('../controllers/applicationContr
 const { createApplicationReviewController } = require('../controllers/applicationReviewController');
 const { createApplicationRecoveryController } = require('../controllers/applicationRecoveryController');
 const { requireAuth, requireRole } = require('../middleware/authMiddleware');
-const { createRateLimiter } = require('../middleware/securityMiddleware');
+const { createRateLimiter, createSharedRateLimiter } = require('../middleware/securityMiddleware');
 const { assertIdentityReady: defaultAssertIdentityReady } = require('../config/identityReadiness');
+
+const createApplicationRateLimiters = ({
+    settings = config,
+    sharedRateLimiterFactory = createSharedRateLimiter,
+    localRateLimiterFactory = createRateLimiter
+} = {}) => {
+    const submissionMessage = 'Too many application submissions. Please try again later.';
+    const trackingMessage = 'Too many application tracking attempts. Please try again later.';
+    if (settings.isVercelServerless) {
+        const sharedOptions = {
+            url: settings.authRateLimitRestUrl,
+            token: settings.authRateLimitRestToken,
+            keySecret: settings.jwtSecret,
+            windowMs: 15 * 60 * 1000,
+            unavailableMessage: 'Application services are temporarily unavailable.'
+        };
+        return {
+            submissionLimiter: sharedRateLimiterFactory({
+                ...sharedOptions,
+                max: 5,
+                keyPrefix: 'hms:public-application-submission:v1',
+                message: submissionMessage
+            }),
+            trackingLimiter: sharedRateLimiterFactory({
+                ...sharedOptions,
+                max: 20,
+                keyPrefix: 'hms:public-application-tracking:v1',
+                message: trackingMessage
+            })
+        };
+    }
+
+    return {
+        submissionLimiter: localRateLimiterFactory({ max: 5, message: submissionMessage }),
+        trackingLimiter: localRateLimiterFactory({ max: 20, message: trackingMessage })
+    };
+};
+
+const defaultApplicationRateLimiters = createApplicationRateLimiters();
 
 const createApplicationRouter = ({
     featureEnabled = config.applicationsEnabled,
@@ -17,8 +56,8 @@ const createApplicationRouter = ({
     recoveryController = createApplicationRecoveryController(),
     authenticate = requireAuth,
     roleGuard = requireRole,
-    submissionLimiter = createRateLimiter({ max: 5, message: 'Too many application submissions. Please try again later.' }),
-    trackingLimiter = createRateLimiter({ max: 20, message: 'Too many application tracking attempts. Please try again later.' }),
+    submissionLimiter = defaultApplicationRateLimiters.submissionLimiter,
+    trackingLimiter = defaultApplicationRateLimiters.trackingLimiter,
     recoveryLimiter = createRateLimiter({ max: 5, message: 'Too many credential recovery attempts. Please try again later.' })
 } = {}) => {
     const router = express.Router();
@@ -57,4 +96,5 @@ const createApplicationRouter = ({
 
 const router = createApplicationRouter();
 router.createApplicationRouter = createApplicationRouter;
+router.createApplicationRateLimiters = createApplicationRateLimiters;
 module.exports = router;
