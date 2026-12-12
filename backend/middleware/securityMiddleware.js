@@ -58,13 +58,15 @@ const createSharedRateLimiter = ({
     windowMs = 15 * 60 * 1000,
     max = 10,
     message = 'Too many authentication attempts. Please try again later.',
+    unavailableMessage = 'Authentication service is temporarily unavailable.',
+    keyPrefix = 'hms:auth-rate-limit:v1',
     fetchImpl = globalThis.fetch
 } = {}) => {
     const reject = (res, status, retryAfterSeconds) => {
         if (retryAfterSeconds) res.set('Retry-After', String(Math.max(1, retryAfterSeconds)));
         return res.status(status).json({
             success: false,
-            message: status === 429 ? message : 'Authentication service is temporarily unavailable.'
+            message: status === 429 ? message : unavailableMessage
         });
     };
     const script = [
@@ -82,7 +84,7 @@ const createSharedRateLimiter = ({
         }
 
         const digest = createHmac('sha256', keySecret).update(ip).digest('hex');
-        const redisKey = `hms:auth-rate-limit:v1:${digest}`;
+        const redisKey = `${keyPrefix}:${digest}`;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 2500);
         timeout.unref?.();
