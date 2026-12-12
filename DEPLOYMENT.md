@@ -122,6 +122,173 @@ traffic at `hms_demo` as a workaround. Follow
 [`backend/HOUSING_MIGRATION.md`](backend/HOUSING_MIGRATION.md) for the guarded
 `hms_demo_v2` initialization sequence.
 
+### New hosted academic demonstration database
+
+`npm run initialize:academic-demo` is a separate empty-database bootstrap for
+the exact database name `hms_academic_demo`. It does not add an Atlas hostname
+to the existing local migration allowlists. The operator must obtain owner
+approval for the Atlas hostname, set that exact value in
+`HMS_ACADEMIC_DEMO_ATLAS_HOST`, repeat it in the CLI confirmation, and supply
+an authenticated SRV or exact approved three-host standard URI through
+`HMS_ACADEMIC_DEMO_MIGRATION_URI`. The URI and credentials are never printed;
+do not place them in command arguments, logs or source control.
+
+For the existing encrypted-backup mode, quiesce every application writer, set
+`APPLICATIONS_ENABLED=false`, prepare a fresh restricted encrypted backup,
+and create the documented `backup-manifest.json` for this exact database.
+The manifest must contain `source.atlasHost` and `source.database`, archive
+path/size/SHA-256, age passphrase encryption and successful dump/encryption/
+authenticated-decryption exit codes, restricted ACL owner/principal evidence,
+`restoreTested: false`, and a matching pre/post baseline comparison. Set
+`HMS_ACADEMIC_DEMO_BACKUP_MANIFEST`, its exact SHA-256 in
+`HMS_ACADEMIC_DEMO_BACKUP_MANIFEST_SHA256`, and the protected directory in
+`HMS_ACADEMIC_DEMO_BACKUP_ROOT`. The archive and manifest must be within that
+restricted directory. The passphrase remains in the operator's local custody;
+the utility does not request or store it. This evidence verifies a backup
+copy, not restoration recoverability.
+
+For a first-time initialization only, the separately guarded `empty-evidence`
+mode may be used when a valid encrypted backup cannot be created for the
+verified empty Atlas database. It writes an evidence file locally but performs
+no database writes. The file records the exact approved Atlas target, standard
+URI hosts, replica-set identity, validated TLS, writable-primary and
+transaction checks, UTC timestamp, empty collection and document inventory,
+and a canonical inventory SHA-256. It explicitly records `isBackup: false`
+and `restoreTested: false`; it is neither a backup nor proof of restoration.
+Store the evidence outside the repository in a restricted owner-controlled
+directory. Preserve its printed checksum for explicit confirmation in both
+the dry run and apply.
+
+Run from the repository root in a dedicated PowerShell session. Replace the
+hostname only with the independently approved Atlas hostname; populate the
+URI from protected secret configuration without displaying or logging its
+credential value. Both accepted forms require `authSource=admin`,
+`replicaSet=atlas-12trs6-shard-0`, `retryWrites=true`, `tls=true`, and
+`w=majority`, with TLS certificate and hostname verification enabled. The
+approved SRV seed is `qau-hms-cluster.jymgmam.mongodb.net`. The standard URI
+must contain exactly these three seeds on port 27017:
+`ac-pxrlltj-shard-00-00.jymgmam.mongodb.net`,
+`ac-pxrlltj-shard-00-01.jymgmam.mongodb.net`, and
+`ac-pxrlltj-shard-00-02.jymgmam.mongodb.net`. Additional URI options, hosts,
+ports, direct-connection mode, and invalid-certificate flags are rejected.
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:APPLICATIONS_ENABLED = 'false'
+$env:HMS_ACADEMIC_DEMO_ATLAS_HOST = 'qau-hms-cluster.jymgmam.mongodb.net'
+# Inject from the approved secret manager; do not echo or type credentials
+# into a command that will be retained in shell history.
+$env:HMS_ACADEMIC_DEMO_MIGRATION_URI = '<secret-manager supplied URI>'
+$env:HMS_ACADEMIC_DEMO_BACKUP_ROOT = '<restricted backup directory>'
+$env:HMS_ACADEMIC_DEMO_BACKUP_MANIFEST = '<restricted directory>\backup-manifest.json'
+$env:HMS_ACADEMIC_DEMO_BACKUP_MANIFEST_SHA256 = '<verified manifest SHA-256>'
+$confirm = @(
+  '--owner-approved-atlas-host=qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-target=ACADEMIC_DEMO:hms_academic_demo:qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-empty=ACADEMIC_DEMO:hms_academic_demo:EMPTY',
+  '--application-traffic-disabled-confirmed',
+  '--all-writers-quiesced-confirmed',
+  '--verified-backup-confirmed',
+  '--empty-inventory-confirmed'
+)
+npm.cmd run initialize:academic-demo -- --mode=dry-run @confirm
+# Apply only after independently reviewing the read-only plan and confirming
+# the Atlas hostname, empty inventory, backup and quiesced writers again:
+npm.cmd run initialize:academic-demo -- --mode=apply @confirm --apply-authorized-confirmed
+
+# After full startup readiness passes, provision Admin through the existing CLI.
+$env:NODE_ENV = 'production'
+$env:MONGO_URI = '<same protected Atlas target>'
+$env:JWT_SECRET = '<stable secret of at least 32 bytes from the secret manager>'
+$env:CORS_ORIGINS = 'https://<approved-frontend-origin>'
+$env:INITIAL_ADMIN_EMAIL = '<fictional administrator email>'
+$env:INITIAL_ADMIN_PASSWORD = '<locally generated compliant password>'
+npm.cmd run provision:admin
+```
+
+When the verified empty database cannot yield a usable encrypted archive, use
+the separately approved empty-state evidence sequence instead. Create a new
+restricted directory outside the repository first. The evidence file is not a
+backup and does not prove restore capability.
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:APPLICATIONS_ENABLED = 'false'
+$env:HMS_ACADEMIC_DEMO_ATLAS_HOST = 'qau-hms-cluster.jymgmam.mongodb.net'
+$env:HMS_ACADEMIC_DEMO_MIGRATION_URI = '<inject from protected secret configuration>'
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT = '<new restricted directory outside the repository>'
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_PATH = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'empty-state-evidence.json'
+$common = @(
+  '--owner-approved-atlas-host=qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-target=ACADEMIC_DEMO:hms_academic_demo:qau-hms-cluster.jymgmam.mongodb.net',
+  '--confirm-empty=ACADEMIC_DEMO:hms_academic_demo:EMPTY',
+  '--application-traffic-disabled-confirmed',
+  '--all-writers-quiesced-confirmed',
+  '--empty-inventory-confirmed'
+)
+
+# Stage 1: database-read-only evidence generation; output file must be new.
+$evidenceOutput = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'evidence-generation-output.txt'
+npm.cmd run initialize:academic-demo -- --mode=empty-evidence @common 2>&1 |
+  Tee-Object -FilePath $evidenceOutput
+$evidenceExitCode = $LASTEXITCODE
+if ($evidenceExitCode -ne 0) { throw 'Evidence generation failed; do not continue.' }
+# Copy the printed evidence checksum into the next value; do not edit the file.
+$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_SHA256 = '<printed evidence SHA-256>'
+$evidenceMode = @(
+  '--empty-state-evidence-mode',
+  "--confirm-empty-evidence=$env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_SHA256"
+)
+
+# Stage 2: read-only plan. Preserve and review the complete JSON plan.
+$planOutput = Join-Path $env:HMS_ACADEMIC_DEMO_EMPTY_EVIDENCE_ROOT 'initializer-dry-run-plan.txt'
+npm.cmd run initialize:academic-demo -- --mode=dry-run @common @evidenceMode 2>&1 |
+  Tee-Object -FilePath $planOutput
+$initializerDryRunExitCode = $LASTEXITCODE
+if ($initializerDryRunExitCode -ne 0) { throw 'Dry run failed; do not apply.' }
+
+# Apply separately after owner review and fresh confirmation of quiescence.
+npm.cmd run initialize:academic-demo -- --mode=apply @common @evidenceMode `
+  --empty-state-initialization-authorized-confirmed
+$initializerApplyExitCode = $LASTEXITCODE
+if ($initializerApplyExitCode -ne 0) { throw 'Apply failed; stop and inspect the target read-only.' }
+```
+
+The initializer rejects a wrong target/database, missing confirmations,
+unverified backup evidence, nonempty or incompatible state, and failed
+transaction/readiness checks. Dry-run performs no DDL or document writes.
+Apply calls the existing guarded identity bootstrap, counter initializer and
+housing migration in order, then verifies transaction, all current required
+indexes, counters, canonical housing and identity readiness before returning
+success. It creates the canonical H01 `Harbor Hostel`, but no Students,
+accounts, academic sessions, fee structures, or other sample records. Create
+fictional users and demo data only through approved application workflows
+after readiness. Encrypted-backup mode is restartable only from its recognized
+phase boundaries. Empty-state evidence mode is first-initialization only: it
+rechecks the evidence checksum, live topology and zero-collection inventory
+immediately before the first mutation. If interrupted, the now-populated
+target fails the empty-inventory check; the evidence cannot authorize resume.
+Keep traffic disabled and obtain a separate read-only recovery review. Existing
+local target allowlists and empty-bootstrap restrictions are unchanged.
+
+Atlas access review: the initializer and readiness path use database-scoped
+`readWrite` capabilities for collection/index inspection and creation, CRUD,
+and transactions. The Atlas topology check uses `hello` plus the driver
+topology view; it does not request cluster-wide `replSetGetStatus`. The
+identity utility contains an obsolete-index removal branch, but an empty
+inventory has no application collection or obsolete index, so that branch is
+not part of this initialization path. A database user scoped only to
+`hms_academic_demo` with Atlas `readWrite` is sufficient for the described
+operations; no project-wide or cluster-administrator database role is
+required. Confirm the Atlas user is actually assigned that database role in
+the target project before running the dry run.
+
+Encrypted-backup mode still requires a positive-size archive, matching hash,
+successful dump/encryption/authenticated-decryption evidence and target-matched
+manifest. If an empty database cannot produce that archive, do not fabricate
+backup evidence; use only the separately selected empty-state evidence mode.
+That evidence is not a backup and cannot be used to resume partial state.
+
 ## MongoDB and startup readiness
 
 Use an authenticated, TLS-protected MongoDB replica set or sharded cluster on
