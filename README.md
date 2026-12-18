@@ -217,6 +217,14 @@ the displayed countdown locally and stops it on resolution or a terminal state.
 Urgency is green above 24 hours, amber up to 24 hours, and red up to 6 hours or
 when overdue. No database backfill or new index is required.
 
+Notices publish immediately when an authorized Admin or Warden publishes a
+draft. An optional expiry can be entered as a date and time in Pakistan time
+(Asia/Karachi). The API stores the UTC instant and requires expiry after
+publication. Readers stop seeing expired notices at the expiry instant, while
+management retains them in history. Notices without expiry remain visible under
+their existing audience rules. Countdown displays update in the browser without
+polling the API. No scheduled publishing or database migration is required.
+
 ## 10. Scope boundaries and remaining work
 
 The approved project modules are implemented; production deployment and

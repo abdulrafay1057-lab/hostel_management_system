@@ -4,7 +4,7 @@ const mongoose = require('mongoose');
 const Notice = require('../models/Notice');
 const logActivity = require('../utils/logActivity');
 const { withTransaction, sendTransactionError } = require('../utils/transactions');
-const { noticeVisibleTo, validateNoticeContent, validateNoticeTransition } = require('../utils/noticeLifecycle');
+const { noticeVisibleTo, validateNoticeContent, validateNoticeExpiry, validateNoticeTransition } = require('../utils/noticeLifecycle');
 
 const MANAGERS = Object.freeze(['admin', 'warden']);
 const PAGE_MAX = 100;
@@ -99,6 +99,10 @@ const createNoticeController = (deps = {}) => {
             if (!current) throw fail('Notice not found.', 404);
             const currentActive = current.status === 'Draft' || (current.status === 'Published' && (!current.expiresAt || current.expiresAt > now()));
             if (!currentActive) throw fail('Only Draft or active Published notices may be edited.', 409);
+            if (current.status === 'Published') {
+                validateNoticeExpiry(content.expiresAt, current.publishedAt);
+                if (content.expiresAt && content.expiresAt <= now()) throw fail('Expiry must be in the future.');
+            }
             const updated = await Model.findOneAndUpdate({ _id: id, status: current.status, updatedAt: current.updatedAt }, {
                 $set: { ...content, updatedBy: req.user._id }
             }, { new: true, runValidators: true, session });

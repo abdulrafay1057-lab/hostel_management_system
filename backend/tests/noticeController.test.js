@@ -62,3 +62,23 @@ test('required Activity failure aborts draft creation transaction', async () => 
     assert.equal(res.statusCode, 500);
     assert.equal(committed.length, 0);
 });
+
+test('published edits cannot expire before publication or reactivate expired notices', async () => {
+    const now = new Date('2027-01-01T12:00:00Z');
+    const current = { _id: id(), status: 'Published', publishedAt: new Date('2027-01-01T10:00:00Z'), expiresAt: new Date('2027-01-01T14:00:00Z') };
+    let writes = 0;
+    const controller = createNoticeController({ Notice: {
+        findById: () => ({ session: async () => current }),
+        findOneAndUpdate: async () => { writes += 1; }
+    }, now: () => now, withTransaction: async (work) => work({}) });
+    const request = { params: { id: String(current._id) }, user: { _id: id(), role: 'warden' },
+        body: { title: 'Notice', body: 'Details', category: 'General', expiresAt: '2027-01-01T10:00:00Z' } };
+    const invalid = response();
+    await controller.edit(request, invalid);
+    assert.equal(invalid.statusCode, 400);
+    current.expiresAt = now;
+    const expired = response();
+    await controller.edit({ ...request, body: { ...request.body, expiresAt: null } }, expired);
+    assert.equal(expired.statusCode, 409);
+    assert.equal(writes, 0);
+});

@@ -1,18 +1,13 @@
 import type { AuthUserRole, Complaint, ComplaintStatus } from './api'
+import { countdown } from './countdown.ts'
 
 export const complaintDeadline = (complaint: Pick<Complaint, 'status' | 'resolutionDueAt' | 'resolvedAt' | 'cancelledAt' | 'closedAt' | 'rejectedAt'>, now: number) => {
   if (!complaint.resolutionDueAt) return null
-  const due = Date.parse(complaint.resolutionDueAt)
-  if (!Number.isFinite(due) || !Number.isFinite(now)) return null
+  const remaining = countdown(complaint.resolutionDueAt, now)
+  if (!remaining) return null
   const stopped = ['Resolved', 'Closed', 'Cancelled', 'Rejected'].includes(complaint.status)
-  const end = stopped ? Date.parse(complaint.resolvedAt || complaint.closedAt || complaint.cancelledAt || complaint.rejectedAt || '') : now
   if (stopped) return { label: complaint.status === 'Resolved' || complaint.status === 'Closed' ? 'Resolved' : complaint.status, tone: 'green' as const, stopped: true }
-  const seconds = Math.ceil((due - (Number.isFinite(end) ? end : now)) / 1000)
-  if (seconds <= 0) return { label: 'Overdue', tone: 'red' as const, stopped: false }
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor(seconds % 86400 / 3600)
-  const minutes = Math.floor(seconds % 3600 / 60)
-  return { label: `${days}d ${hours}h ${minutes}m ${seconds % 60}s`, tone: seconds <= 21600 ? 'red' as const : seconds <= 86400 ? 'amber' as const : 'green' as const, stopped: false }
+  return { label: remaining.expired ? 'Overdue' : remaining.label, tone: remaining.tone, stopped: false }
 }
 
 export const COMPLAINT_CATEGORIES = [
