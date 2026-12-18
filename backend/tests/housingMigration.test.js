@@ -14,6 +14,7 @@ const {
     LEGACY_DATA_COLLECTIONS,
     ORIGINAL_INDEXES,
     COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
+    COMPLETED_INDEX_SERVICE_REQUIREMENTS,
     MigrationSafetyError,
     assertOnlyPlannedIndexesAdded,
     classifyInventory,
@@ -125,7 +126,7 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
                 listIndexes: () => ({ toArray: async () => indexes.get(name) || [] }),
                 createIndex: async (keys, options) => {
                     writeAttempts.push({ kind: 'index', collection: name, keys, options });
-                    if (!legacyNames.has(name)) indexes.set(name, [{ key: { _id: 1 }, name: '_id_', unique: true }]);
+                    if (!legacyNames.has(name)) indexes.set(name, [{ v: 2, key: { _id: 1 }, name: '_id_' }]);
                     legacyNames.add(name);
                     if (!docs.has(name)) docs.set(name, []);
                     if (!indexes.has(name)) indexes.set(name, []);
@@ -385,6 +386,53 @@ test('completed-state identity preflight tolerates only the two pending AuthSess
     }), /consistency verification found 1 issue/);
 });
 
+test('completed-state preflight accepts only exact service index names and collections', async () => {
+    assert.equal(COMPLETED_INDEX_SERVICE_REQUIREMENTS.length, 4);
+    const missing = COMPLETED_INDEX_SERVICE_REQUIREMENTS.map((item) => ({
+        label: `${item.model}.${Object.keys(item.keys).join('+')}`,
+        collection: item.model === 'HostelService' ? 'hostelservices' : 'servicerequests'
+    }));
+    const deps = {
+        db: {}, indexInspector: async () => ({ missing, obsolete: [] }),
+        inventoryLoader: async () => ({ metadata: [{ _id: 'canonical-identity-v1', version: 1, state: 'complete' }] }),
+        inventoryAnalyzer: () => ({ conflicts: [] })
+    };
+    assert.equal((await verifyCompletedStateIdentityReadiness(deps)).ready, true);
+    await assert.rejects(verifyCompletedStateIdentityReadiness({
+        ...deps, indexInspector: async () => ({ missing: [{ ...missing[0], collection: 'users' }], obsolete: [] })
+    }), /unexpected missing indexes/);
+});
+
+test('completed-state service index additions require exact namespaces and preserve other indexes', async () => {
+    const authorization = makeCompletedIndexAuthorization();
+    try {
+        const harness = makeCompletedIndexHarness();
+        for (const item of COMPLETED_INDEX_SERVICE_REQUIREMENTS) {
+            const name = harness.models[item.model].collection.collectionName;
+            harness.collections.delete(name);
+            harness.docs.delete(name);
+            harness.indexes.delete(name);
+        }
+        const args = {
+            connection: harness.connection, models: harness.models, targetName: 'demo_v2',
+            uri: 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs',
+            env: authorization.env, confirmations: authorization.confirmations,
+            completedIdentityReadinessVerifier: async () => true, identityReadinessVerifier: async () => true
+        };
+        const dry = await runMigration({ ...args, mode: 'completed-index-dry-run' });
+        assert.equal(dry.indexesToCreate.length, 6);
+        assert.deepEqual(harness.writeAttempts, []);
+        const result = await runMigration({ ...args, mode: 'completed-index-apply' });
+        assert.equal(result.indexesCreated.length, 6);
+        assert.equal(result.documentFingerprintBefore, result.documentFingerprintAfter);
+        const names = Object.fromEntries(Object.entries(harness.models).map(([key, model]) => [key, model.collection.collectionName]));
+        assert.throws(() => assertOnlyPlannedIndexesAdded({
+            before: new Map(), after: new Map([['wrong', [compatibleIndex(COMPLETED_INDEX_SERVICE_REQUIREMENTS[0])]]]),
+            planned: COMPLETED_INDEX_SERVICE_REQUIREMENTS, names
+        }), /outside the authorized collections/);
+    } finally { authorization.cleanup(); }
+});
+
 test('completed-state postflight permits only MongoDB automatic _id_ plus the planned AuthSession indexes', () => {
     const automaticId = { name: '_id_', key: { _id: 1 }, unique: true };
     const plannedIndexes = COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS.map(compatibleIndex);
@@ -402,6 +450,33 @@ test('completed-state postflight permits only MongoDB automatic _id_ plus the pl
         }]]]),
         planned: COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
         authSessionCollectionName: 'test_authsession'
+    }), /unplanned or incompatible index/);
+});
+
+test('completed-state postflight accepts implicit _id uniqueness only on newly created approved service collections', () => {
+    const planned = COMPLETED_INDEX_SERVICE_REQUIREMENTS;
+    const names = { HostelService: 'hostelservices', ServiceRequest: 'servicerequests' };
+    const automaticId = { v: 2, name: '_id_', key: { _id: 1 } };
+    const after = new Map(Object.entries(names).map(([model, name]) => [
+        name, [automaticId, ...planned.filter((item) => item.model === model).map(compatibleIndex)]
+    ]));
+    assert.doesNotThrow(() => assertOnlyPlannedIndexesAdded({ before: new Map(), after, planned, names }));
+    for (const invalid of [
+        { ...automaticId, unique: false },
+        { ...automaticId, sparse: true },
+        { ...automaticId, hidden: true },
+        { ...automaticId, expireAfterSeconds: 10 },
+        { ...automaticId, partialFilterExpression: { active: true } },
+        { ...automaticId, key: { _id: -1 } },
+        { ...automaticId, name: 'unexpected' }
+    ]) {
+        const changed = new Map(after);
+        changed.set('hostelservices', [invalid, ...after.get('hostelservices').slice(1)]);
+        assert.throws(() => assertOnlyPlannedIndexesAdded({ before: new Map(), after: changed, planned, names }),
+            /unplanned or incompatible index/);
+    }
+    assert.throws(() => assertOnlyPlannedIndexesAdded({
+        before: new Map([['hostelservices', []]]), after, planned, names
     }), /unplanned or incompatible index/);
 });
 

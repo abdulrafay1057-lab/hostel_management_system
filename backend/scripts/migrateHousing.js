@@ -92,6 +92,8 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
     || requirement.model === 'FeeStructure' || requirement.model === 'FeeLiability'
 )));
 const COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS = Object.freeze(HOUSING_INDEXES.filter((item) => item.model === 'AuthSession'));
+const COMPLETED_INDEX_SERVICE_REQUIREMENTS = Object.freeze(HOUSING_INDEXES.filter((item) => ['HostelService', 'ServiceRequest'].includes(item.model)));
+const COMPLETED_INDEX_REQUIREMENTS = Object.freeze([...COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS, ...COMPLETED_INDEX_SERVICE_REQUIREMENTS]);
 const ORIGINAL_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => !HOUSING_INDEXES.includes(requirement)));
 const COLLECTION_NAMES = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_MODELS).map(([name, model]) => [name, model.collection.collectionName])));
 const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'HostelService', 'ServiceRequest']);
@@ -654,7 +656,7 @@ const assertCompletedStatePreflight = (preflight) => {
     if (preflight.classification.state !== 'complete') {
         throw safetyError('Completed-state index preparation requires fully consistent canonical housing; legacy or partial state is not modified.');
     }
-    const unexpected = preflight.indexPlan.create.filter((requirement) => !COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS.includes(requirement));
+    const unexpected = preflight.indexPlan.create.filter((requirement) => !COMPLETED_INDEX_REQUIREMENTS.includes(requirement));
     if (unexpected.length) {
         throw safetyError(`Unexpected migration work is planned (${unexpected.map((item) => `${item.model}.${Object.keys(item.keys).join('+')}`).join(', ')}); no indexes or collections were created.`);
     }
@@ -667,18 +669,17 @@ const verifyCompletedStateIdentityReadiness = async ({
     inventoryLoader = loadIdentityInventory,
     inventoryAnalyzer = analyzeIdentityInventory
 } = {}) => {
-    // This preparation is specifically intended to add the two AuthSession
-    // indexes, so preflight must validate identity data without requiring those
+    // Preparation may add only AuthSession and Hostel Services indexes.
+    // Preflight must validate identity data without requiring those
     // same indexes to exist already. Normal startup and the post-apply check
     // continue to use verifyIdentityDatabaseReadiness, which requires all of
     // them.
     const indexState = await indexInspector(db, models, { allowEmptyBootstrap: true });
-    const expectedMissing = new Set([
-        'AuthSession.sessionIdHash',
-        'AuthSession.userId+revokedAt+lastActivityAt'
-    ]);
+    const expectedMissing = new Map(COMPLETED_INDEX_REQUIREMENTS.map((item) => [
+        `${item.model}.${Object.keys(item.keys).join('+')}`, COLLECTION_NAMES[item.model]
+    ]));
     const unexpectedMissing = indexState.missing.filter((item) => (
-        !expectedMissing.has(item.label) || item.collection !== 'authsessions'
+        expectedMissing.get(item.label) !== item.collection
     ));
     if (unexpectedMissing.length) {
         throw safetyError(`Completed-state identity preflight found unexpected missing indexes (${unexpectedMissing.map((item) => item.label).join(', ')}).`);
@@ -701,13 +702,14 @@ const verifyCompletedStateIdentityReadiness = async ({
     return Object.freeze({ ready: true, missingAuthSessionIndexes: indexState.missing.map((item) => item.label) });
 };
 
-const assertOnlyPlannedIndexesAdded = ({ before, after, planned, authSessionCollectionName }) => {
+const assertOnlyPlannedIndexesAdded = ({ before, after, planned, authSessionCollectionName, names = { AuthSession: authSessionCollectionName } }) => {
+    const authorizedNames = new Set(planned.map((item) => names[item.model]).filter(Boolean));
     const beforeNames = new Set(before.keys());
     const afterNames = new Set(after.keys());
     const removedCollections = [...beforeNames].filter((name) => !afterNames.has(name));
-    const unexpectedCollections = [...afterNames].filter((name) => !beforeNames.has(name) && name !== authSessionCollectionName);
+    const unexpectedCollections = [...afterNames].filter((name) => !beforeNames.has(name) && !authorizedNames.has(name));
     if (removedCollections.length || unexpectedCollections.length) {
-        throw safetyError('The physical collection inventory changed outside the authorized AuthSession index namespace. Inspect the database read-only.');
+        throw safetyError('The physical collection inventory changed outside the authorized collections. Inspect the database read-only.');
     }
     const expectedNewIndexes = [...planned];
     let addedCount = 0;
@@ -721,15 +723,19 @@ const assertOnlyPlannedIndexesAdded = ({ before, after, planned, authSessionColl
             throw safetyError('An existing physical index was changed or removed; inspect the database read-only.');
         }
         const additions = current.filter((index) => !priorSignatures.has(signature(index)));
-        if (name !== authSessionCollectionName && additions.length) {
-            throw safetyError('An index was added outside the authorized AuthSession collection. Inspect the database read-only.');
+        if (!authorizedNames.has(name) && additions.length) {
+            throw safetyError('An index was added outside the authorized collections. Inspect the database read-only.');
         }
         for (const definition of additions) {
-            const matchIndex = expectedNewIndexes.findIndex((requirement) => hasRequiredIndex([definition], requirement));
-            const isExpectedAutomaticIdIndex = name === authSessionCollectionName
-                && !beforeNames.has(authSessionCollectionName)
+            const matchIndex = expectedNewIndexes.findIndex((requirement) => names[requirement.model] === name && hasRequiredIndex([definition], requirement));
+            const isExpectedAutomaticIdIndex = authorizedNames.has(name)
+                && !beforeNames.has(name)
                 && definition.name === '_id_'
-                && hasRequiredIndex([definition], { keys: { _id: 1 }, unique: true, sparse: false });
+                // MongoDB enforces _id uniqueness implicitly and may omit
+                // the unique option from listIndexes().
+                && (definition.unique === undefined || definition.unique === true)
+                && !definition.hidden
+                && hasRequiredIndex([{ ...definition, unique: true }], { keys: { _id: 1 }, unique: true, sparse: false });
             if (matchIndex < 0 && !isExpectedAutomaticIdIndex) {
                 throw safetyError('An unplanned or incompatible index appeared during completed-state preparation.');
             }
@@ -771,8 +777,7 @@ const runCompletedStateIndexPreparation = async ({
     for (const requirement of plan) {
         const collectionName = preflight.names[requirement.model];
         try {
-            // createIndex is the only DDL command; MongoDB creates an absent
-            // empty AuthSession namespace as part of this required index operation.
+            // createIndex also creates an absent service or session namespace.
             await db.collection(collectionName).createIndex(requirement.keys, indexOptions(requirement));
         } catch {
             throw safetyError(`Additive completed-state index creation failed for ${requirement.model}.${Object.keys(requirement.keys).join('+')}; no existing index was dropped or replaced. Reinspect state before retrying.`);
@@ -793,7 +798,7 @@ const runCompletedStateIndexPreparation = async ({
         before: physicalIndexesBefore,
         after: physicalIndexesAfter,
         planned: plan,
-        authSessionCollectionName: preflight.names.AuthSession
+        names: preflight.names
     });
     if (JSON.stringify(preflight.inventory.counterReadiness) !== JSON.stringify(finalPreflight.inventory.counterReadiness)
         || preflight.inventory.fingerprint !== finalPreflight.inventory.fingerprint) {
@@ -1112,6 +1117,8 @@ module.exports = {
     ORIGINAL_INDEXES,
     TARGETS,
     COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
+    COMPLETED_INDEX_SERVICE_REQUIREMENTS,
+    COMPLETED_INDEX_REQUIREMENTS,
     COMPLETED_INDEX_CONFIRMATION,
     COMPLETED_INDEX_MODES,
     MigrationSafetyError,
