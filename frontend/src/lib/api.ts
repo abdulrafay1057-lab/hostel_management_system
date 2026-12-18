@@ -414,7 +414,7 @@ function parseAuthUser(value: unknown): AuthUser {
     name: user.name,
     email: user.email,
     role: user.role,
-    institutionalPosition: isInstitutionalPosition(user.institutionalPosition) ? user.institutionalPosition : null,
+    ...(user.institutionalPosition !== undefined ? { institutionalPosition: isInstitutionalPosition(user.institutionalPosition) ? user.institutionalPosition : null } : {}),
     ...(typeof user.studentId === 'string' ? { studentId: user.studentId } : {}),
   }
 }

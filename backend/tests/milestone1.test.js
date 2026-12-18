@@ -203,7 +203,8 @@ const completeIndexCollections = () => ({
     HostelService: indexCollection([{ key: { hostelId: 1, availability: 1, category: 1, _id: 1 } }]),
     ServiceRequest: indexCollection([
         { key: { studentId: 1, createdAt: -1, _id: -1 } },
-        { key: { serviceId: 1, status: 1, createdAt: -1, _id: -1 } }
+        { key: { serviceId: 1, status: 1, createdAt: -1, _id: -1 } },
+        { key: { studentId: 1, serviceId: 1 }, unique: true, partialFilterExpression: { status: { $in: ['Pending', 'Approved', 'In Progress'] } } }
     ]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
@@ -478,7 +479,7 @@ test('/auth/me includes only the linked Student document ID for Student accounts
         const res = responseHarness();
         await authController.me({ user: { id: String(userId) } }, res);
         assert.equal(res.statusCode, 200);
-        assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'name', 'role', 'studentId']);
+        assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'institutionalPosition', 'name', 'role', 'studentId']);
         assert.equal(res.body.user.studentId, String(studentId));
         assert.equal(res.body.user.role, 'student');
     } finally {
@@ -498,7 +499,7 @@ test('/auth/me preserves Admin and Staff user fields without adding studentId', 
             const res = responseHarness();
             await authController.me({ user: { id: 'user-id' } }, res);
             assert.equal(res.statusCode, 200);
-            assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'name', 'role']);
+            assert.deepEqual(Object.keys(res.body.user).sort(), ['_id', 'email', 'institutionalPosition', 'name', 'role']);
             assert.equal(res.body.user.role, role);
         }
     } finally {
@@ -786,7 +787,7 @@ test('registration code hash and student-link schema constraints are unique', ()
     assert.equal(User.schema.path('studentId').options.sparse, true);
 });
 
-test('index readiness accepts all thirty-five required index definitions without creating indexes', async () => {
+test('index readiness accepts all thirty-nine required index definitions without creating indexes', async () => {
     let createIndexCalls = 0;
     const collections = completeIndexCollections();
     for (const collection of Object.values(collections)) {
@@ -3099,7 +3100,7 @@ test('admin can create an explicitly selected institutional role with a hashed p
         assert.equal(await verifyPassword('secure-passphrase-2026', inserted.passwordHash), true);
         assert.deepEqual(body.data, {
             _id: String(id), name: 'New Warden', email: 'new.staff@example.com', role: 'warden',
-            isActive: true, createdAt: '2025-01-01T00:00:00.000Z'
+            institutionalPosition: null, isActive: true, createdAt: '2025-01-01T00:00:00.000Z'
         });
         assert.equal(JSON.stringify(body).includes('passwordHash'), false);
         assert.equal(JSON.stringify(body).includes('secure-passphrase-2026'), false);

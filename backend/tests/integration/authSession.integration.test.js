@@ -19,7 +19,7 @@ test('real MongoDB session-backed authentication lifecycle and guards', { timeou
         const activitiesBefore = await models.Activity.find({}).sort({ _id: 1 }).lean();
         const indexes = await verifyRequiredIndexes(db);
         assert.equal(indexes.ready, true);
-        assert.equal(indexes.available.length, 35);
+        assert.equal(indexes.available.length, 39);
         const sessionIndexes = await db.collection('authsessions').listIndexes().toArray();
         const hashIndex = sessionIndexes.find((index) => JSON.stringify(index.key) === JSON.stringify({ sessionIdHash: 1 }));
         const activityIndex = sessionIndexes.find((index) => JSON.stringify(index.key) === JSON.stringify({ userId: 1, revokedAt: 1, lastActivityAt: -1 }));
