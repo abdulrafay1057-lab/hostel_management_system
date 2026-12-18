@@ -17,7 +17,7 @@ const identityReadiness = require('../config/identityReadiness');
 identityReadiness.assertIdentityReady = () => true;
 const identityClaims = require('../utils/identityClaims');
 const authController = require('../controllers/authController');
-const { verifyToken } = require('../utils/auth');
+const { signToken, verifyToken } = require('../utils/auth');
 const {
     ABSOLUTE_EXPIRY_SECONDS, INACTIVITY_TIMEOUT_MS, createAuthenticatedSession,
     hashSessionIdentifier, revokeCurrentSession, revokeUserSessions, touchActiveSession
@@ -30,7 +30,7 @@ const tokenRequest = (token) => ({ headers: { authorization: `Bearer ${token}` }
 const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });
 
 test('AuthSession stores only a hashed random identifier and declares guarded indexes', async () => {
-    const now = new Date('2026-12-11T00:00:00.000Z');
+    const now = new Date();
     const user = { _id: objectId(), name: 'Session Owner', email: 'private@example.test', role: 'student' };
     let stored;
     let activity;
@@ -57,6 +57,13 @@ test('AuthSession stores only a hashed random identifier and declares guarded in
     assert.ok(requirements.every((requirement) => hasRequiredIndex(indexes.map(([keys, options]) => ({ key: keys, ...options })), requirement)));
     assert.equal(AuthSession.schema.options.autoIndex, false);
     assert.equal(AuthSession.schema.options.autoCreate, false);
+});
+
+test('expired JWTs are rejected at the absolute expiry boundary', () => {
+    const expiry = Math.floor(Date.now() / 1000) * 1000;
+    const token = signToken({ id: String(objectId()), sid: 'A'.repeat(43) }, ABSOLUTE_EXPIRY_SECONDS,
+        expiry - ABSOLUTE_EXPIRY_SECONDS * 1000);
+    assert.equal(verifyToken(token), null);
 });
 
 test('startup refuses to listen until both AuthSession indexes are physically present', async () => {

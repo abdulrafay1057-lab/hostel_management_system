@@ -10,6 +10,7 @@ const { sendTransactionError, withTransaction } = require('../utils/transactions
 const identityClaims = require('../utils/identityClaims');
 const { normalizeEmailKey } = require('../utils/canonicalIdentity');
 const { assertIdentityReady: defaultAssertIdentityReady } = require('../config/identityReadiness');
+const { INSTITUTIONAL_POSITIONS, POSITION_ROLES, canHavePosition, validPosition, positionForUser } = require('../utils/institutionalPositions');
 
 const PROVISIONABLE_ROLES = Object.freeze(['warden', 'office_staff', 'security_staff', 'university_management']);
 const MANAGED_STAFF_ROLES = Object.freeze([...PROVISIONABLE_ROLES, 'staff']);
@@ -19,6 +20,7 @@ const accountView = (user) => ({
     name: user.name,
     email: user.email,
     role: user.role,
+    institutionalPosition: positionForUser(user),
     isActive: user.isActive !== false,
     createdAt: user.createdAt
 });
@@ -40,7 +42,7 @@ const createAccountController = ({
         if (denyUnlessRole(req, res, 'admin')) return;
         try { assertIdentityReady(); } catch (error) { return sendTransactionError(res, error, 'Unable to create the institutional staff account.'); }
         const body = req.body;
-        const allowed = ['name', 'email', 'password', 'role'];
+        const allowed = ['name', 'email', 'password', 'role', 'institutionalPosition'];
         if (!isPlainObject(body) || Object.keys(body).some((key) => !allowed.includes(key))) {
             return res.status(400).json({ success: false, message: 'Account details contain unsupported fields.' });
         }
@@ -59,6 +61,10 @@ const createAccountController = ({
         if (typeof role !== 'string' || !PROVISIONABLE_ROLES.includes(role)) {
             return res.status(400).json({ success: false, message: 'A supported institutional staff role is required.' });
         }
+        if (body.institutionalPosition !== undefined && (!validPosition(body.institutionalPosition)
+            || (body.institutionalPosition !== null && !canHavePosition(role)))) {
+            return res.status(400).json({ success: false, message: 'This institutional position is not valid for the account role.' });
+        }
         if (typeof password !== 'string' || !isNewPasswordValid(password)) {
             return res.status(400).json({ success: false, message: 'Password must contain 15 to 128 characters.' });
         }
@@ -72,6 +78,7 @@ const createAccountController = ({
                     email,
                     passwordHash,
                     role,
+                    ...(body.institutionalPosition != null ? { institutionalPosition: body.institutionalPosition } : {}),
                     isActive: true
                 }], { session });
                 await claims.acquireIndependentUserEmailClaim({ userId: created._id, email, actorId: req.user._id, session });
@@ -100,13 +107,52 @@ const createAccountController = ({
     const listStaffAccounts = async (req, res) => {
         if (denyUnlessRole(req, res, 'admin')) return;
         try {
-            const users = await UserModel.find({ role: { $in: MANAGED_STAFF_ROLES } })
-                .select('_id name email role isActive createdAt')
+            const { role, institutionalPosition } = req.query || {};
+            if ((role !== undefined && ![...MANAGED_STAFF_ROLES, 'admin'].includes(role))
+                || (institutionalPosition !== undefined && !INSTITUTIONAL_POSITIONS.includes(institutionalPosition))) {
+                return res.status(400).json({ success: false, message: 'Invalid account filter.' });
+            }
+            const filter = { role: role || { $in: MANAGED_STAFF_ROLES } };
+            if (institutionalPosition !== undefined) filter.institutionalPosition = institutionalPosition;
+            const users = await UserModel.find(filter)
+                .select('_id name email role institutionalPosition isActive createdAt')
                 .sort({ name: 1, _id: 1 });
             return res.status(200).json({ success: true, data: users.map(accountView) });
         } catch {
             return res.status(500).json({ success: false, message: 'Unable to retrieve institutional staff accounts.' });
         }
+    };
+
+    const updateInstitutionalPosition = async (req, res) => {
+        if (denyUnlessRole(req, res, 'admin')) return;
+        try { assertIdentityReady(); } catch (error) { return sendTransactionError(res, error, 'Unable to update the institutional position.'); }
+        const id = req.params?.id;
+        const body = req.body;
+        if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id) || !isPlainObject(body)
+            || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'institutionalPosition') || !validPosition(body.institutionalPosition)) {
+            return res.status(400).json({ success: false, message: 'A valid account ID and institutional position or null are required.' });
+        }
+        try {
+            const updated = await transaction(async (session) => {
+                const current = await UserModel.findOne({ _id: id, role: { $in: POSITION_ROLES } }).session(session);
+                if (!current) throw Object.assign(new Error('Eligible institutional account not found.'), { status: 404 });
+                const previous = current.institutionalPosition ?? null;
+                if (previous === body.institutionalPosition) return current;
+                const changed = await UserModel.findOneAndUpdate({
+                    _id: id, role: current.role, institutionalPosition: previous
+                }, { $set: { institutionalPosition: body.institutionalPosition } }, {
+                    new: true, runValidators: true, session
+                }).select('_id name email role institutionalPosition isActive createdAt');
+                if (!changed) throw Object.assign(new Error('Account position changed concurrently. Refresh and retry.'), { status: 409 });
+                await activityLogger('Institutional position changed', 'brand', {
+                    session, required: true, actor: req.user, action: 'institutional_account.position',
+                    resourceType: 'user', resourceId: changed._id,
+                    verificationDescription: `Position: ${previous || 'None'} → ${body.institutionalPosition || 'None'}`
+                });
+                return changed;
+            });
+            return res.json({ success: true, data: accountView(updated) });
+        } catch (error) { return sendTransactionError(res, error, 'Unable to update the institutional position.'); }
     };
 
     const disableStaffAccount = async (req, res) => {
@@ -129,7 +175,7 @@ const createAccountController = ({
                     { _id: id, role: { $in: MANAGED_STAFF_ROLES }, isActive: { $ne: false } },
                     { $set: { isActive: false }, $inc: { authSessionFence: 1 } },
                     { new: true, runValidators: true, session }
-                ).select('_id name email role isActive createdAt');
+                ).select('_id name email role institutionalPosition isActive createdAt');
                 if (!updated) throw Object.assign(new Error('Institutional staff account not found.'), { status: 404 });
                 await AuthSessionModel.updateMany({ userId: updated._id, revokedAt: null }, {
                     $set: { revokedAt: new Date(), revocationReason: 'account_disabled' }
@@ -150,7 +196,7 @@ const createAccountController = ({
         }
     };
 
-    return { createStaffAccount, disableStaffAccount, listStaffAccounts };
+    return { createStaffAccount, disableStaffAccount, listStaffAccounts, updateInstitutionalPosition };
 };
 
 module.exports = {

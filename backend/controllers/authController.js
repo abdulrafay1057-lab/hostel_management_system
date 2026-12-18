@@ -12,6 +12,7 @@ const { normalizeEmailKey } = require('../utils/canonicalIdentity');
 const { assertIdentityReady } = require('../config/identityReadiness');
 const { withTransaction } = require('../utils/transactions');
 const { createAuthenticatedSession, revokeCurrentSession } = require('../utils/authSessions');
+const { positionForUser } = require('../utils/institutionalPositions');
 
 const registrationError = (status, message) => Object.assign(new Error(message), { status });
 const transactionUnavailable = (error) => Boolean(error && (
@@ -25,7 +26,8 @@ const publicUser = (u) => {
         _id: u._id,
         name: u.name,
         email: u.email,
-        role: u.role
+        role: u.role,
+        institutionalPosition: positionForUser(u)
     };
     if (u.role === 'student' && u.studentId && mongoose.Types.ObjectId.isValid(u.studentId)) {
         result.studentId = String(u.studentId);
