@@ -30,7 +30,8 @@
     "migrate:identity": "node backend/scripts/migrateIdentity.js",
     "seed:dev": "node backend/seed.js",
     "provision:admin": "node backend/provisionAdmin.js",
-    "initialize:academic-demo": "node backend/scripts/initializeAcademicDemo.js"
+    "initialize:academic-demo": "node backend/scripts/initializeAcademicDemo.js",
+    "prepare:academic-demo:service-indexes": "node backend/scripts/prepareAcademicDemoServiceIndexes.js"
   },
   "repository": {
     "type": "git",

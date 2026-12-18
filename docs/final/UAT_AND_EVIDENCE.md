@@ -1,5 +1,12 @@
 # UAT and verification evidence
 
+For J.5.1, the owner confirmed local browser acceptance of the supervisor
+enhancements. This evidence is owner-reported. J.4.1/J.4.2 automated results
+and J.4.3 local readiness are separate from hosted acceptance. Hosted
+supervisor browser acceptance, populated-cloud restore verification and
+restricted Atlas ingress remain outstanding. See
+[supervisor deployment preparation](../SUPERVISOR_DEPLOYMENT.md).
+
 This record distinguishes automated evidence, historical reports, and
 owner-reported acceptance. No browser, database, or test suite was run for
 documentation Task I.3.
