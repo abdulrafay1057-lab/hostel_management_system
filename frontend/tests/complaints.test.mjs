@@ -3,11 +3,21 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { complaintsApi, setToken } from '../src/lib/api.ts'
 import { navigationForRole, routeAccess } from '../src/lib/router.ts'
-import { canManageComplaints, canViewComplaints, complaintActions, createComplaintActionGate, validateComplaintDraft } from '../src/lib/complaints.ts'
+import { canManageComplaints, canViewComplaints, complaintActions, complaintDeadline, createComplaintActionGate, validateComplaintDraft } from '../src/lib/complaints.ts'
 
 const storage = new Map()
 globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) }
 const id = '0123456789abcdef01234567'
+test('deadline countdown handles urgency, expiry, legacy and terminal states', () => {
+  const now = Date.parse('2026-12-18T00:00:00Z')
+  const due = (ms) => new Date(now + ms).toISOString()
+  assert.equal(complaintDeadline({ status: 'Submitted' }, now), null)
+  assert.deepEqual(complaintDeadline({ status: 'Awaiting Student', resolutionDueAt: due(90061000) }, now), { label: '1d 1h 1m 1s', tone: 'green', stopped: false })
+  assert.equal(complaintDeadline({ status: 'In Progress', resolutionDueAt: due(86400000) }, now).tone, 'amber')
+  assert.equal(complaintDeadline({ status: 'Submitted', resolutionDueAt: due(21600000) }, now).tone, 'red')
+  assert.equal(complaintDeadline({ status: 'Submitted', resolutionDueAt: due(0) }, now).label, 'Overdue')
+  assert.deepEqual(complaintDeadline({ status: 'Resolved', resolutionDueAt: due(-1000) }, now), { label: 'Resolved', tone: 'green', stopped: true })
+})
 const record = (overrides = {}) => ({
   _id: id, subject: 'Room door', description: 'The door does not close.', category: 'Hostel Administration', status: 'Submitted',
   createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', responses: [], statusHistory: [], resolutionHistory: [], ...overrides,

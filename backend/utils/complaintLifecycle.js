@@ -12,6 +12,8 @@ const COMPLAINT_STATUSES = Object.freeze([
 const COMPLAINT_FIELD_LIMITS = Object.freeze({ subject: 160, description: 10_000, location: 240, response: 4_000, internalNote: 4_000, reason: 1_000, resolutionNotes: 4_000 });
 const COMPLAINT_HISTORY_LIMITS = Object.freeze({ statusHistory: 100, assignmentHistory: 100, responses: 500, internalNotes: 500, resolutionHistory: 100 });
 const MANAGEMENT_ROLES = Object.freeze(['admin', 'warden']);
+const DEFAULT_COMPLAINT_DEADLINE_HOURS = 48;
+const COMPLAINT_DEADLINE_HISTORY_LIMIT = 100;
 const complaintError = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const plainText = (value, field, max, { optional = false } = {}) => {
@@ -42,18 +44,42 @@ const normalizeId = (value, field) => {
     return value;
 };
 
+const complaintDeadlineHours = (value = process.env.COMPLAINT_DEADLINE_HOURS) => {
+    if (value === undefined || value === '') return DEFAULT_COMPLAINT_DEADLINE_HOURS;
+    if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 8760) {
+        throw complaintError('Complaint deadline hours must be an integer from 1 to 8760.', 500);
+    }
+    return Number(value);
+};
+
+const buildComplaintDeadlineExtension = ({ complaint, actorId, actorRole, dueAt, reason, now = new Date() } = {}) => {
+    if (!complaint) throw complaintError('Complaint not found.', 404);
+    requireActor(actorId, actorRole);
+    if (!MANAGEMENT_ROLES.includes(actorRole)) throw complaintError('Only Admin or Warden may extend deadlines.', 403);
+    if (!['Submitted', 'In Progress', 'Awaiting Student'].includes(complaint.status)) throw complaintError('Only unresolved complaints may have their deadlines extended.', 409);
+    if (!validDate(now) || !validDate(complaint.resolutionDueAt)) throw complaintError('This complaint has no recorded deadline to extend.', 409);
+    if (typeof dueAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(dueAt)) throw complaintError('A UTC deadline timestamp is required.');
+    const next = new Date(dueAt);
+    if (!validDate(next) || next.toISOString() !== (dueAt.includes('.') ? dueAt : dueAt.replace('Z', '.000Z'))
+        || next <= complaint.resolutionDueAt || next <= now) throw complaintError('The new deadline must be later than the existing deadline and current time.');
+    const explanation = plainText(reason, 'Deadline extension reason', COMPLAINT_FIELD_LIMITS.reason);
+    const entry = { previousDueAt: complaint.resolutionDueAt, dueAt: next, reason: explanation, changedBy: actorId, changedAt: now };
+    return { resolutionDueAt: next, deadlineHistory: appendBounded(complaint.deadlineHistory, entry, COMPLAINT_DEADLINE_HISTORY_LIMIT, 'Deadline'), updatedBy: actorId };
+};
+
 const validateComplaintSubmission = ({ studentId, createdBy, subject, description, category, location, now = new Date() } = {}) => {
     if (!COMPLAINT_CATEGORIES.includes(category)) throw complaintError('A valid complaint category is required.');
     if (!validDate(now)) throw complaintError('A valid submission time is required.');
     const student = normalizeId(studentId, 'Student');
     const actor = normalizeId(createdBy, 'Submitting actor');
+    const resolutionDueAt = new Date(now.getTime() + complaintDeadlineHours() * 60 * 60 * 1000);
     return Object.freeze({
         studentId: student, createdBy: actor, updatedBy: actor,
         subject: plainText(subject, 'Subject', COMPLAINT_FIELD_LIMITS.subject),
         description: plainText(description, 'Description', COMPLAINT_FIELD_LIMITS.description),
         category,
         ...(location === undefined || location === null || location === '' ? {} : { location: plainText(location, 'Location', COMPLAINT_FIELD_LIMITS.location) }),
-        status: 'Submitted',
+        status: 'Submitted', resolutionDueAt, deadlineHistory: [],
         assignmentHistory: [], responses: [], internalNotes: [], resolutionHistory: [],
         statusHistory: [historyEntry(null, 'Submitted', actor, 'student', now)]
     });
@@ -153,4 +179,4 @@ const buildComplaintInternalNote = ({ complaint, actorId, actorRole, content, no
     return { internalNotes: appendBounded(complaint.internalNotes, { authorId: actorId, authorRole: actorRole, content: plainText(content, 'Internal note', COMPLAINT_FIELD_LIMITS.internalNote), createdAt: now }, COMPLAINT_HISTORY_LIMITS.internalNotes, 'Internal note'), updatedBy: actorId };
 };
 
-module.exports = { COMPLAINT_CATEGORIES, COMPLAINT_FIELD_LIMITS, COMPLAINT_HISTORY_LIMITS, COMPLAINT_STATUSES, MANAGEMENT_ROLES, buildComplaintAssignment, buildComplaintInternalNote, buildComplaintResponse, complaintError, validateComplaintSubmission, validateComplaintTransition };
+module.exports = { COMPLAINT_CATEGORIES, COMPLAINT_FIELD_LIMITS, COMPLAINT_HISTORY_LIMITS, COMPLAINT_STATUSES, MANAGEMENT_ROLES, COMPLAINT_DEADLINE_HISTORY_LIMIT, complaintDeadlineHours, buildComplaintDeadlineExtension, buildComplaintAssignment, buildComplaintInternalNote, buildComplaintResponse, complaintError, validateComplaintSubmission, validateComplaintTransition };

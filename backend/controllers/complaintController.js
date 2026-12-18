@@ -9,7 +9,7 @@ const { denyUnlessRole } = require('../utils/accessControl');
 const { sendTransactionError, withTransaction } = require('../utils/transactions');
 const {
     COMPLAINT_CATEGORIES, COMPLAINT_STATUSES, MANAGEMENT_ROLES,
-    buildComplaintAssignment, buildComplaintInternalNote, buildComplaintResponse,
+    buildComplaintAssignment, buildComplaintDeadlineExtension, buildComplaintInternalNote, buildComplaintResponse,
     validateComplaintSubmission, validateComplaintTransition
 } = require('../utils/complaintLifecycle');
 
@@ -18,8 +18,8 @@ const MANAGERS = MANAGEMENT_ROLES;
 const ROLES = Object.freeze([...STUDENT, ...MANAGERS]);
 const PAGE_MAX = 100;
 const ID_PATTERN = /^[a-f\d]{24}$/i;
-const STUDENT_SELECT = 'subject description category location status createdAt updatedAt responses statusHistory resolutionNotes resolutionHistory rejectionReason cancellationReason reopeningReason cancelledAt closedAt resolvedAt informationRequest informationRequestedAt';
-const MANAGER_SELECT = 'studentId subject description category location status createdBy updatedBy assignedTo assignedBy assignedAt assignmentHistory responses internalNotes statusHistory resolutionHistory informationRequest informationRequestedBy informationRequestedAt resolutionNotes resolvedBy resolvedAt rejectionReason rejectedBy rejectedAt cancellationReason cancelledBy cancelledAt reopeningReason closedBy closedAt createdAt updatedAt';
+const STUDENT_SELECT = 'subject description category location status createdAt updatedAt responses statusHistory resolutionNotes resolutionHistory rejectionReason cancellationReason reopeningReason cancelledAt closedAt resolvedAt informationRequest informationRequestedAt resolutionDueAt';
+const MANAGER_SELECT = 'studentId subject description category location status createdBy updatedBy assignedTo assignedBy assignedAt assignmentHistory responses internalNotes statusHistory resolutionHistory informationRequest informationRequestedBy informationRequestedAt resolutionNotes resolvedBy resolvedAt rejectionReason rejectedBy rejectedAt cancellationReason cancelledBy cancelledAt reopeningReason closedBy closedAt createdAt updatedAt resolutionDueAt deadlineHistory';
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const idValid = (value) => typeof value === 'string' && ID_PATTERN.test(value) && mongoose.Types.ObjectId.isValid(value);
 const deny = (req, res, ...roles) => denyUnlessRole(req, res, ...roles);
@@ -35,7 +35,7 @@ const safeStudentComplaint = (record) => {
     const result = ownFields(source, [
         '_id', 'subject', 'description', 'category', 'location', 'status', 'createdAt', 'updatedAt',
         'informationRequest', 'informationRequestedAt', 'resolutionNotes', 'resolvedAt', 'rejectionReason',
-        'cancellationReason', 'cancelledAt', 'reopeningReason', 'closedAt'
+        'cancellationReason', 'cancelledAt', 'reopeningReason', 'closedAt', 'resolutionDueAt'
     ]);
     result.responses = (source.responses || []).map((entry) => ownFields(entry, ['authorRole', 'content', 'createdAt']));
     result.statusHistory = (source.statusHistory || []).map((entry) => ownFields(entry, ['fromStatus', 'toStatus', 'actorRole', 'at', 'reason', 'content', 'resolutionNotes']));
@@ -46,7 +46,7 @@ const safeManagerComplaint = (record) => {
     const source = asPlain(record) || {};
     const result = ownFields(source, [
         '_id', 'studentId', 'subject', 'description', 'category', 'location', 'status', 'createdBy', 'updatedBy',
-        'assignedTo', 'assignedBy', 'assignedAt', 'assignmentHistory', 'responses', 'internalNotes', 'statusHistory',
+        'assignedTo', 'assignedBy', 'assignedAt', 'assignmentHistory', 'responses', 'internalNotes', 'statusHistory', 'resolutionDueAt', 'deadlineHistory',
         'resolutionHistory', 'informationRequest', 'informationRequestedBy', 'informationRequestedAt', 'resolutionNotes',
         'resolvedBy', 'resolvedAt', 'rejectionReason', 'rejectedBy', 'rejectedAt', 'cancellationReason',
         'cancelledBy', 'cancelledAt', 'reopeningReason', 'closedBy', 'closedAt', 'createdAt', 'updatedAt'
@@ -249,6 +249,13 @@ const createComplaintController = (dependencies = {}) => {
         prepare: ({ current }) => buildComplaintInternalNote({ complaint: current, actorId: req.user._id, actorRole: req.user.role, content: req.body.content, now: now() })
     });
 
+    const extendDeadline = (req, res) => mutate({
+        req, res, allowedRoles: MANAGERS, allowedBody: ['dueAt', 'reason'],
+        activityAction: 'complaint.deadline_extend', activityText: 'Complaint resolution deadline extended',
+        prepare: ({ current }) => buildComplaintDeadlineExtension({ complaint: current, actorId: req.user._id,
+            actorRole: req.user.role, dueAt: req.body?.dueAt, reason: req.body?.reason, now: now() })
+    });
+
     return {
         submit, listOwn, listManaged, eligibleAssignees, detail,
         start: transition({ targetStatus: 'In Progress', activityAction: 'complaint.start', activityText: 'Complaint investigation started' }),
@@ -259,7 +266,7 @@ const createComplaintController = (dependencies = {}) => {
         reopen: transition({ targetStatus: 'In Progress', studentOnly: true, bodyKeys: ['reason'], reasonKey: 'reason', activityAction: 'complaint.reopen', activityText: 'Student reopened a resolved complaint' }),
         resolve: transition({ targetStatus: 'Resolved', bodyKeys: ['resolutionNotes'], notesKey: 'resolutionNotes', activityAction: 'complaint.resolve', activityText: 'Complaint resolved' }),
         reject: transition({ targetStatus: 'Rejected', bodyKeys: ['reason'], reasonKey: 'reason', activityAction: 'complaint.reject', activityText: 'Complaint rejected' }),
-        assign, addInternalNote
+        assign, addInternalNote, extendDeadline
     };
 };
 

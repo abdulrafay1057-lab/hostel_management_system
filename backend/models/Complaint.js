@@ -1,7 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
-const { COMPLAINT_CATEGORIES, COMPLAINT_FIELD_LIMITS, COMPLAINT_HISTORY_LIMITS, COMPLAINT_STATUSES } = require('../utils/complaintLifecycle');
+const { COMPLAINT_CATEGORIES, COMPLAINT_FIELD_LIMITS, COMPLAINT_HISTORY_LIMITS, COMPLAINT_STATUSES, COMPLAINT_DEADLINE_HISTORY_LIMIT } = require('../utils/complaintLifecycle');
 
 const objectId = (ref, options = {}) => ({ type: mongoose.Schema.Types.ObjectId, ref, ...options });
 const text = (max, options = {}) => ({
@@ -15,6 +15,11 @@ const noteSchema = new mongoose.Schema({ authorId: objectId('User', { required: 
 const statusHistorySchema = new mongoose.Schema({ fromStatus: { type: String, enum: COMPLAINT_STATUSES, default: null }, toStatus: { type: String, enum: COMPLAINT_STATUSES, required: true }, actorId: objectId('User', { required: true }), actorRole, at: { type: Date, required: true }, reason: text(COMPLAINT_FIELD_LIMITS.reason), content: text(COMPLAINT_FIELD_LIMITS.response), resolutionNotes: text(COMPLAINT_FIELD_LIMITS.resolutionNotes) }, { _id: true });
 const assignmentHistorySchema = new mongoose.Schema({ assigneeId: objectId('User', { required: true }), assignedBy: objectId('User', { required: true }), assignedAt: { type: Date, required: true } }, { _id: true });
 const resolutionHistorySchema = new mongoose.Schema({ notes: text(COMPLAINT_FIELD_LIMITS.resolutionNotes, { required: true }), resolvedBy: objectId('User', { required: true }), resolvedAt: { type: Date, required: true } }, { _id: true });
+const deadlineHistorySchema = new mongoose.Schema({
+    previousDueAt: { type: Date, required: true }, dueAt: { type: Date, required: true },
+    reason: text(COMPLAINT_FIELD_LIMITS.reason, { required: true }),
+    changedBy: objectId('User', { required: true }), changedAt: { type: Date, required: true }
+}, { _id: true });
 
 const complaintSchema = new mongoose.Schema({
     studentId: objectId('Student', { required: true, immutable: true }),
@@ -23,6 +28,9 @@ const complaintSchema = new mongoose.Schema({
     category: { type: String, enum: COMPLAINT_CATEGORIES, required: true },
     location: text(COMPLAINT_FIELD_LIMITS.location),
     status: { type: String, enum: COMPLAINT_STATUSES, required: true, default: 'Submitted' },
+    // Legacy complaints have no deadline until an explicitly approved policy assigns one.
+    resolutionDueAt: { type: Date, default: undefined },
+    deadlineHistory: { type: [deadlineHistorySchema], default: [], validate: (v) => v.length <= COMPLAINT_DEADLINE_HISTORY_LIMIT },
     createdBy: objectId('User', { required: true, immutable: true }),
     updatedBy: objectId('User', { required: true }),
     assignedTo: objectId('User', { default: null }),
@@ -89,6 +97,18 @@ complaintSchema.pre('validate', function validateComplaint() {
             if (!validDate(date) || (index && date < items[index - 1][dateField])) this.invalidate(field, `${field} timestamps must be valid and chronological.`);
         }
     };
+    if (this.resolutionDueAt != null && !validDate(this.resolutionDueAt)) this.invalidate('resolutionDueAt', 'Deadline must be a valid date.');
+    chronological(this.deadlineHistory, 'deadlineHistory', 'changedAt');
+    for (let index = 0; index < this.deadlineHistory.length; index += 1) {
+        const entry = this.deadlineHistory[index];
+        if (!validDate(entry.previousDueAt) || !validDate(entry.dueAt) || entry.dueAt <= entry.previousDueAt
+            || entry.dueAt <= entry.changedAt || (index && entry.previousDueAt?.getTime() !== this.deadlineHistory[index - 1].dueAt?.getTime())) {
+            this.invalidate('deadlineHistory', 'Deadline extensions must be chronological and continuous.');
+        }
+    }
+    if (this.deadlineHistory.length && this.deadlineHistory.at(-1).dueAt?.getTime() !== this.resolutionDueAt?.getTime()) {
+        this.invalidate('resolutionDueAt', 'Deadline must match the latest extension.');
+    }
     chronological(this.statusHistory, 'statusHistory', 'at');
     chronological(this.assignmentHistory, 'assignmentHistory', 'assignedAt');
     chronological(this.responses, 'responses', 'createdAt');

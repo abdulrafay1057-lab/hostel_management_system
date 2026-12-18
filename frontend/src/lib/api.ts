@@ -581,6 +581,8 @@ export type Complaint = {
   category: ComplaintCategory
   location?: string
   status: ComplaintStatus
+  resolutionDueAt?: string | null
+  deadlineHistory?: { previousDueAt: string; dueAt: string; reason: string; changedBy: string; changedAt: string }[]
   createdAt: string
   updatedAt: string
   createdBy?: string
@@ -1860,7 +1862,7 @@ function parseComplaintRecord(value: unknown): Complaint {
   }
   const optionalIds = ['studentId', 'createdBy', 'updatedBy', 'assignedTo', 'assignedBy', 'informationRequestedBy', 'resolvedBy', 'rejectedBy', 'cancelledBy', 'closedBy'] as const
   if (optionalIds.some((key) => value[key] !== undefined && !nullableString(value[key]))) throw new ApiError('The complaint service returned invalid complaint metadata.', { status: 502 })
-  const optionalDates = ['assignedAt', 'informationRequestedAt', 'resolvedAt', 'rejectedAt', 'cancelledAt', 'closedAt'] as const
+  const optionalDates = ['assignedAt', 'informationRequestedAt', 'resolvedAt', 'rejectedAt', 'cancelledAt', 'closedAt', 'resolutionDueAt'] as const
   if (optionalDates.some((key) => !validOptionalDate(value[key]))) throw new ApiError('The complaint service returned invalid complaint dates.', { status: 502 })
   const nullableTextFields = ['informationRequest', 'resolutionNotes', 'rejectionReason', 'reopeningReason'] as const
   if (nullableTextFields.some((key) => !validOptionalText(value[key]))) throw new ApiError('The complaint service returned invalid complaint communication.', { status: 502 })
@@ -1892,6 +1894,11 @@ function parseComplaintRecord(value: unknown): Complaint {
   if (value.assignmentHistory !== undefined && (!Array.isArray(value.assignmentHistory) || value.assignmentHistory.some((item) => !isRecord(item)
     || typeof item.assigneeId !== 'string' || typeof item.assignedBy !== 'string' || !validDateString(item.assignedAt)))) {
     throw new ApiError('The complaint assignment history is invalid.', { status: 502 })
+  }
+  if (value.deadlineHistory !== undefined && (!Array.isArray(value.deadlineHistory) || value.deadlineHistory.some((item) => !isRecord(item)
+    || !validDateString(item.previousDueAt) || !validDateString(item.dueAt) || !validDateString(item.changedAt)
+    || typeof item.reason !== 'string' || typeof item.changedBy !== 'string'))) {
+    throw new ApiError('The complaint deadline history is invalid.', { status: 502 })
   }
   return {
     ...value as unknown as Complaint,
@@ -1947,6 +1954,7 @@ export const complaintsApi = {
   async acceptResolution(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/accept-resolution`, { method: 'POST' }, API_BASE)) },
   async reopen(id: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim()) throw new ApiError('A reopening reason is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/reopen`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }, API_BASE)) },
   async assign(id: string, assigneeId: string): Promise<Complaint> { assertComplaintId(id); if (!OBJECT_ID_PATTERN.test(assigneeId)) throw new ApiError('Choose an eligible Admin or Warden assignee.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/assign`, { method: 'POST', body: JSON.stringify({ assigneeId }) }, API_BASE)) },
+  async extendDeadline(id: string, dueAt: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim() || !validDateString(dueAt)) throw new ApiError('A valid deadline and reason are required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/extend-deadline`, { method: 'POST', body: JSON.stringify({ dueAt, reason: reason.trim() }) }, API_BASE)) },
   async start(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/start`, { method: 'POST' }, API_BASE)) },
   async requestInformation(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Information request content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/request-information`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },
   async addInternalNote(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Internal note content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/internal-notes`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },

@@ -17,6 +17,7 @@ const createComplaintRouter = ({ controller = createComplaintController(), authe
     router.post('/manage/:complaintId/start', roleGuard('admin', 'warden'), controller.start);
     router.post('/manage/:complaintId/request-information', roleGuard('admin', 'warden'), controller.requestInformation);
     router.post('/manage/:complaintId/internal-notes', roleGuard('admin', 'warden'), controller.addInternalNote);
+    router.post('/manage/:complaintId/extend-deadline', roleGuard('admin', 'warden'), controller.extendDeadline);
     router.post('/manage/:complaintId/resolve', roleGuard('admin', 'warden'), controller.resolve);
     router.post('/manage/:complaintId/reject', roleGuard('admin', 'warden'), controller.reject);
     router.get('/:complaintId', roleGuard('student', 'admin', 'warden'), controller.detail);
