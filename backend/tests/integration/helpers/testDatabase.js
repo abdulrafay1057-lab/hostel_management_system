@@ -721,6 +721,28 @@ const createFixtureManager = (db) => {
         }
     };
 
+    const discoverOwnedHostelServices = async () => {
+        await captureBaseline();
+        await assertWritableTestDatabase(db);
+        const userIds = owned.filter((entry) => entry.modelName === 'User').map((entry) => entry.id);
+        const studentIds = owned.filter((entry) => entry.modelName === 'Student').map((entry) => entry.id);
+        if (userIds.length) {
+            const services = await getModels().HostelService.find({ createdBy: { $in: userIds } }).select('_id').lean();
+            for (const service of services) {
+                if (!baselineIds.get('HostelService')?.has(String(service._id))) trackOwned('HostelService', service._id);
+            }
+        }
+        const serviceIds = owned.filter((entry) => entry.modelName === 'HostelService').map((entry) => entry.id);
+        const filters = [];
+        if (studentIds.length) filters.push({ studentId: { $in: studentIds } });
+        if (serviceIds.length) filters.push({ serviceId: { $in: serviceIds } });
+        if (!filters.length) return;
+        const requests = await getModels().ServiceRequest.find({ $or: filters }).select('_id').lean();
+        for (const request of requests) {
+            if (!baselineIds.get('ServiceRequest')?.has(String(request._id))) trackOwned('ServiceRequest', request._id);
+        }
+    };
+
     return {
         // Direct API/seeder writes must snapshot inventory before the first
         // write so later exact-ID tracking can distinguish fixtures from the
@@ -859,6 +881,7 @@ const createFixtureManager = (db) => {
             await discoverCanonicalHousingChildren();
             await discoverOwnedOperationalChildren();
             await discoverOwnedTransferRequests();
+            await discoverOwnedHostelServices();
             await discoverOwnedActivityChildren();
             await discoverOwnedIdentityClaims();
             const failures = [];
@@ -867,6 +890,7 @@ const createFixtureManager = (db) => {
                 ['CheckInRecord', 1], ['Payment', 1], ['MaintenanceTicket', 1], ['RegistrationCode', 1],
                 ['HostelApplication', 2], ['IdentityClaim', 3], ['TransferRequest', 3], ['VisitorVisit', 3], ['Complaint', 3], ['RenewalRequest', 3],
                 ['FeeLiability', 3], ['FeeStructure', 3],
+                ['ServiceRequest', 3], ['HostelService', 4],
                 ['AuthSession', 3], ['Allotment', 4], ['Bed', 5], ['AcademicSession', 6],
                 ['User', 6], ['Room', 7], ['Student', 8], ['Hostel', 9]
             ]);
