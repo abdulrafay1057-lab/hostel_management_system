@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, EmptyState, Field, Input, PageHeader, Spinner } from '../components/ui'
-import { ApiError, studentsApi, type Student, type StudentContactInput } from '../lib/api'
+import { ApiError, authRoleLabel, studentsApi, type Student, type StudentContactInput } from '../lib/api'
+import { institutionalPositionLabel } from '../lib/institutionalAccounts'
 import { useAuth } from '../lib/auth-context'
 
 type ProfileState = 'loading' | 'ready' | 'missing-link' | 'not-found' | 'error'
@@ -37,7 +38,7 @@ export default function MyProfile() {
     }
   }, [studentId])
 
-  useEffect(() => { void loadProfile() }, [loadProfile])
+  useEffect(() => { if (user?.role === 'student') void loadProfile() }, [loadProfile, user?.role])
 
   const saveContactDetails = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -85,6 +86,17 @@ export default function MyProfile() {
     }
   }
 
+  if (user && user.role !== 'student') return <>
+    <PageHeader title="My Profile" description="Your authenticated account details." />
+    <Card title="Account information">
+      <dl className="space-y-3 text-sm">
+        <div><dt className="font-semibold text-muted">Name</dt><dd>{user.name}</dd></div>
+        <div><dt className="font-semibold text-muted">Email</dt><dd className="break-words">{user.email}</dd></div>
+        <div><dt className="font-semibold text-muted">Authorization role</dt><dd>{authRoleLabel(user.role)}</dd></div>
+        <div><dt className="font-semibold text-muted">Institutional position</dt><dd>{institutionalPositionLabel(user.institutionalPosition)}</dd></div>
+      </dl>
+    </Card>
+  </>
   if (state === 'loading') return <><PageHeader title="My Profile" description="View your student record and update your contact details." /><Spinner label="Loading your profile" /></>
   if (state === 'missing-link') return <><PageHeader title="My Profile" description="View your student record and update your contact details." /><Alert tone="error" title="Student profile is not linked">Your account is not linked to a student record. Contact a hostel administrator to resolve the account link.</Alert></>
   if (state === 'not-found') return <><PageHeader title="My Profile" /><Card><EmptyState icon="search" title="Student record unavailable">The student record linked to your account could not be found. Contact a hostel administrator for help.</EmptyState></Card></>

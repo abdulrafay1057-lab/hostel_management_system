@@ -66,6 +66,7 @@ export type AuthUser = {
   email: string
   role: AuthUserRole
   studentId?: string
+  institutionalPosition?: InstitutionalPosition | null
 }
 
 export type AcademicSessionStatus = 'Draft' | 'Active' | 'Closed'
@@ -89,13 +90,18 @@ export type AcademicSession = {
 export type AcademicSessionInput = { name: string; startDate: string; endDate: string }
 
 export type InstitutionalRole = Extract<AuthUserRole, 'warden' | 'office_staff' | 'security_staff' | 'university_management'>
-export type ManagedAccountRole = InstitutionalRole | 'staff'
+export const INSTITUTIONAL_POSITIONS = ['Provost', 'Deputy Provost', 'Senior Warden', 'Warden', 'Assistant Warden', 'Resident Warden'] as const
+export type InstitutionalPosition = (typeof INSTITUTIONAL_POSITIONS)[number]
+export const isInstitutionalPosition = (value: unknown): value is InstitutionalPosition =>
+  typeof value === 'string' && INSTITUTIONAL_POSITIONS.some((position) => position === value)
+export type ManagedAccountRole = InstitutionalRole | 'staff' | 'admin'
 
 export type InstitutionalAccount = {
   _id: string
   name: string
   email: string
   role: ManagedAccountRole
+  institutionalPosition?: InstitutionalPosition | null
   isActive: boolean
   createdAt?: string
 }
@@ -263,7 +269,7 @@ const nullableString = (value: unknown): value is string | null => value === nul
 const validDateString = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
 
 const MANAGED_ACCOUNT_ROLES: ReadonlySet<string> = new Set([
-  'warden', 'office_staff', 'security_staff', 'university_management', 'staff',
+  'warden', 'office_staff', 'security_staff', 'university_management', 'staff', 'admin',
 ])
 
 function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
@@ -273,6 +279,7 @@ function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
     || typeof value.email !== 'string' || !value.email.trim()
     || typeof value.role !== 'string' || !MANAGED_ACCOUNT_ROLES.has(value.role)
     || typeof value.isActive !== 'boolean'
+    || (value.institutionalPosition != null && !isInstitutionalPosition(value.institutionalPosition))
     || (value.createdAt !== undefined && !validDateString(value.createdAt))) {
     throw new ApiError('The institutional account service returned an invalid account record.', { status: 502 })
   }
@@ -282,6 +289,7 @@ function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
     name: value.name,
     email: value.email,
     role: value.role as ManagedAccountRole,
+    ...(value.institutionalPosition !== undefined ? { institutionalPosition: isInstitutionalPosition(value.institutionalPosition) ? value.institutionalPosition : null } : {}),
     isActive: value.isActive,
     ...(typeof value.createdAt === 'string' ? { createdAt: value.createdAt } : {}),
   }
@@ -397,6 +405,7 @@ function parseAuthUser(value: unknown): AuthUser {
   }
   const user = value as Record<string, unknown>
   if (typeof user._id !== 'string' || typeof user.name !== 'string' || typeof user.email !== 'string' || !isAuthUserRole(user.role)
+    || (user.institutionalPosition != null && !isInstitutionalPosition(user.institutionalPosition))
     || (user.studentId !== undefined && typeof user.studentId !== 'string')) {
     throw new ApiError('The authenticated account has an unsupported role or invalid account data.', { status: 502 })
   }
@@ -405,6 +414,7 @@ function parseAuthUser(value: unknown): AuthUser {
     name: user.name,
     email: user.email,
     role: user.role,
+    institutionalPosition: isInstitutionalPosition(user.institutionalPosition) ? user.institutionalPosition : null,
     ...(typeof user.studentId === 'string' ? { studentId: user.studentId } : {}),
   }
 }
@@ -1718,18 +1728,31 @@ export const applicationsApi = {
 }
 
 export const accountsApi = {
-  async listStaff(): Promise<InstitutionalAccount[]> {
-    return parseInstitutionalAccountList(await request('/accounts/staff', undefined, API_BASE))
+  async listStaff(filter?: { role?: ManagedAccountRole; institutionalPosition?: InstitutionalPosition }): Promise<InstitutionalAccount[]> {
+    const query = new URLSearchParams()
+    if (filter?.role) query.set('role', filter.role)
+    if (filter?.institutionalPosition) query.set('institutionalPosition', filter.institutionalPosition)
+    const suffix = query.size ? `?${query.toString()}` : ''
+    return parseInstitutionalAccountList(await request(`/accounts/staff${suffix}`, undefined, API_BASE))
   },
-  async createStaff(input: { name: string; email: string; password: string; role: InstitutionalRole }): Promise<InstitutionalAccount> {
-    return parseInstitutionalAccountResponse(await request('/accounts/staff', {
+  async createStaff(input: { name: string; email: string; password: string; role: InstitutionalRole; institutionalPosition?: InstitutionalPosition }): Promise<InstitutionalAccount> {
+    const account = parseInstitutionalAccountResponse(await request('/accounts/staff', {
       method: 'POST',
-      body: JSON.stringify({ name: input.name, email: input.email, password: input.password, role: input.role }),
+      body: JSON.stringify({ name: input.name, email: input.email, password: input.password, role: input.role, ...(input.institutionalPosition ? { institutionalPosition: input.institutionalPosition } : {}) }),
     }, API_BASE))
+    if (account.role !== input.role) throw new ApiError('The created account has an unexpected role.', { status: 502 })
+    return account
   },
   async disableStaff(id: string): Promise<InstitutionalAccount> {
     assertInstitutionalAccountId(id)
     return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE))
+  },
+  async updatePosition(id: string, institutionalPosition: InstitutionalPosition | null): Promise<InstitutionalAccount> {
+    assertInstitutionalAccountId(id)
+    if (institutionalPosition !== null && !isInstitutionalPosition(institutionalPosition)) throw new ApiError('Select a valid institutional position.', { status: 400 })
+    return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/position`, {
+      method: 'PATCH', body: JSON.stringify({ institutionalPosition }),
+    }, API_BASE))
   },
 }
 

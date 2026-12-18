@@ -27,7 +27,7 @@ const dashboardRoles: AuthUserRole[] = [...operationalRoles, 'student', 'securit
 
 export const routeRules: Record<string, AuthUserRole[]> = {
   '/': dashboardRoles,
-  '/profile': ['student'],
+  '/profile': [...AUTH_USER_ROLES],
   '/students': operationalRoles,
   '/rooms': [...operationalRoles, 'student'],
   '/checkin': [...operationalRoles, 'student'],
@@ -57,7 +57,7 @@ export const ROLE_NAVIGATION = {
     { to: '/fees', label: 'Fee Management', icon: 'card' },
     { to: '/maintenance', label: 'Maintenance', icon: 'wrench' },
     { to: '/reports', label: 'Reports', icon: 'info' },
-    { to: '/accounts', label: 'Institutional Accounts', icon: 'users' },
+    { to: '/accounts', label: 'Provost', icon: 'users' },
     { to: '/academic-sessions', label: 'Academic Sessions', icon: 'info' },
     { to: '/activity', label: 'Activity', icon: 'info' },
     { to: '/applications', label: 'Applications', icon: 'users' },
