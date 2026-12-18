@@ -200,6 +200,11 @@ const completeIndexCollections = () => ({
         { key: { sessionIdHash: 1 }, unique: true },
         { key: { userId: 1, revokedAt: 1, lastActivityAt: -1 } }
     ]),
+    HostelService: indexCollection([{ key: { hostelId: 1, availability: 1, category: 1, _id: 1 } }]),
+    ServiceRequest: indexCollection([
+        { key: { studentId: 1, createdAt: -1, _id: -1 } },
+        { key: { serviceId: 1, status: 1, createdAt: -1, _id: -1 } }
+    ]),
     MaintenanceTicket: indexCollection([{ key: { ticketId: 1 }, unique: true }])
 });
 
@@ -788,7 +793,7 @@ test('index readiness accepts all thirty-five required index definitions without
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 35);
+    assert.equal(REQUIRED_INDEXES.length, 38);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });

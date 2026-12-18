@@ -1,5 +1,9 @@
 # Canonical Hostel, Bed, and Allotment Migration
 
+HostelService and ServiceRequest add three non-unique required indexes.
+The guarded housing index plan includes them and preserves their records.
+See HOSTEL_SERVICES.md for definitions and preparation restrictions.
+
 `backend/scripts/migrateHousing.js` is the explicit migration utility. Importing
 it does not connect to MongoDB or execute the CLI. Normal server startup does
 not run it. Startup remains fail-closed until the required canonical housing

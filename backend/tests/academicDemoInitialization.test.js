@@ -170,7 +170,7 @@ test('dry run is read-only and plans only required initialization phases', async
     assert.equal(result.writesPerformed, false);
     assert.equal(result.phase, 'empty');
     assert.equal(result.planned.counters.length, 2);
-    assert.equal(result.planned.indexes.applicationRequired, 35);
+    assert.equal(result.planned.indexes.applicationRequired, 38);
     assert.ok(result.planned.indexes.additionalCanonicalIdentity.length > 0);
     assert.equal(writes.length, 0);
     assert.equal(buildDryRunPlan().planned.hostel.code, 'H01');

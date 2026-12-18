@@ -108,6 +108,8 @@ const getModels = () => {
             FeeStructure: require('../../../models/FeeStructure'),
             FeeLiability: require('../../../models/FeeLiability'),
             AuthSession: require('../../../models/AuthSession'),
+            HostelService: require('../../../models/HostelService'),
+            ServiceRequest: require('../../../models/ServiceRequest'),
             IdentityClaim: require('../../../models/IdentityClaim'),
             HostelApplication: require('../../../models/HostelApplication')
         };
@@ -150,7 +152,10 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'AuthSession', keys: { sessionIdHash: 1 }, unique: true, sparse: false },
-    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false }
+    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false },
+    { model: 'HostelService', keys: { hostelId: 1, availability: 1, category: 1, _id: 1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {
@@ -217,7 +222,8 @@ const ownedChildRecordFilters = ({ studentIds = [], userIds = [], roomNumbers = 
         ]),
         HostelApplication: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
         VisitorVisit: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
-        Complaint: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : [])
+        Complaint: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : []),
+        ServiceRequest: combine(studentIds.length ? [{ studentId: { $in: studentIds } }] : [])
     }).filter(([, filter]) => filter));
 };
 

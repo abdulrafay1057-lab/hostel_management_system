@@ -24,6 +24,8 @@ const AcademicSession = require('../models/AcademicSession');
 const FeeStructure = require('../models/FeeStructure');
 const FeeLiability = require('../models/FeeLiability');
 const AuthSession = require('../models/AuthSession');
+const HostelService = require('../models/HostelService');
+const ServiceRequest = require('../models/ServiceRequest');
 const IdentifierCounter = require('../models/IdentifierCounter');
 const { REQUIRED_INDEXES, hasRequiredIndex } = require('../config/indexReadiness');
 const { numericSuffixSequence } = require('../config/databaseReadiness');
@@ -67,7 +69,7 @@ const COMPLETED_INDEX_CONFIRMATION = 'DEMO_V2_COMPLETED_INDEXES:hms_demo_v2';
 const DEFAULT_MODELS = Object.freeze({
     User, RegistrationCode, Student, Room, Payment, MaintenanceTicket, CheckInRecord, Activity,
     Hostel, Bed, Allotment, RenewalRequest, TransferRequest, VisitorVisit, Notice, Complaint, AcademicSession,
-    FeeStructure, FeeLiability, IdentifierCounter, AuthSession
+    FeeStructure, FeeLiability, IdentifierCounter, AuthSession, HostelService, ServiceRequest
 });
 
 const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
@@ -83,6 +85,7 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
     || requirement.model === 'Complaint'
     || requirement.model === 'AcademicSession'
     || requirement.model === 'AuthSession'
+    || requirement.model === 'HostelService' || requirement.model === 'ServiceRequest'
     || (requirement.model === 'Payment' && (Object.hasOwn(requirement.keys, 'idempotencyKey')
         || Object.hasOwn(requirement.keys, 'bankReferenceNormalized')
         || requirement.keys.recordType === 1 || Object.hasOwn(requirement.keys, 'feeLiabilityId')))
@@ -91,7 +94,7 @@ const HOUSING_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => (
 const COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS = Object.freeze(HOUSING_INDEXES.filter((item) => item.model === 'AuthSession'));
 const ORIGINAL_INDEXES = Object.freeze(REQUIRED_INDEXES.filter((requirement) => !HOUSING_INDEXES.includes(requirement)));
 const COLLECTION_NAMES = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_MODELS).map(([name, model]) => [name, model.collection.collectionName])));
-const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability']);
+const LEGACY_DATA_COLLECTIONS = Object.freeze(['User', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'RegistrationCode', 'Activity', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'HostelService', 'ServiceRequest']);
 
 class MigrationSafetyError extends Error {
     constructor(message, name = 'HousingMigrationError') {
