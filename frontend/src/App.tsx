@@ -26,6 +26,7 @@ import Notices from './pages/Notices'
 import Complaints from './pages/Complaints'
 import AcademicSessions from './pages/AcademicSessions'
 import Fees from './pages/Fees'
+import HostelServices from './pages/HostelServices'
 
 function AppContent({ raw }: { raw: string }) {
   const { user, loading } = useAuth()
@@ -72,6 +73,7 @@ function AppContent({ raw }: { raw: string }) {
   else if (parts[0] === 'activity') page = <Activity />
   else if (parts[0] === 'renewals' && parts.length === 1) page = <Renewals />
   else if (parts[0] === 'transfers' && parts.length === 1) page = <Transfers />
+  else if (parts[0] === 'hostel-services' && parts.length === 1) page = <HostelServices />
   else if (parts[0] === 'visitors' && parts.length === 1) page = <Visitors />
   else if (parts[0] === 'notices' && parts.length === 1) page = <Notices />
   else if (parts[0] === 'complaints' && parts.length === 1) page = <Complaints />

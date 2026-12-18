@@ -1043,7 +1043,7 @@ async function requestResponse(path: string, init?: RequestInit, base = API_URL,
   return res
 }
 
-async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
+export async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
   const res = await requestResponse(path, init, base, authenticated, tokenOverride)
   const text = await res.text()
   let body: any = null
