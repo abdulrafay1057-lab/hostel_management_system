@@ -793,7 +793,7 @@ test('index readiness accepts all thirty-five required index definitions without
         collection.createIndex = async () => { createIndexCalls += 1; };
     }
 
-    assert.equal(REQUIRED_INDEXES.length, 38);
+    assert.equal(REQUIRED_INDEXES.length, 39);
     assert.equal(await verifyIndexReadiness(collections), true);
     assert.equal(createIndexCalls, 0);
 });

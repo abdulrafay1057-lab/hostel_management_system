@@ -27,20 +27,20 @@ test('catalogue validates bounded plain text, hours, availability and integer PK
     }
     const service = new HostelService({ ...input, createdBy: actor._id, updatedBy: actor._id });
     await service.validate();
-    const request = new ServiceRequest({ studentId: oid(), serviceId: oid(), description: 'Wash clothes' });
+    const request = new ServiceRequest({ studentId: oid(), serviceId: oid(), description: 'Wash clothes',
+        statusHistory: [{ status: 'Pending', actorId: actor._id, at: new Date() }] });
     await request.validate();
     assert.equal(request.status, 'Pending');
-    assert.deepEqual(request.statusHistory.toObject(), []);
+    assert.equal(request.statusHistory.length, 1);
     await assert.rejects(new ServiceRequest({ studentId: oid(), serviceId: oid(), description: 'x', status: 'Deleted' }).validate());
 });
 
-test('all three non-unique service indexes match the schemas and readiness definitions', () => {
+test('service indexes match the schemas and readiness definitions', () => {
     const requirements = REQUIRED_INDEXES.filter(({ model }) => ['HostelService', 'ServiceRequest'].includes(model));
-    assert.equal(requirements.length, 3);
+    assert.equal(requirements.length, 4);
     for (const requirement of requirements) {
         const model = requirement.model === 'HostelService' ? HostelService : ServiceRequest;
         const definitions = model.schema.indexes().map(([key, options]) => ({ key, ...options }));
-        assert.equal(requirement.unique, false);
         assert.ok(hasRequiredIndex(definitions, requirement));
     }
 });

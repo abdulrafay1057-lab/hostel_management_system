@@ -24,13 +24,40 @@ Set availability to Unavailable to deactivate a service. Its Hostel and
 historical requests remain intact. Catalogue changes and their Activity
 records commit in the same transaction.
 
-ServiceRequest stores Student and service references, description, status,
-request time and status history. Request endpoints and transitions are
-deferred to J.2.2. No service payment or automatic record creation is included.
+## Requests
+
+| Method | Path | Access |
+| --- | --- | --- |
+| GET | /api/service-requests | Student (own), Admin, Warden |
+| POST | /api/service-requests | Student |
+| POST | /api/service-requests/:id/cancel | Owning Student |
+| POST | /api/service-requests/:id/approve | Admin, Warden |
+| POST | /api/service-requests/:id/reject | Admin, Warden |
+| POST | /api/service-requests/:id/start | Admin, Warden |
+| POST | /api/service-requests/:id/complete | Admin, Warden |
+
+Submit `serviceId` and `description`. The server derives the Student and
+checks their active verified accommodation and the service's Hostel and
+availability. Rejection requires `reason`. Requests follow Pending →
+Approved → In Progress → Completed, or Pending → Rejected/Cancelled.
+Each change records its actor, time and required Activity in a transaction.
+Deactivation prevents new submissions and preserves existing requests.
+
+List supports `status`, `serviceId`, `from` and `to` (inclusive UTC ISO
+timestamps), `page` and `limit`. Admin/Warden may additionally filter by
+`hostelId`. Students cannot override ownership. Existing staff roles have
+global management scope.
+
+The partial unique index `{ studentId: 1, serviceId: 1 }` applies to Pending,
+Approved and In Progress requests. Terminal requests permit a new request.
+Prepare this index before enabling the updated application. Check existing
+active duplicates first; resolve them through an approved procedure if found.
+MongoDB must support `$in` in partial index expressions. No payment,
+subscription or automatic service creation is included.
 
 ## Index preparation
 
-Startup requires three additional non-unique indexes
+The service foundation requires these three non-unique indexes
 
 - HostelService: `{ hostelId: 1, availability: 1, category: 1, _id: 1 }`
 - ServiceRequest: `{ studentId: 1, createdAt: -1, _id: -1 }`

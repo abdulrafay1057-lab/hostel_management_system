@@ -155,7 +155,9 @@ const REQUIRED_TEST_INDEXES = Object.freeze([
     { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false },
     { model: 'HostelService', keys: { hostelId: 1, availability: 1, category: 1, _id: 1 }, unique: false, sparse: false },
     { model: 'ServiceRequest', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
-    { model: 'ServiceRequest', keys: { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false }
+    { model: 'ServiceRequest', keys: { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { studentId: 1, serviceId: 1 }, unique: true, sparse: false,
+        partialFilterExpression: { status: { $in: ['Pending', 'Approved', 'In Progress'] } } }
 ].map((index) => Object.freeze(index)));
 
 const sameOrderedObject = (left, right) => {

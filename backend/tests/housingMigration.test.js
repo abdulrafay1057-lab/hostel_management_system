@@ -302,9 +302,9 @@ test('33/35 completed-state dry-run accepts only pending AuthSession indexes and
             identityReadinessVerifier: async () => { throw new Error('full index readiness must be deferred until after apply'); }
         };
         const initialIndexPlan = await inspectPreflight(harness.db, { models: harness.models });
-        assert.equal(REQUIRED_INDEXES.length, 38);
+        assert.equal(REQUIRED_INDEXES.length, 39);
         assert.equal(initialIndexPlan.indexPlan.create.length, 2);
-        assert.equal(REQUIRED_INDEXES.length - initialIndexPlan.indexPlan.create.length, 36);
+        assert.equal(REQUIRED_INDEXES.length - initialIndexPlan.indexPlan.create.length, 37);
         const result = await runMigration(args);
         assert.equal(result.state, 'dry-run');
         assert.deepEqual(result.indexesToCreate, ['AuthSession.sessionIdHash', 'AuthSession.userId+revokedAt+lastActivityAt']);
@@ -439,9 +439,9 @@ test('completed-state apply creates only the two compatible AuthSession indexes 
 });
 
 test('migration requires original indexes and plans additive housing, renewal, transfer, and complaint indexes', () => {
-    assert.equal(REQUIRED_INDEXES.length, 38);
+    assert.equal(REQUIRED_INDEXES.length, 39);
     assert.equal(ORIGINAL_INDEXES.length, 8);
-    assert.equal(HOUSING_INDEXES.length, 30);
+    assert.equal(HOUSING_INDEXES.length, 31);
     assert.equal(LEGACY_DATA_COLLECTIONS.includes('AuthSession'), false);
     const all = Object.fromEntries([...new Set(REQUIRED_INDEXES.map((item) => item.model))].map((model) => [model, []]));
     for (const requirement of ORIGINAL_INDEXES) all[requirement.model].push(compatibleIndex(requirement));
@@ -477,7 +477,8 @@ test('migration requires original indexes and plans additive housing, renewal, t
         ['AuthSession', { userId: 1, revokedAt: 1, lastActivityAt: -1 }, {}],
         ['HostelService', { hostelId: 1, availability: 1, category: 1, _id: 1 }, {}],
         ['ServiceRequest', { studentId: 1, createdAt: -1, _id: -1 }, {}],
-        ['ServiceRequest', { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, {}]
+        ['ServiceRequest', { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, {}],
+        ['ServiceRequest', { studentId: 1, serviceId: 1 }, { unique: true, partialFilterExpression: { status: { $in: ['Pending', 'Approved', 'In Progress'] } } }]
     ];
     assert.deepEqual(HOUSING_INDEXES.map((item) => [item.model, item.keys, indexOptions(item)]), expectedHousingIndexes);
     assert.deepEqual(indexOptions(HOUSING_INDEXES.find((item) => item.model === 'Allotment' && item.keys.studentId)), {
@@ -501,7 +502,7 @@ test('dry-run performs only reads and reports planned migration work', async () 
     });
     assert.equal(result.writesPerformed, false);
     assert.equal(result.preflight.state, 'legacy');
-    assert.equal(result.preflight.housingIndexesToCreate.length, 30);
+    assert.equal(result.preflight.housingIndexesToCreate.length, 31);
     assert.deepEqual(writeAttempts, []);
 });
 
@@ -509,8 +510,8 @@ test('housing migration index preparation additively creates missing housing, re
     const { models, db, writeAttempts } = makeDryRunHarness();
     const preflight = await inspectPreflight(db, { models });
     const added = await prepareHousingIndexes(db, preflight);
-    assert.equal(added.length, 30);
-    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 30);
+    assert.equal(added.length, 31);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 31);
     assert.deepEqual(writeAttempts.filter((item) => item.kind === 'index').map((item) => item.keys), HOUSING_INDEXES.map((item) => item.keys));
     assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 13);
     const after = await inspectPreflight(db, { models });

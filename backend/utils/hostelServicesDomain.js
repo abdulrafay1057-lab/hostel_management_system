@@ -3,6 +3,13 @@
 const SERVICE_CATEGORIES = Object.freeze(['Mess', 'Laundry', 'Air Conditioning', 'Internet', 'Housekeeping', 'Water Supply', 'Electricity', 'Study Facilities', 'Parking', 'Other']);
 const SERVICE_REQUEST_STATUSES = Object.freeze(['Pending', 'Approved', 'Rejected', 'In Progress', 'Completed', 'Cancelled']);
 const SERVICE_AVAILABILITY = Object.freeze(['Available', 'Unavailable']);
+const ACTIVE_SERVICE_REQUEST_STATUSES = Object.freeze(['Pending', 'Approved', 'In Progress']);
+const SERVICE_REQUEST_TRANSITIONS = Object.freeze({
+    Pending: Object.freeze(['Approved', 'Rejected', 'Cancelled']),
+    Approved: Object.freeze(['In Progress']),
+    'In Progress': Object.freeze(['Completed']),
+    Rejected: Object.freeze([]), Completed: Object.freeze([]), Cancelled: Object.freeze([])
+});
 const serviceError = (message, status = 400) => Object.assign(new Error(message), { status });
 const cleanText = (value, label, max, optional = false) => {
     if (optional && (value == null || value === '')) return '';
@@ -41,4 +48,19 @@ const validateServiceChanges = (input, creating = false) => {
     return result;
 };
 
-module.exports = { SERVICE_CATEGORIES, SERVICE_REQUEST_STATUSES, SERVICE_AVAILABILITY, cleanText, validHours, validateServiceChanges, serviceError };
+const validateRequestSubmission = (body) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['serviceId', 'description'].includes(key))) {
+        throw serviceError('Unsupported service request fields.');
+    }
+    if (typeof body.serviceId !== 'string' || !/^[a-f\d]{24}$/i.test(body.serviceId)) throw serviceError('A valid service ID is required.');
+    return { serviceId: body.serviceId, description: cleanText(body.description, 'Description', 4000) };
+};
+const validateRequestTransition = (current, target, body = {}) => {
+    if (!SERVICE_REQUEST_TRANSITIONS[current]?.includes(target)) throw serviceError('This request cannot make that transition.', 409);
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).some((key) => target !== 'Rejected' || key !== 'reason')) throw serviceError('Unsupported transition fields.');
+    return target === 'Rejected' ? cleanText(body.reason, 'Rejection reason', 1000) : undefined;
+};
+
+module.exports = { SERVICE_CATEGORIES, SERVICE_REQUEST_STATUSES, SERVICE_AVAILABILITY, ACTIVE_SERVICE_REQUEST_STATUSES,
+    SERVICE_REQUEST_TRANSITIONS, cleanText, validHours, validateServiceChanges, validateRequestSubmission, validateRequestTransition, serviceError };

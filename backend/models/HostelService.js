@@ -14,7 +14,8 @@ const schema = new mongoose.Schema({
     pricePaisa: { type: Number, default: null, validate: (v) => v === null || (Number.isSafeInteger(v) && v >= 0) },
     currency: { type: String, enum: ['PKR'], default: 'PKR', immutable: true },
     createdBy: { ...ref('User'), immutable: true }, updatedBy: ref('User'),
-    revision: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger }
+    revision: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
+    requestFence: { type: Number, default: 0, min: 0, select: false }
 }, { timestamps: true, autoCreate: false, autoIndex: false });
 schema.index({ hostelId: 1, availability: 1, category: 1, _id: 1 }, { name: 'hostel_service_catalogue' });
 module.exports = mongoose.model('HostelService', schema);

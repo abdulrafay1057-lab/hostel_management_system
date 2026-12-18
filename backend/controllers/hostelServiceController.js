@@ -33,16 +33,21 @@ const createHostelServiceController = (deps = {}) => {
         if (!hostel) throw serviceError('An active Hostel is required.', 409);
         return hostel;
     };
-    const studentHostel = async (user) => {
+    const studentHostel = async (user, session, lock = false) => {
         if (!id(String(user?.studentId || ''))) throw serviceError('A linked Student is required.', 409);
-        const student = await StudentModel.findOne({ _id: user.studentId, isArchived: { $ne: true }, archivedAt: null });
+        const student = await scoped(StudentModel.findOne({ _id: user.studentId, isArchived: { $ne: true }, archivedAt: null }), session);
         if (!student) throw serviceError('The linked Student is unavailable.', 409);
-        const allotment = await AllotmentModel.findOne({ studentId: student._id, status: 'active', assignmentResolution: 'verified', bedId: { $type: 'objectId' } });
+        const allotment = await scoped(AllotmentModel.findOne({ studentId: student._id, status: 'active', assignmentResolution: 'verified', bedId: { $type: 'objectId' } }), session);
         if (!allotment) throw serviceError('An active verified allotment is required.', 409);
-        const room = await RoomModel.findOne({ _id: allotment.roomId, archivedAt: null });
-        const bed = await BedModel.findOne({ _id: allotment.bedId, roomId: allotment.roomId, operationalState: 'Available', archivedAt: null });
+        const room = await scoped(RoomModel.findOne({ _id: allotment.roomId, archivedAt: null }), session);
+        const bed = await scoped(BedModel.findOne({ _id: allotment.bedId, roomId: allotment.roomId, operationalState: 'Available', archivedAt: null }), session);
         if (!room || !bed) throw serviceError('The Student accommodation is inconsistent.', 409);
-        await activeHostel(room.hostelId);
+        await activeHostel(room.hostelId, session);
+        if (lock) {
+            const fenced = await BedModel.findOneAndUpdate({ _id: bed._id, roomId: room._id, operationalState: 'Available', archivedAt: null },
+                { $inc: { allocationVersion: 1 } }, { new: true, session });
+            if (!fenced) throw serviceError('Accommodation changed. Refresh and retry.', 409);
+        }
         return room.hostelId;
     };
     const list = async (req, res) => {
@@ -104,6 +109,6 @@ const createHostelServiceController = (deps = {}) => {
             return res.json({ success: true, data: view(record) });
         } catch (error) { return sendTransactionError(res, error, 'Unable to update the Hostel service.'); }
     };
-    return { list, create, edit };
+    return { list, create, edit, studentHostel };
 };
 module.exports = { createHostelServiceController, safeHostelService: view };
