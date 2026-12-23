@@ -14,6 +14,46 @@ const { verifyTransactionReadiness, verifyIdentifierCounterReadiness, verifyHous
 const { verifyIdentityDatabaseReadiness } = require('../utils/identityMigration');
 
 const reject = (message) => { throw Object.assign(new Error(message), { name: 'HostedServiceIndexSafetyError' }); };
+const STAGES = new Set(['authorization-backup', 'connection', 'topology', 'backup-inventory',
+    'identity', 'transactions', 'counters', 'housing', 'index-preflight', 'service-uniqueness',
+    'document-fingerprint', 'physical-index-inventory', 'index-creation', 'full-index-readiness', 'full-identity-readiness',
+    'postflight-preservation', 'disconnect']);
+
+// Driver messages and stacks can contain connection details or record values.
+// Export only fixed stage/category names and a small allowlist of server codes.
+const atStage = async (stage, operation) => {
+    if (!STAGES.has(stage)) throw new Error('Invalid diagnostic stage.');
+    try { return await operation(); }
+    catch (cause) {
+        if (cause?.name === 'HostedServiceStageError') throw cause;
+        const code = [13, 18, 11000, 85, 86, 26, 251].includes(cause?.code) ? cause.code : null;
+        const knownReasons = [
+            [/Document inventory differs/, 'backup-documents-changed'],
+            [/Unexpected collection or records/, 'unexpected-collection'],
+            [/Backup inventory evidence/, 'invalid-backup-inventory'],
+            [/exactly one active H01/, 'active-h01-required'],
+            [/active initial Hostel H01 is missing/, 'active-h01-required'],
+            [/transaction readiness failed/, 'transaction-readiness-rejected'],
+            [/Identifier counter readiness failed/, 'counter-readiness-rejected'],
+            [/Canonical housing readiness failed/, 'housing-readiness-rejected'],
+            [/incompatible index|incompatible index exists/i, 'incompatible-index']
+        ];
+        const known = ['HostedServiceIndexSafetyError', 'AcademicDemoSafetyError', 'HousingMigrationError', 'DatabaseReadinessError']
+            .includes(cause?.name) ? knownReasons.find(([pattern]) => pattern.test(cause.message || ''))?.[1] : null;
+        const category = code === 13 ? 'authorization' : code === 18 ? 'authentication'
+            : code === 11000 ? 'duplicate-key' : code === 85 || code === 86 ? 'index-conflict'
+            : ['MongoServerSelectionError', 'MongoNetworkError', 'MongooseServerSelectionError'].includes(cause?.name)
+                ? 'connection-or-tls'
+                : known || (cause?.name === 'DatabaseReadinessError' || cause?.name === 'IdentityMigrationError'
+                    ? 'readiness-rejected'
+                    : ['HostedServiceIndexSafetyError', 'AcademicDemoSafetyError', 'HousingMigrationError'].includes(cause?.name)
+                        ? 'safety-check-rejected' : 'operation-failed');
+        const error = new Error('Hosted preparation stopped.');
+        error.name = 'HostedServiceStageError';
+        error.diagnostic = { stage, category, code };
+        throw error;
+    }
+};
 const CONFIRM = `ACADEMIC_DEMO_SERVICE_INDEXES:${DATABASE}`;
 const MAX_BACKUP_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -97,32 +137,35 @@ const runHostedServiceIndexPreparation = async ({ connection, authorization,
     finalReadiness = [() => verifyIndexReadiness(), (db) => verifyIdentityDatabaseReadiness({ db })] }) => {
     const { mode, manifest } = authorization;
     if (!['dry-run', 'apply'].includes(mode)) reject('Invalid preparation mode.');
-    await topology(connection);
+    await atStage('topology', () => topology(connection));
     const db = connection.db;
-    await backupInventory(db, manifest);
-    await identityPreflight({ db });
-    for (const verify of readiness) await verify();
-    const initial = await preflight(db);
+    await atStage('backup-inventory', () => backupInventory(db, manifest));
+    await atStage('identity', () => identityPreflight({ db }));
+    const readinessStages = ['transactions', 'counters', 'housing'];
+    for (const [index, verify] of readiness.entries()) await atStage(readinessStages[index], () => verify());
+    // The bootstrap migration pins the seed name. A populated installation
+    // may rename H01; startup requires its active identity, not the seed name.
+    const housingOptions = { housingValidation: { requireInitialHostelName: false } };
+    const initial = await atStage('index-preflight', () => preflight(db, housingOptions));
     if (initial.classification.state !== 'complete'
         || initial.indexPlan.create.some((item) => !SERVICE_INDEXES.includes(item))) {
         reject('Only the four service indexes may be missing in a complete canonical database.');
     }
-    await uniqueness(db, initial.names);
-    const before = await fingerprint(db);
-    const indexesBefore = await physicalInventory(db);
+    await atStage('service-uniqueness', () => uniqueness(db, initial.names));
+    const before = await atStage('document-fingerprint', () => fingerprint(db));
+    const indexesBefore = await atStage('physical-index-inventory', () => physicalInventory(db));
     const plan = initial.indexPlan.create;
     const labels = plan.map((item) => `${item.model}.${Object.keys(item.keys).join('+')}`);
     if (mode === 'dry-run') return { mode, indexesToCreate: labels, documentFingerprint: before.sha256, writesPerformed: false };
 
     // Recheck immediately before DDL. No migration, backfill or replacement path.
-    await topology(connection);
-    await backupInventory(db, manifest);
-    await identityPreflight({ db });
-    const current = await preflight(db);
-    await identityPreflight({ db });
-    await uniqueness(db, current.names);
-    const currentFingerprint = await fingerprint(db);
-    const currentIndexes = await physicalInventory(db);
+    await atStage('topology', () => topology(connection));
+    await atStage('backup-inventory', () => backupInventory(db, manifest));
+    await atStage('identity', () => identityPreflight({ db }));
+    const current = await atStage('index-preflight', () => preflight(db, housingOptions));
+    await atStage('service-uniqueness', () => uniqueness(db, current.names));
+    const currentFingerprint = await atStage('document-fingerprint', () => fingerprint(db));
+    const currentIndexes = await atStage('physical-index-inventory', () => physicalInventory(db));
     const serialize = (value) => mongoose.mongo.BSON.EJSON.stringify(value, { relaxed: false });
     if (current.classification.state !== 'complete' || serialize(current.indexPlan.create) !== serialize(plan)
         || currentFingerprint.sha256 !== before.sha256
@@ -130,38 +173,51 @@ const runHostedServiceIndexPreparation = async ({ connection, authorization,
         reject('Database state changed before index preparation; inspect read-only.');
     }
     for (const item of plan) {
-        try { await db.collection(initial.names[item.model]).createIndex(item.keys, indexOptions(item)); }
-        catch { reject('Additive index creation failed. Keep writers quiesced and inspect partial state read-only.'); }
+        await atStage('index-creation', () => db.collection(initial.names[item.model]).createIndex(item.keys, indexOptions(item)));
     }
-    const final = await preflight(db);
+    const final = await atStage('index-preflight', () => preflight(db, housingOptions));
     if (final.classification.state !== 'complete' || final.indexPlan.create.length) reject('Full required index plan is not complete.');
-    for (const verify of finalReadiness) await verify(db);
-    for (const verify of readiness) await verify();
-    const after = await fingerprint(db);
+    for (const [index, verify] of finalReadiness.entries()) {
+        await atStage(index === 0 ? 'full-index-readiness' : 'full-identity-readiness', () => verify(db));
+    }
+    for (const [index, verify] of readiness.entries()) await atStage(readinessStages[index], () => verify());
+    const after = await atStage('document-fingerprint', () => fingerprint(db));
     if (before.sha256 !== after.sha256 || before.documentCount !== after.documentCount
         || serialize(initial.inventory.counterReadiness) !== serialize(final.inventory.counterReadiness)
         || initial.inventory.fingerprint !== final.inventory.fingerprint) {
         reject('Business state changed; keep writers quiesced and inspect read-only.');
     }
-    assertOnlyPlannedIndexesAdded({ before: indexesBefore, after: await physicalInventory(db), planned: plan, names: initial.names });
-    await backupInventory(db, manifest);
+    const indexesAfter = await atStage('physical-index-inventory', () => physicalInventory(db));
+    await atStage('postflight-preservation', () => assertOnlyPlannedIndexesAdded({
+        before: indexesBefore, after: indexesAfter, planned: plan, names: initial.names
+    }));
+    await atStage('backup-inventory', () => backupInventory(db, manifest));
     return { mode, state: plan.length ? 'prepared' : 'no-op', indexesCreated: labels,
         documentFingerprint: after.sha256, businessRecordWrites: 0, ready: true };
 };
 
 const main = async (args = process.argv.slice(2), env = process.env) => {
     const uri = env.HMS_ACADEMIC_DEMO_MIGRATION_URI;
-    const authorization = validateHostedServicePreparation({ uri, env, args });
+    const authorization = await atStage('authorization-backup', () => validateHostedServicePreparation({ uri, env, args }));
+    let failed = false;
     try {
-        await mongoose.connect(uri, { autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10000 });
+        await atStage('connection', () => mongoose.connect(uri, { autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10000 }));
         const result = await runHostedServiceIndexPreparation({ connection: mongoose.connection, authorization });
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    } finally { await mongoose.disconnect(); }
+    } catch (error) {
+        failed = true;
+        throw error;
+    } finally {
+        try { await atStage('disconnect', () => mongoose.disconnect()); }
+        catch (error) { if (!failed) throw error; }
+    }
 };
 if (require.main === module) main().catch((error) => {
-    process.stderr.write(error.name === 'HostedServiceIndexSafetyError' || error.name === 'AcademicDemoSafetyError'
+    process.stderr.write(error.name === 'HostedServiceStageError'
+        ? 'Hosted preparation stopped: ' + JSON.stringify(error.diagnostic) + '. Keep writers quiesced.\n'
+        : error.name === 'HostedServiceIndexSafetyError' || error.name === 'AcademicDemoSafetyError'
         || error.name === 'HousingMigrationError' ? error.message + '\n'
         : 'Hosted preparation failed. Keep writers quiesced and inspect state read-only.\n');
     process.exitCode = 1;
 });
-module.exports = { validateHostedServicePreparation, verifyBackupInventory, verifyServiceUniqueness, runHostedServiceIndexPreparation, main };
+module.exports = { atStage, validateHostedServicePreparation, verifyBackupInventory, verifyServiceUniqueness, runHostedServiceIndexPreparation, main };

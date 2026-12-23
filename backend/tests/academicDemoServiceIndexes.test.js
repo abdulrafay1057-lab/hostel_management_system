@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { APPROVED_ATLAS_SRV_HOST: host, APPROVED_REPLICA_SET: set, APPROVED_STANDARD_HOSTS } = require('../utils/academicDemoTarget');
 const { COMPLETED_INDEX_SERVICE_REQUIREMENTS: serviceIndexes } = require('../scripts/migrateHousing');
-const { validateHostedServicePreparation, verifyBackupInventory, runHostedServiceIndexPreparation } =
+const { atStage, validateHostedServicePreparation, verifyBackupInventory, runHostedServiceIndexPreparation } =
     require('../scripts/prepareAcademicDemoServiceIndexes');
 
 const uri = `mongodb://test:synthetic@${APPROVED_STANDARD_HOSTS.join(',')}/hms_academic_demo?authSource=admin&replicaSet=${set}&retryWrites=true&tls=true&w=majority`;
@@ -93,10 +93,39 @@ test('dry-run performs no index writes and rejects unrelated work', async () => 
     assert.deepEqual(invalid.writes, []);
 });
 
+test('stage diagnostics redact errors and preserve only approved categories and codes', async () => {
+    const sensitive = 'mongodb://private:secret@example.invalid/data';
+    await assert.rejects(atStage('connection', async () => {
+        throw Object.assign(new Error(sensitive), { name: 'MongoServerError', code: 18 });
+    }), (error) => {
+        assert.deepEqual(error.diagnostic, { stage: 'connection', category: 'authentication', code: 18 });
+        assert.doesNotMatch(JSON.stringify(error), /private|secret|example/);
+        return true;
+    });
+    await assert.rejects(atStage('housing', async () => {
+        throw Object.assign(new Error('Canonical housing is partial or inconsistent: exactly one active H01 hostel is required.'),
+            { name: 'HousingMigrationError' });
+    }), (error) => error.diagnostic.category === 'active-h01-required');
+    await assert.rejects(atStage('backup-inventory', async () => {
+        throw Object.assign(new Error('Document inventory differs from the verified backup'), { name: 'HostedServiceIndexSafetyError' });
+    }), (error) => error.diagnostic.category === 'backup-documents-changed');
+});
+
+test('readiness failures identify the failing stage before any write', async () => {
+    const { deps, writes } = harness('dry-run');
+    deps.readiness = [async () => true, async () => true, async () => {
+        throw Object.assign(new Error('private document details'), { name: 'DatabaseReadinessError' });
+    }];
+    await assert.rejects(runHostedServiceIndexPreparation(deps), (error) =>
+        error.diagnostic.stage === 'housing' && error.diagnostic.category === 'readiness-rejected');
+    assert.deepEqual(writes, []);
+});
+
 test('apply fails closed on partial DDL failure and never replaces indexes', async () => {
     const { deps } = harness('apply');
     let calls = 0;
     deps.connection.db.collection = () => ({ createIndex: async () => { if (++calls === 2) throw Error('failure'); } });
-    await assert.rejects(runHostedServiceIndexPreparation(deps), /inspect partial state read-only/);
+    await assert.rejects(runHostedServiceIndexPreparation(deps), (error) =>
+        error.name === 'HostedServiceStageError' && error.diagnostic.stage === 'index-creation');
     assert.equal(calls, 2);
 });

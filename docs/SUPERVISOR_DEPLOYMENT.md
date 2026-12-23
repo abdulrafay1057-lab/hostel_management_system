@@ -64,3 +64,14 @@ This is owner-reported evidence. J.4.1/J.4.2 automated verification covers
 the isolated integration environment, and J.4.3 local readiness is separate.
 Hosted browser acceptance and populated-cloud restore verification remain
 unverified. No full regression was run for this deployment preparation.
+
+### J.5.3 owner-reported Atlas preparation
+
+The owner reports a successful fresh encrypted backup and guarded dry-run,
+apply and post-check (all exit 0). Four approved Hostel Services indexes
+were created, with 39/39 required indexes ready and zero missing. The
+pre-apply document fingerprint was preserved and the apply reported zero
+business-record writes. These are owner-reported cloud results and were not
+independently verified in this documentation update. The encrypted backup
+and authenticated decryption do not establish a tested restore. Hosted
+browser acceptance remains a separate check.

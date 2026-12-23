@@ -428,11 +428,11 @@ const validateLegacyInventory = (inventory) => {
     });
 };
 
-const validateCompleteInventory = (inventory) => {
+const validateCompleteInventory = (inventory, { requireInitialHostelName = true } = {}) => {
     const initialHostels = inventory.hostels.filter((hostel) => hostel.code === 'H01');
-    if (initialHostels.length !== 1 || initialHostels[0].name !== 'Harbor Hostel'
+    if (initialHostels.length !== 1 || (requireInitialHostelName && initialHostels[0].name !== 'Harbor Hostel')
         || initialHostels[0].status !== 'Active' || initialHostels[0].archivedAt) {
-        throw safetyError('Canonical housing is partial or inconsistent: exactly one active H01 Harbor Hostel is required.');
+        throw safetyError('Canonical housing is partial or inconsistent: exactly one active H01 hostel is required.');
     }
     const hostelsById = new Map(inventory.hostels.map((hostel) => [String(hostel._id), hostel]));
     const roomsById = new Map(inventory.rooms.map((room) => [String(room._id), room]));
@@ -533,14 +533,14 @@ const validateCompleteInventory = (inventory) => {
     });
 };
 
-const classifyInventory = (inventory) => {
+const classifyInventory = (inventory, options = {}) => {
     const canonicalBusinessCount = inventory.hostels.length + inventory.beds.length + inventory.allotments.length;
     const hasRoomLink = inventory.rooms.some((room) => room.hostelId !== null && room.hostelId !== undefined);
     if (canonicalBusinessCount === 0 && !hasRoomLink) return validateLegacyInventory(inventory);
     // Empty Rooms and/or unassigned Students are valid canonical states. The
     // complete-state validator checks every relationship and capacity rather
     // than treating zero Bed or Allotment counts as evidence of partial work.
-    return validateCompleteInventory(inventory);
+    return validateCompleteInventory(inventory, options);
 };
 
 const collectionNames = (models) => ({
@@ -614,7 +614,7 @@ const readIndexMap = async (db, models = DEFAULT_MODELS) => {
 
 const inspectPreflight = async (db, options = {}) => {
     const inventory = await loadInventory(db, options);
-    const classification = classifyInventory(inventory);
+    const classification = classifyInventory(inventory, options.housingValidation);
     const { indexMap, collections, names } = await readIndexMap(db, options.models || DEFAULT_MODELS);
     const indexPlan = inspectRequiredIndexPlan(indexMap);
     return { inventory, classification, indexPlan, indexMap, collections, names, models: options.models || DEFAULT_MODELS };

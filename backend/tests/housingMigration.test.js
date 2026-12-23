@@ -636,6 +636,16 @@ test('complete canonical state allows no active allotments and preserves unresol
         allotments: [], students: [], counters: [], payments: [], maintenance: []
     };
     assert.equal(classifyInventory(emptyRoomState).state, 'complete');
+    const renamed = { ...emptyRoomState, hostels: [{ ...emptyRoomState.hostels[0], name: 'Renamed Hostel' }] };
+    assert.throws(() => classifyInventory(renamed), /exactly one active H01/);
+    assert.equal(classifyInventory(renamed, { requireInitialHostelName: false }).state, 'complete');
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [] }, { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [...renamed.hostels, ...renamed.hostels] },
+        { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [{ ...renamed.hostels[0], archivedAt: new Date() }] },
+        { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, rooms: [{ ...renamed.rooms[0], hostelId: oid() }] },
+        { requireInitialHostelName: false }), /valid Hostel relationship/);
     assert.throws(() => classifyInventory({ ...emptyRoomState, hostels: [{ ...emptyRoomState.hostels[0], status: 'Inactive' }] }), /exactly one active H01/);
     const unresolved = {
         ...emptyRoomState,
