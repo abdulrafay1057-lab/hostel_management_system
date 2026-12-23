@@ -63,7 +63,7 @@ The owner confirmed local browser acceptance of the supervisor enhancements.
 This is owner-reported evidence. J.4.1/J.4.2 automated verification covers
 the isolated integration environment, and J.4.3 local readiness is separate.
 Hosted browser acceptance and populated-cloud restore verification remain
-unverified. No full regression was run for this deployment preparation.
+unverified at that checkpoint. No full regression was run for this deployment preparation.
 
 ### J.5.3 owner-reported Atlas preparation
 
@@ -74,4 +74,7 @@ pre-apply document fingerprint was preserved and the apply reported zero
 business-record writes. These are owner-reported cloud results and were not
 independently verified in this documentation update. The encrypted backup
 and authenticated decryption do not establish a tested restore. Hosted
-browser acceptance remains a separate check.
+browser acceptance was subsequently reported successful by the owner at J.6,
+along with frontend and backend Vercel deployment. These reports are not
+independent verification. Temporary unrestricted Atlas ingress and untested
+backup restoration remain limitations.

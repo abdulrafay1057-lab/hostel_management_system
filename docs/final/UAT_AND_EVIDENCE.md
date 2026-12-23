@@ -1,10 +1,20 @@
 # UAT and verification evidence
 
 For J.5.1, the owner confirmed local browser acceptance of the supervisor
-enhancements. This evidence is owner-reported. J.4.1/J.4.2 automated results
-and J.4.3 local readiness are separate from hosted acceptance. Hosted
-supervisor browser acceptance, populated-cloud restore verification and
-restricted Atlas ingress remain outstanding. See
+enhancements. J.6 records owner-confirmed successful online functionality
+checks for complaint deadlines and extensions, notice expiration countdowns,
+Hostel Services catalogue and request lifecycle, and Provost positions with
+existing permissions. The owner reports successful frontend and backend Vercel
+deployments. These results were not independently observed here.
+
+The owner reports Atlas preparation created four approved indexes, verified
+39/39 required indexes with none missing, preserved the document fingerprint
+and performed zero business-record writes. Dry-run, apply and post-check
+exited 0. Encrypted backup and authenticated decryption were reported passed;
+restore testing remains unverified.
+
+J.4.1/J.4.2 automated verification and J.4.3 local readiness are separate
+from hosted browser acceptance. Restricted Atlas ingress remains outstanding. See
 [supervisor deployment preparation](../SUPERVISOR_DEPLOYMENT.md).
 
 This record distinguishes automated evidence, historical reports, and
@@ -176,7 +186,8 @@ edge-case outcomes were not supplied; those remain unverified.
 The owner reports temporary unrestricted Atlas IP access is used for Vercel
 Hobby connectivity. This is a security limitation: broad source-IP access is
 not equivalent to a restricted production network boundary. A populated
-`hms_academic_demo` backup and successful restoration have not been verified.
+`hms_academic_demo` backup and authenticated decryption were reported verified
+at J.5; successful restoration remains unverified.
 The earlier encrypted `hms_demo_v2` archive/decryption evidence is for a
 different database and does not prove hosted database recoverability.
 

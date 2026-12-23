@@ -455,11 +455,17 @@ static egress or an approved private/static-egress relay, and then remove the
 broad Atlas rule. Do not use a broad database role as a workaround. The exact
 current Atlas access-list entry was not independently checked here.
 
-No populated-cloud backup or restore rehearsal has been verified for
-`hms_academic_demo`. The local encrypted `hms_demo_v2` backup evidence does
-not establish a backup or recovery for this hosted database. Follow
-[`BACKUP_RESTORE.md`](BACKUP_RESTORE.md) before establishing a hosted backup
-procedure; authenticated decryption alone is not restore verification.
+The owner reports a verified encrypted backup and authenticated decryption
+for `hms_academic_demo` at J.5.3. An isolated restore remains untested.
+Follow [`BACKUP_RESTORE.md`](BACKUP_RESTORE.md) for backup and separately
+authorized restoration procedures.
+
+J.6 records owner-reported successful frontend and backend Vercel deployments
+and online supervisor functionality checks. The owner reports 39/39 required
+indexes, four additive service indexes, unchanged document fingerprints and
+zero business-record writes during preparation. Existing environment secrets
+and production settings must be retained. The temporary broad Atlas ingress
+remains a security limitation.
 
 The owner reports successful online functional, role-based, mobile, and
 public-access checks. They are owner-reported acceptance, not independent
