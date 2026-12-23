@@ -71,5 +71,17 @@ test('embedded inventory helper rejects an unapproved URI before constructing a 
             HMS_ACADEMIC_DEMO_BACKUP_URI: 'mongodb://127.0.0.1:27017/other' }
     });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Read-only inventory failed/);
+    assert.match(result.stderr, /"stage":"helper-initialization"/);
+});
+
+test('preflight diagnostics expose only fixed stages and safe error categories', () => {
+    const match = script.match(/function New-InventoryScript\s*\{\s*@'\r?\n([\s\S]*?)\r?\n'@\s*\}/);
+    assert.ok(match);
+    assert.match(match[1], /stage = 'connect'/);
+    for (const stage of ['database-identity', 'topology', 'list-collections', 'read-inventory']) {
+        assert.ok(match[1].includes(`stage = '${stage}'`));
+    }
+    assert.doesNotMatch(match[1], /console\.|error\.message|error\.stack|stderr\.write\(uri/);
+    assert.match(script, /if \(!\$PreflightOnly\)\s*\{\s*\[IO\.File\]::WriteAllText\(\$configPath/);
+    assert.match(script, /Temporary credential cleanup could not be verified/);
 });
