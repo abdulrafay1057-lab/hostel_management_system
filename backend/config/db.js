@@ -12,7 +12,7 @@ const connectDB = async () => {
         console.log('MongoDB connected successfully!');
     }
     catch (error) {
-        throw new Error('MongoDB connection failed. Verify MONGO_URI and database availability.');
+        throw new Error('MongoDB connection failed. Verify MONGO_URI and database availability.', { cause: error });
     }
 };
 

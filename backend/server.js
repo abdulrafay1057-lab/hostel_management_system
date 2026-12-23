@@ -10,6 +10,7 @@ const { verifyIdentityReadiness } = require('./config/identityReadiness');
 const { config } = require('./config/env');
 const { createGracefulShutdown } = require('./utils/shutdown');
 const { createReadinessGate } = require('./utils/readinessGate');
+const { runStartupStage, logStartupFailure } = require('./utils/runtimeDiagnostics');
 
 const authRoutes = require('./routes/authRoutes');
 const studentRoutes = require('./routes/studentRoutes');
@@ -53,13 +54,13 @@ const verifyStartupReadiness = async ({
 } = {}) => {
     let connected = false;
     try {
-        await connect();
+        await runStartupStage('connection', connect);
         connected = true;
-        await verifyTransactions();
-        await verifyIndexes();
-        await verifyCounters();
-        await verifyHousing();
-        await verifyIdentity();
+        await runStartupStage('transactions', verifyTransactions);
+        await runStartupStage('indexes', verifyIndexes);
+        await runStartupStage('counters', verifyCounters);
+        await runStartupStage('housing', verifyHousing);
+        await runStartupStage('identity', verifyIdentity);
     } catch (error) {
         if (connected) {
             try {
@@ -75,7 +76,8 @@ const verifyStartupReadiness = async ({
 const ensureServerlessReady = createReadinessGate(() => verifyStartupReadiness());
 if (config.isVercelServerless) {
     app.use((req, res, next) => {
-        ensureServerlessReady().then(() => next()).catch(() => {
+        ensureServerlessReady().then(() => next()).catch((error) => {
+            logStartupFailure(error);
             if (!res.headersSent) {
                 res.status(503).json({ success: false, message: 'Service is temporarily unavailable.' });
             }
@@ -159,7 +161,7 @@ if (require.main === module) {
         process.on('SIGINT', shutdown);
         process.on('SIGTERM', shutdown);
     }).catch((error) => {
-        console.error('HMS server failed to start:', error.message);
+        logStartupFailure(error);
         process.exitCode = 1;
     });
 }

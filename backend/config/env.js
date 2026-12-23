@@ -127,6 +127,14 @@ const validateEnvironment = (env = process.env) => {
     });
 };
 
-const config = validateEnvironment();
+let config;
+try {
+    config = validateEnvironment();
+} catch (cause) {
+    const error = new Error('HMS environment configuration rejected.', { cause });
+    error.name = 'ConfigurationError';
+    console.error(JSON.stringify({ event: 'hms-startup-failed', stage: 'startup', category: 'environment-configuration' }));
+    throw error;
+}
 
 module.exports = { config, validateEnvironment };
