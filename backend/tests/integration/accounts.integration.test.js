@@ -126,7 +126,8 @@ test('real HTTP account administration and role permission boundaries', { timeou
 
             assert.equal(response.status, 201, JSON.stringify(response.body));
             assert.equal(response.body.success, true);
-            assert.deepEqual(Object.keys(response.body.data).sort(), ['_id', 'createdAt', 'email', 'isActive', 'name', 'role'].sort());
+            assert.deepEqual(Object.keys(response.body.data).sort(), ['_id', 'createdAt', 'email', 'institutionalPosition', 'isActive', 'name', 'role'].sort());
+            assert.equal(response.body.data.institutionalPosition, null);
             createdStaff = await models.User.findById(response.body.data._id).lean();
             assert.ok(createdStaff);
             fixtures.track('User', createdStaff._id);
@@ -264,7 +265,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
             assert.equal(listed.some((account) => String(account._id) === String(linkedStudent.user._id)), false);
             assert.ok(listed.every((account) => ['staff', 'warden', 'office_staff', 'security_staff', 'university_management'].includes(account.role)));
             for (const account of listed) {
-                assert.deepEqual(Object.keys(account).sort(), ['_id', 'name', 'email', 'role', 'isActive', 'createdAt'].sort());
+                assert.deepEqual(Object.keys(account).sort(), ['_id', 'name', 'email', 'role', 'institutionalPosition', 'isActive', 'createdAt'].sort());
                 assert.equal(JSON.stringify(account).includes(PASSWORD), false);
                 assert.equal(Object.hasOwn(account, 'passwordHash'), false);
             }
@@ -301,7 +302,7 @@ test('real HTTP account administration and role permission boundaries', { timeou
 
             const disabled = await api(`/api/accounts/staff/${createdStaff._id}/disable`, { method: 'PATCH', token: admin.token });
             assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
-            assert.deepEqual(Object.keys(disabled.body.data).sort(), ['_id', 'createdAt', 'email', 'isActive', 'name', 'role'].sort());
+            assert.deepEqual(Object.keys(disabled.body.data).sort(), ['_id', 'createdAt', 'email', 'institutionalPosition', 'isActive', 'name', 'role'].sort());
             assert.equal(disabled.body.data.role, 'office_staff');
             assert.equal(disabled.body.data.isActive, false);
             const afterTarget = await models.User.findById(createdStaff._id).lean();

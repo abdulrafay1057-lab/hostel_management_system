@@ -59,3 +59,14 @@ test('notice visibility filters expiry and role audiences without stored Expired
     assert.equal(noticeVisibleTo({ ...published, expiresAt: new Date(now.getTime()) }, 'admin', now), false);
     assert.equal(noticeVisibleTo({ ...published, status: 'Archived' }, 'admin', now), false);
 });
+
+test('expiry accepts explicit timezone timestamps, preserves no expiry and rejects publication boundary', () => {
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    assert.equal(validateNoticeContent(content()).expiresAt, null);
+    assert.equal(validateNoticeContent(content({ expiresAt: '2027-01-01T05:00:01+05:00' })).expiresAt.toISOString(), '2027-01-01T00:00:01.000Z');
+    for (const expiresAt of ['2027-01-01', '2027-01-01T05:00:00', 'invalid']) {
+        assert.throws(() => validateNoticeContent(content({ expiresAt })), { status: 400 });
+    }
+    assert.throws(() => validateNoticeTransition({ notice: { status: 'Draft', expiresAt: now }, targetStatus: 'Published', actorId: id(), now }), { status: 400 });
+    assert.equal(noticeVisibleTo({ status: 'Published', audienceType: 'all', expiresAt: null }, 'student', now), true);
+});

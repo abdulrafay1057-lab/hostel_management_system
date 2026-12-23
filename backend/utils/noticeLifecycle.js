@@ -19,10 +19,19 @@ const clean = (value, field, max) => {
 };
 const parseOptionalDate = (value, field) => {
     if (value === undefined || value === null || value === '') return null;
-    if (!(value instanceof Date) && typeof value !== 'string') throw noticeError(`${field} must be a valid date.`);
+    if (!(value instanceof Date) && (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(value))) {
+        throw noticeError(`${field} must be an ISO timestamp with a timezone.`);
+    }
     const date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
     if (Number.isNaN(date.getTime())) throw noticeError(`${field} must be a valid date.`);
     return date;
+};
+
+const validateNoticeExpiry = (expiresAt, publishedAt) => {
+    if (expiresAt && publishedAt && (!Number.isFinite(new Date(expiresAt).getTime())
+        || !Number.isFinite(new Date(publishedAt).getTime()) || new Date(expiresAt) <= new Date(publishedAt))) {
+        throw noticeError('Expiry must be later than publication time.');
+    }
 };
 
 const validateNoticeContent = (input = {}) => {
@@ -49,9 +58,7 @@ const validateNoticeTransition = ({ notice, targetStatus, actorId, now = new Dat
     if (!actorId) throw noticeError('An authenticated actor is required.', 401);
     if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw noticeError('A valid transition time is required.');
     if (targetStatus === 'Published' && notice.status === 'Draft') {
-        if (notice.expiresAt && (!Number.isFinite(new Date(notice.expiresAt).getTime()) || new Date(notice.expiresAt) <= now)) {
-            throw noticeError('Expiry must be later than publication time.');
-        }
+        validateNoticeExpiry(notice.expiresAt, now);
         return { status: 'Published', publishedBy: actorId, publishedAt: now };
     }
     if (targetStatus === 'Archived' && ['Draft', 'Published'].includes(notice.status)) {
@@ -64,4 +71,4 @@ const noticeVisibleTo = (notice, role, now = new Date()) => notice?.status === '
     && (!notice.expiresAt || new Date(notice.expiresAt) > now)
     && (notice.audienceType === 'all' || notice.audienceRoles?.includes(role));
 
-module.exports = { INSTITUTIONAL_ROLES, NOTICE_AUDIENCE_TYPES, NOTICE_BODY_MAX, NOTICE_CATEGORIES, NOTICE_PRIORITIES, NOTICE_STATUSES, NOTICE_TITLE_MAX, noticeVisibleTo, validateNoticeContent, validateNoticeTransition };
+module.exports = { INSTITUTIONAL_ROLES, NOTICE_AUDIENCE_TYPES, NOTICE_BODY_MAX, NOTICE_CATEGORIES, NOTICE_PRIORITIES, NOTICE_STATUSES, NOTICE_TITLE_MAX, noticeVisibleTo, validateNoticeContent, validateNoticeExpiry, validateNoticeTransition };

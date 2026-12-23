@@ -3,7 +3,7 @@ import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Selec
 import { complaintsApi, type Complaint, type ComplaintAssignee, type ComplaintCategory, type ComplaintListQuery, type ComplaintPage, type ComplaintStatus } from '../lib/api'
 import { useAuth } from '../lib/auth-context'
 import { useStudents } from '../lib/students-context'
-import { COMPLAINT_CATEGORIES, complaintActions, complaintStatusTone, createComplaintActionGate, validateComplaintDraft } from '../lib/complaints'
+import { COMPLAINT_CATEGORIES, complaintActions, complaintDeadline, complaintStatusTone, createComplaintActionGate, validateComplaintDraft } from '../lib/complaints'
 import { go } from '../lib/router'
 
 const statuses: ComplaintStatus[] = ['Submitted', 'In Progress', 'Awaiting Student', 'Resolved', 'Closed', 'Cancelled', 'Rejected']
@@ -114,17 +114,41 @@ export default function Complaints() {
     {loading ? <Spinner label="Loading complaints" /> : !page?.data.length ? <EmptyState title="No complaints">There are no complaints in this view.</EmptyState> : <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
       <div className="space-y-3">{page.data.map((item) => <button key={item._id} onClick={() => void choose(item)} className={`w-full rounded-2xl border bg-white p-4 text-left shadow-sm hover:border-brand-400 ${selected?._id === item._id ? 'border-brand-500 ring-2 ring-brand-100' : 'border-line'}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-bold">{item.subject}</span><Badge tone={complaintStatusTone(item.status)}>{item.status}</Badge></div><p className="mt-1 text-sm text-muted">{item.category} · {dateLabel(item.createdAt)}</p>{manager && <p className="mt-1 text-xs text-muted">{studentName(item.studentId)}</p>}</button>)}
         {page.total > page.limit && <div className="flex items-center justify-between"><Button variant="secondary" disabled={page.page <= 1 || busy} onClick={() => void load(page.page - 1)}>Previous</Button><span className="text-sm">Page {page.page}</span><Button variant="secondary" disabled={page.page * page.limit >= page.total || busy} onClick={() => void load(page.page + 1)}>Next</Button></div>}</div>
-      <div>{selected ? <ComplaintDetails item={selected} manager={manager} assignees={assignees} assigneeId={assigneeId} setAssigneeId={setAssigneeId} studentLabel={studentName(selected.studentId)} busy={busy} content={content} setContent={setContent} reason={reason} setReason={setReason} onAction={(key) => act(selected, key)} /> : <Card><EmptyState title="Select a complaint">Choose a complaint to view its history and available actions.</EmptyState></Card>}</div>
+      <div>{selected ? <ComplaintDetails key={selected._id} item={selected} manager={manager} assignees={assignees} assigneeId={assigneeId} setAssigneeId={setAssigneeId} studentLabel={studentName(selected.studentId)} busy={busy} content={content} setContent={setContent} reason={reason} setReason={setReason} onAction={(key) => act(selected, key)} onExtend={(dueAt, explanation) => run('Deadline extended.', () => complaintsApi.extendDeadline(selected._id, dueAt, explanation))} /> : <Card><EmptyState title="Select a complaint">Choose a complaint to view its history and available actions.</EmptyState></Card>}</div>
     </div>}
   </div>
 }
 
-function ComplaintDetails({ item, manager, assignees, assigneeId, setAssigneeId, studentLabel, busy, content, setContent, reason, setReason, onAction }: { item: Complaint; manager: boolean; assignees: ComplaintAssignee[]; assigneeId: string; setAssigneeId: (value: string) => void; studentLabel: string; busy: boolean; content: string; setContent: (value: string) => void; reason: string; setReason: (value: string) => void; onAction: (action: string) => void }) {
+function ComplaintDetails({ item, manager, assignees, assigneeId, setAssigneeId, studentLabel, busy, content, setContent, reason, setReason, onAction, onExtend }: { item: Complaint; manager: boolean; assignees: ComplaintAssignee[]; assigneeId: string; setAssigneeId: (value: string) => void; studentLabel: string; busy: boolean; content: string; setContent: (value: string) => void; reason: string; setReason: (value: string) => void; onAction: (action: string) => void; onExtend: (dueAt: string, reason: string) => Promise<boolean> }) {
   const actions = complaintActions(manager ? 'admin' : 'student', item)
+  const [clock, setClock] = useState(Date.now)
+  const [newDue, setNewDue] = useState('')
+  const [extensionReason, setExtensionReason] = useState('')
+  const deadline = complaintDeadline(item, clock)
+  useEffect(() => {
+    if (!item.resolutionDueAt || ['Resolved', 'Closed', 'Cancelled', 'Rejected'].includes(item.status)) return
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [item.resolutionDueAt, item.status])
+  const extend = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const date = new Date(newDue)
+    if (!Number.isFinite(date.getTime()) || !extensionReason.trim() || date.getTime() <= Date.parse(item.resolutionDueAt || '')) return
+    if (await onExtend(date.toISOString(), extensionReason.trim())) { setNewDue(''); setExtensionReason('') }
+  }
   const assignee = assignees.find((x) => x._id === item.assignedTo)
   const form = (label: string, action: string, required = true, buttonLabel = label) => <div className="space-y-2"><Field label={label} required={required}>{({ id }) => <Textarea id={id} maxLength={4000} rows={3} required={required} value={action === 'reopen' || action === 'reject' ? reason : content} onChange={(e) => (action === 'reopen' || action === 'reject' ? setReason : setContent)(e.target.value)} />}</Field><Button size="sm" disabled={busy || !(action === 'reopen' || action === 'reject' ? reason.trim() : content.trim())} onClick={() => onAction(action)}>{busy ? 'Saving…' : buttonLabel}</Button></div>
   return <Card title={item.subject} action={<Badge tone={complaintStatusTone(item.status)}>{item.status}</Badge>}>
     <div className="space-y-4 text-sm"><p className="text-muted">{item.category}{item.location ? ` · ${item.location}` : ''} · Submitted {dateLabel(item.createdAt)}</p>{manager && <p><span className="font-semibold">Student:</span> {studentLabel}</p>}<p className="whitespace-pre-wrap">{item.description}</p>
+      <section className="rounded-lg border border-line p-3"><h3 className="font-bold">Resolution deadline</h3>
+        {deadline ? <><p className={`mt-1 font-semibold ${deadline.tone === 'green' ? 'text-emerald-700' : deadline.tone === 'amber' ? 'text-amber-700' : 'text-red-700'}`}>{deadline.label}</p><p className="text-xs text-muted">Due {dateLabel(item.resolutionDueAt)}</p></> : <p className="text-muted">No deadline recorded.</p>}
+        {manager && deadline && !deadline.stopped && <form className="mt-3 space-y-2" onSubmit={(event) => void extend(event)}>
+          <Field label="New deadline" required>{({ id }) => <Input id={id} type="datetime-local" required value={newDue} onChange={(e) => setNewDue(e.target.value)} />}</Field>
+          <Field label="Extension reason" required>{({ id }) => <Textarea id={id} required maxLength={1000} value={extensionReason} onChange={(e) => setExtensionReason(e.target.value)} />}</Field>
+          <Button size="sm" type="submit" disabled={busy || !newDue || !extensionReason.trim() || Date.parse(newDue) <= Date.parse(item.resolutionDueAt || '')}>Extend deadline</Button>
+        </form>}
+        {manager && !!item.deadlineHistory?.length && <History title="Deadline changes" entries={item.deadlineHistory.map((entry) => ({ text: `${dateLabel(entry.previousDueAt)} → ${dateLabel(entry.dueAt)} · ${entry.reason}`, at: entry.changedAt, who: 'Management' }))} />}
+      </section>
       {item.informationRequest && <section className="rounded-lg bg-amber-50 p-3"><h3 className="font-bold">Information requested</h3><p className="mt-1 whitespace-pre-wrap">{item.informationRequest}</p></section>}
       {item.responses.length > 0 && <History title="Communication" entries={item.responses.map((x) => ({ text: x.content, at: x.createdAt, who: x.authorRole === 'student' ? 'Student' : 'Management' }))} />}
       {item.statusHistory.length > 0 && <History title="Status history" entries={item.statusHistory.map((x) => ({ text: `${x.fromStatus ?? 'New'} → ${x.toStatus}${x.reason ? ` · ${x.reason}` : ''}${x.content ? ` · ${x.content}` : ''}${x.resolutionNotes ? ` · ${x.resolutionNotes}` : ''}`, at: x.at, who: x.actorRole === 'student' ? 'Student' : 'Management' }))} />}

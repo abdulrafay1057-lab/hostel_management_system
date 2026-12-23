@@ -11,6 +11,7 @@ const navFor = navigationForRole
 const active = (path: string, to: string) => (to === '/' ? path === '/' : path === to || path.startsWith(to + '/'))
 
 function titleFor(path: string, role?: string) {
+  if (path === '/profile') return 'My Profile'
   if (role === 'security_staff' || role === 'university_management') return authRoleLabel(role)
   if (role === 'student') return navFor(role).find((n) => active(path, n.to))?.label ?? 'Not found'
   if (path === '/students/new') return 'Add student'
@@ -150,11 +151,13 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           )}
         </div>}
         <div className="flex items-center gap-3 border-l border-line pl-3">
+          <a href="#/profile" aria-label="My Profile" className="flex items-center gap-3 rounded-lg hover:bg-canvas">
           <span className="grid size-9 place-items-center rounded-full bg-brand-100 text-sm font-bold text-brand-700">{initials}</span>
           <span className="hidden leading-tight md:block">
             <span className="block text-sm font-bold">{user?.name}</span>
             <span className="block text-xs text-muted">{authRoleLabel(user?.role)}</span>
           </span>
+          </a>
           <Button size="sm" variant="ghost" disabled={logoutPending} onClick={() => void logout()}>{logoutPending ? 'Signing out…' : 'Sign out'}</Button>
         </div>
       </header>

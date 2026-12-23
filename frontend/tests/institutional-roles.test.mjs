@@ -74,7 +74,7 @@ test('role navigation and direct route guards match institutional permissions', 
   assert.deepEqual(nav('staff'), ['/', '/students', '/rooms', '/checkin', '/payments', '/maintenance', '/notices'])
   assert.deepEqual(nav('security_staff'), ['/visitors', '/notices'])
   assert.deepEqual(nav('university_management'), ['/reports', '/notices'])
-  assert.deepEqual(nav('student'), ['/', '/profile', '/rooms', '/checkin', '/payments', '/fees', '/maintenance', '/renewals', '/transfers', '/visitors', '/notices', '/complaints'])
+  assert.deepEqual(nav('student'), ['/', '/profile', '/rooms', '/checkin', '/payments', '/fees', '/maintenance', '/renewals', '/transfers', '/hostel-services', '/visitors', '/notices', '/complaints'])
   for (const role of ['admin', 'office_staff', 'student']) {
     assert.equal(routeAccess('/fees', role), 'allowed')
     assert.ok(nav(role).includes('/fees'))

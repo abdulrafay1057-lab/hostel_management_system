@@ -6,6 +6,7 @@ import { formatPaisa } from '../lib/fees'
 import { summarizeOwnFeeLiabilities } from '../lib/reports'
 import { useAuth } from '../lib/auth-context'
 import { formatCampusTimestamp } from '../lib/dates'
+import { countdown } from '../lib/countdown'
 import { activeMaintenanceCount, assignedStudentCount, overdueBalance } from '../lib/dashboardMetrics'
 import { authRoleLabel } from '../lib/api'
 import { canCreateStudents, canLoadOperationalDashboard, isRestrictedLandingRole } from '../lib/router'
@@ -23,6 +24,11 @@ function fmtTime(iso?: string) {
 }
 
 export default function Dashboard() {
+  const [noticeClock, setNoticeClock] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNoticeClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
   const { user, logout, logoutPending } = useAuth()
   const { students, loading, error, reload: reloadStudents } = useStudents()
   const [rooms, setRooms] = useState<Room[]>([])
@@ -161,7 +167,7 @@ export default function Dashboard() {
         {failedData.length > 0 && <Alert tone="error" title="Some dashboard data could not be loaded" action={<Button size="sm" variant="secondary" onClick={() => void loadData()}>Retry</Button>}>{failedData.map(([key, message]) => <p key={key}>{key === 'checkIns' ? 'Check-in history' : key}: {message}</p>)}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2">
           <Card title="Recent notices" action={<Button size="sm" variant="ghost" onClick={() => (location.hash = '/notices')}>View all</Button>}>
-            {noticesError ? <p role="alert" className="text-sm text-red-700">Notices could not be loaded.</p> : recentNotices.length ? <ul className="space-y-3">{recentNotices.map((notice) => <li key={notice._id}><p className="font-semibold">{notice.title}</p><p className="line-clamp-2 whitespace-pre-wrap text-sm text-muted">{notice.body}</p></li>)}</ul> : <p className="text-sm text-muted">No active notices.</p>}
+            {noticesError ? <p role="alert" className="text-sm text-red-700">Notices could not be loaded.</p> : recentNotices.some((notice) => !notice.expiresAt || Date.parse(notice.expiresAt) > noticeClock) ? <ul className="space-y-3">{recentNotices.filter((notice) => !notice.expiresAt || Date.parse(notice.expiresAt) > noticeClock).map((notice) => <li key={notice._id}><p className="font-semibold">{notice.title}</p><p className="line-clamp-2 whitespace-pre-wrap text-sm text-muted">{notice.body}</p>{notice.expiresAt && <p className="text-xs text-muted">Expires in {countdown(notice.expiresAt, noticeClock)?.label}</p>}</li>)}</ul> : <p className="text-sm text-muted">No active notices.</p>}
           </Card>
           <Card title="Room">
             <p className="text-sm text-muted">{loadState.rooms === 'error' ? 'Room assignment could not be loaded.' : loadState.rooms === 'loading' ? 'Loading room assignment…' : rooms[0] ? `${rooms[0].type} · Floor ${rooms[0].floor}` : 'No room is currently assigned to your account.'}</p>

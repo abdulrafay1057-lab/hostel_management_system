@@ -207,6 +207,24 @@ Maintenance workflow. See [INTEGRATION_TESTING.md](backend/INTEGRATION_TESTING.m
 for lifecycle safeguards, indexes, verification evidence, and the guarded demo
 index procedure.
 
+New complaints receive a server-generated resolution deadline 48 hours after
+submission. Set `COMPLAINT_DEADLINE_HOURS` to an integer from 1 to 8760 to
+change the duration for new submissions. Existing complaints without a deadline
+remain unchanged. Admin and Warden can extend an unresolved complaint's
+deadline with a required reason. Extensions retain their history and are logged
+transactionally. Awaiting Student does not pause the timer. The browser updates
+the displayed countdown locally and stops it on resolution or a terminal state.
+Urgency is green above 24 hours, amber up to 24 hours, and red up to 6 hours or
+when overdue. No database backfill or new index is required.
+
+Notices publish immediately when an authorized Admin or Warden publishes a
+draft. An optional expiry can be entered as a date and time in Pakistan time
+(Asia/Karachi). The API stores the UTC instant and requires expiry after
+publication. Readers stop seeing expired notices at the expiry instant, while
+management retains them in history. Notices without expiry remain visible under
+their existing audience rules. Countdown displays update in the browser without
+polling the API. No scheduled publishing or database migration is required.
+
 ## 10. Scope boundaries and remaining work
 
 The approved project modules are implemented; production deployment and

@@ -1,3 +1,5 @@
+param([switch]$PreflightOnly)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
@@ -108,17 +110,22 @@ const HOSTS = [
   const { MongoClient, BSON } = mongoose.mongo;
   const client = new MongoClient(uri, { serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000,
     socketTimeoutMS: 30000 });
+  let stage = 'connect';
   try {
     await client.connect();
+    stage = 'database-identity';
     const db = client.db(DATABASE);
     if (db.databaseName !== DATABASE) throw new Error('Database identity rejected.');
+    stage = 'topology';
     const hello = await db.admin().command({ hello: 1 });
     if (hello.setName !== REPLICA_SET || hello.isWritablePrimary !== true) throw new Error('Topology rejected.');
+    stage = 'list-collections';
     const collections = (await db.listCollections({}, { nameOnly: true }).toArray())
       .filter((item) => !item.name.startsWith('system.')).map((item) => item.name).sort();
     const inventory = [];
     let documentCount = 0;
     for (const name of collections) {
+      stage = 'read-inventory';
       const hash = crypto.createHash('sha256');
       let count = 0;
       const cursor = db.collection(name).find({}).sort({ _id: 1 });
@@ -130,8 +137,18 @@ const HOSTS = [
     process.stdout.write(JSON.stringify({ database: DATABASE, replicaSet: REPLICA_SET,
       collections: inventory, documentCount,
       inventorySha256: crypto.createHash('sha256').update(canonical).digest('hex') }));
+  } catch (error) {
+    // Never emit driver messages, stack traces, host details or document data.
+    const code = Number.isSafeInteger(error?.code) ? error.code : null;
+    const type = ['MongoServerError', 'MongoServerSelectionError', 'MongoNetworkError',
+      'MongoParseError', 'MongoServerClosedError'].includes(error?.name) ? error.name : 'OtherError';
+    const reason = code === 18 ? 'authentication' : code === 13 ? 'authorization'
+      : error?.name === 'MongoServerSelectionError' ? 'selection-or-TLS'
+      : error?.name === 'MongoNetworkError' ? 'network-or-TLS' : 'check-stage';
+    process.stderr.write(JSON.stringify({ stage, type, code, reason }));
+    process.exitCode = 1;
   } finally { await client.close(); }
-})().catch(() => { process.stderr.write('Read-only inventory failed; inspect locally without publishing diagnostics.'); process.exitCode = 1; });
+})().catch(() => { process.stderr.write('{"stage":"helper-initialization"}'); process.exitCode = 1; });
 '@
 }
 
@@ -150,7 +167,20 @@ function Get-ReadOnlyInventory {
         HMS_ACADEMIC_DEMO_BACKUP_URI = $Uri
         HMS_BACKUP_REPO_ROOT = $RepoRoot
     }
-    if ($result.ExitCode -ne 0) { throw 'The read-only target/topology/inventory check failed; no dump was started.' }
+    if ($result.ExitCode -ne 0) {
+        $diagnostic = 'helper-initialization-or-unclassified'
+        try {
+            $details = $result.StdErr | ConvertFrom-Json -ErrorAction Stop
+            if ($details.stage -in @('connect', 'database-identity', 'topology', 'list-collections', 'read-inventory', 'helper-initialization')) {
+                $diagnostic = [string]$details.stage
+                if ($details.PSObject.Properties['reason'] -and $details.reason -in @('authentication', 'authorization', 'selection-or-TLS', 'network-or-TLS', 'check-stage')) {
+                    $diagnostic += '/' + $details.reason
+                }
+                if ($details.PSObject.Properties['code'] -and $details.code -in @(13, 18)) { $diagnostic += '/' + $details.code }
+            }
+        } catch {}
+        throw "Read-only preflight failed at $diagnostic; no dump was started."
+    }
     try { $inventory = $result.StdOut | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'The read-only inventory returned invalid output; no dump was started.' }
     if (($inventory.database -ne $Database) -or ($inventory.replicaSet -ne $ReplicaSet) -or
@@ -218,12 +248,14 @@ try {
     $uri = 'mongodb://' + $encodedUser + ':' + $encodedPassword + '@' + ($Seeds -join ',') + '/hms_academic_demo?authSource=admin&replicaSet=atlas-12trs6-shard-0&retryWrites=true&tls=true&w=majority'
     Assert-ExactTargetUri $uri
 
-    if (!(Test-Path -LiteralPath $localRoot -PathType Container)) { New-Item -ItemType Directory -Path $localRoot | Out-Null }
-    $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
-    $backupDirectory = Join-Path $localRoot "hms_academic_demo-$stamp"
-    if (Test-Path -LiteralPath $backupDirectory) { throw 'Timestamped backup destination already exists; do not overwrite it.' }
-    New-Item -ItemType Directory -Path $backupDirectory | Out-Null
-    Set-RestrictedAcl -Path $backupDirectory -Directory $true
+    if (!$PreflightOnly) {
+        if (!(Test-Path -LiteralPath $localRoot -PathType Container)) { New-Item -ItemType Directory -Path $localRoot | Out-Null }
+        $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
+        $backupDirectory = Join-Path $localRoot "hms_academic_demo-$stamp"
+        if (Test-Path -LiteralPath $backupDirectory) { throw 'Timestamped backup destination already exists; do not overwrite it.' }
+        New-Item -ItemType Directory -Path $backupDirectory | Out-Null
+        Set-RestrictedAcl -Path $backupDirectory -Directory $true
+    }
 
     $tempRoot = Join-Path $env:TEMP ('hms-academic-demo-backup-' + [Guid]::NewGuid().ToString('N'))
     if ([IO.Path]::GetFullPath($tempRoot).StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -235,12 +267,24 @@ try {
     $inventoryScriptPath = Join-Path $tempRoot 'read-only-inventory.js'
     $yamlUri = ConvertTo-Json -InputObject $uri -Compress
     $utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
-    [IO.File]::WriteAllText($configPath, "uri: $yamlUri`r`n", $utf8NoBom)
-    Set-RestrictedAcl -Path $configPath -Directory $false
+    if (!$PreflightOnly) {
+        [IO.File]::WriteAllText($configPath, "uri: $yamlUri`r`n", $utf8NoBom)
+        Set-RestrictedAcl -Path $configPath -Directory $false
+    }
     [IO.File]::WriteAllText($inventoryScriptPath, (New-InventoryScript), $utf8NoBom)
     Set-RestrictedAcl -Path $inventoryScriptPath -Directory $false
 
     $before = Get-ReadOnlyInventory -Node $node -ScriptPath $inventoryScriptPath -Uri $uri -RepoRoot $repoRoot
+    if ($PreflightOnly) {
+        [pscustomobject]@{
+            Result = 'READ-ONLY PREFLIGHT PASSED; NO DUMP STARTED'
+            Database = $before.database
+            ReplicaSet = $before.replicaSet
+            Collections = @($before.collections).Count
+            Documents = $before.documentCount
+        } | Format-List
+        return
+    }
     $beforeJson = ConvertTo-Json -InputObject $before -Depth 20 -Compress
     [IO.File]::WriteAllText((Join-Path $tempRoot 'before-inventory.json'), $beforeJson, $utf8NoBom)
 
@@ -395,11 +439,24 @@ catch {
     throw
 }
 finally {
-    if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    $cleanupFailed = $false
+    if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) {
+        try {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $tempRoot) { throw 'Temporary directory remains.' }
+        } catch {
+            Write-Warning 'Temporary credential directory cleanup failed. Remove the restricted hms-academic-demo-backup-* directory created by this run before continuing.'
+            $cleanupFailed = $true
+        }
+    }
     Remove-Item Env:HMS_ACADEMIC_DEMO_BACKUP_URI -ErrorAction SilentlyContinue
     if ($secureUsername) { $secureUsername.Dispose() }
     if ($securePassword) { $securePassword.Dispose() }
     $usernamePlain = $null
     $passwordPlain = $null
     $uri = $null
+    $encodedUser = $null
+    $encodedPassword = $null
+    $yamlUri = $null
+    if ($cleanupFailed) { throw 'Temporary credential cleanup could not be verified.' }
 }

@@ -1,4 +1,14 @@
 import type { AuthUserRole, Complaint, ComplaintStatus } from './api'
+import { countdown } from './countdown.ts'
+
+export const complaintDeadline = (complaint: Pick<Complaint, 'status' | 'resolutionDueAt' | 'resolvedAt' | 'cancelledAt' | 'closedAt' | 'rejectedAt'>, now: number) => {
+  if (!complaint.resolutionDueAt) return null
+  const remaining = countdown(complaint.resolutionDueAt, now)
+  if (!remaining) return null
+  const stopped = ['Resolved', 'Closed', 'Cancelled', 'Rejected'].includes(complaint.status)
+  if (stopped) return { label: complaint.status === 'Resolved' || complaint.status === 'Closed' ? 'Resolved' : complaint.status, tone: 'green' as const, stopped: true }
+  return { label: remaining.expired ? 'Overdue' : remaining.label, tone: remaining.tone, stopped: false }
+}
 
 export const COMPLAINT_CATEGORIES = [
   'Safety and Security', 'Conduct and Interpersonal', 'Student Welfare', 'Hostel Administration', 'Other',

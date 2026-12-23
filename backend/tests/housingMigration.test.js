@@ -14,6 +14,7 @@ const {
     LEGACY_DATA_COLLECTIONS,
     ORIGINAL_INDEXES,
     COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
+    COMPLETED_INDEX_SERVICE_REQUIREMENTS,
     MigrationSafetyError,
     assertOnlyPlannedIndexesAdded,
     classifyInventory,
@@ -57,7 +58,7 @@ const compatibleIndex = (requirement) => ({
 });
 
 const makeDryRunHarness = ({ complete = false } = {}) => {
-    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'IdentifierCounter', 'AuthSession'];
+    const modelNames = ['User', 'RegistrationCode', 'Student', 'Room', 'Payment', 'MaintenanceTicket', 'CheckInRecord', 'Activity', 'Hostel', 'Bed', 'Allotment', 'RenewalRequest', 'TransferRequest', 'VisitorVisit', 'Notice', 'Complaint', 'AcademicSession', 'FeeStructure', 'FeeLiability', 'IdentifierCounter', 'AuthSession', 'HostelService', 'ServiceRequest'];
     const models = Object.fromEntries(modelNames.map((name) => [name, {
         schema: { options: { autoIndex: true, autoCreate: true } },
         collection: { collectionName: `test_${name.toLowerCase()}` }
@@ -87,6 +88,8 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
         legacyNames.add(models.FeeStructure.collection.collectionName);
         legacyNames.add(models.FeeLiability.collection.collectionName);
         legacyNames.add(models.AuthSession.collection.collectionName);
+        legacyNames.add(models.HostelService.collection.collectionName);
+        legacyNames.add(models.ServiceRequest.collection.collectionName);
         docs.set(models.Hostel.collection.collectionName, [{ _id: hostelId, code: 'H01', name: 'Harbor Hostel', status: 'Active', archivedAt: null }]);
         docs.set(models.Room.collection.collectionName, [{ _id: roomId, number: '201', hostelId, type: 'Single', floor: 1, capacity: 1, occupied: 0, unavailable: 0, status: 'Available', occupants: [], archivedAt: null }]);
         docs.set(models.Bed.collection.collectionName, [{ _id: oid(), roomId, label: 'A', operationalState: 'Available', archivedAt: null }]);
@@ -100,6 +103,8 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
         docs.set(models.FeeStructure.collection.collectionName, []);
         docs.set(models.FeeLiability.collection.collectionName, []);
         docs.set(models.AuthSession.collection.collectionName, []);
+        docs.set(models.HostelService.collection.collectionName, []);
+        docs.set(models.ServiceRequest.collection.collectionName, []);
         for (const requirement of HOUSING_INDEXES) {
             const name = models[requirement.model].collection.collectionName;
             if (!indexes.has(name)) indexes.set(name, []);
@@ -121,7 +126,7 @@ const makeDryRunHarness = ({ complete = false } = {}) => {
                 listIndexes: () => ({ toArray: async () => indexes.get(name) || [] }),
                 createIndex: async (keys, options) => {
                     writeAttempts.push({ kind: 'index', collection: name, keys, options });
-                    if (!legacyNames.has(name)) indexes.set(name, [{ key: { _id: 1 }, name: '_id_', unique: true }]);
+                    if (!legacyNames.has(name)) indexes.set(name, [{ v: 2, key: { _id: 1 }, name: '_id_' }]);
                     legacyNames.add(name);
                     if (!docs.has(name)) docs.set(name, []);
                     if (!indexes.has(name)) indexes.set(name, []);
@@ -298,9 +303,9 @@ test('33/35 completed-state dry-run accepts only pending AuthSession indexes and
             identityReadinessVerifier: async () => { throw new Error('full index readiness must be deferred until after apply'); }
         };
         const initialIndexPlan = await inspectPreflight(harness.db, { models: harness.models });
-        assert.equal(REQUIRED_INDEXES.length, 35);
+        assert.equal(REQUIRED_INDEXES.length, 39);
         assert.equal(initialIndexPlan.indexPlan.create.length, 2);
-        assert.equal(REQUIRED_INDEXES.length - initialIndexPlan.indexPlan.create.length, 33);
+        assert.equal(REQUIRED_INDEXES.length - initialIndexPlan.indexPlan.create.length, 37);
         const result = await runMigration(args);
         assert.equal(result.state, 'dry-run');
         assert.deepEqual(result.indexesToCreate, ['AuthSession.sessionIdHash', 'AuthSession.userId+revokedAt+lastActivityAt']);
@@ -381,6 +386,53 @@ test('completed-state identity preflight tolerates only the two pending AuthSess
     }), /consistency verification found 1 issue/);
 });
 
+test('completed-state preflight accepts only exact service index names and collections', async () => {
+    assert.equal(COMPLETED_INDEX_SERVICE_REQUIREMENTS.length, 4);
+    const missing = COMPLETED_INDEX_SERVICE_REQUIREMENTS.map((item) => ({
+        label: `${item.model}.${Object.keys(item.keys).join('+')}`,
+        collection: item.model === 'HostelService' ? 'hostelservices' : 'servicerequests'
+    }));
+    const deps = {
+        db: {}, indexInspector: async () => ({ missing, obsolete: [] }),
+        inventoryLoader: async () => ({ metadata: [{ _id: 'canonical-identity-v1', version: 1, state: 'complete' }] }),
+        inventoryAnalyzer: () => ({ conflicts: [] })
+    };
+    assert.equal((await verifyCompletedStateIdentityReadiness(deps)).ready, true);
+    await assert.rejects(verifyCompletedStateIdentityReadiness({
+        ...deps, indexInspector: async () => ({ missing: [{ ...missing[0], collection: 'users' }], obsolete: [] })
+    }), /unexpected missing indexes/);
+});
+
+test('completed-state service index additions require exact namespaces and preserve other indexes', async () => {
+    const authorization = makeCompletedIndexAuthorization();
+    try {
+        const harness = makeCompletedIndexHarness();
+        for (const item of COMPLETED_INDEX_SERVICE_REQUIREMENTS) {
+            const name = harness.models[item.model].collection.collectionName;
+            harness.collections.delete(name);
+            harness.docs.delete(name);
+            harness.indexes.delete(name);
+        }
+        const args = {
+            connection: harness.connection, models: harness.models, targetName: 'demo_v2',
+            uri: 'mongodb://127.0.0.1:27018/hms_demo_v2?replicaSet=hmsTestRs',
+            env: authorization.env, confirmations: authorization.confirmations,
+            completedIdentityReadinessVerifier: async () => true, identityReadinessVerifier: async () => true
+        };
+        const dry = await runMigration({ ...args, mode: 'completed-index-dry-run' });
+        assert.equal(dry.indexesToCreate.length, 6);
+        assert.deepEqual(harness.writeAttempts, []);
+        const result = await runMigration({ ...args, mode: 'completed-index-apply' });
+        assert.equal(result.indexesCreated.length, 6);
+        assert.equal(result.documentFingerprintBefore, result.documentFingerprintAfter);
+        const names = Object.fromEntries(Object.entries(harness.models).map(([key, model]) => [key, model.collection.collectionName]));
+        assert.throws(() => assertOnlyPlannedIndexesAdded({
+            before: new Map(), after: new Map([['wrong', [compatibleIndex(COMPLETED_INDEX_SERVICE_REQUIREMENTS[0])]]]),
+            planned: COMPLETED_INDEX_SERVICE_REQUIREMENTS, names
+        }), /outside the authorized collections/);
+    } finally { authorization.cleanup(); }
+});
+
 test('completed-state postflight permits only MongoDB automatic _id_ plus the planned AuthSession indexes', () => {
     const automaticId = { name: '_id_', key: { _id: 1 }, unique: true };
     const plannedIndexes = COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS.map(compatibleIndex);
@@ -398,6 +450,33 @@ test('completed-state postflight permits only MongoDB automatic _id_ plus the pl
         }]]]),
         planned: COMPLETED_INDEX_AUTH_SESSION_REQUIREMENTS,
         authSessionCollectionName: 'test_authsession'
+    }), /unplanned or incompatible index/);
+});
+
+test('completed-state postflight accepts implicit _id uniqueness only on newly created approved service collections', () => {
+    const planned = COMPLETED_INDEX_SERVICE_REQUIREMENTS;
+    const names = { HostelService: 'hostelservices', ServiceRequest: 'servicerequests' };
+    const automaticId = { v: 2, name: '_id_', key: { _id: 1 } };
+    const after = new Map(Object.entries(names).map(([model, name]) => [
+        name, [automaticId, ...planned.filter((item) => item.model === model).map(compatibleIndex)]
+    ]));
+    assert.doesNotThrow(() => assertOnlyPlannedIndexesAdded({ before: new Map(), after, planned, names }));
+    for (const invalid of [
+        { ...automaticId, unique: false },
+        { ...automaticId, sparse: true },
+        { ...automaticId, hidden: true },
+        { ...automaticId, expireAfterSeconds: 10 },
+        { ...automaticId, partialFilterExpression: { active: true } },
+        { ...automaticId, key: { _id: -1 } },
+        { ...automaticId, name: 'unexpected' }
+    ]) {
+        const changed = new Map(after);
+        changed.set('hostelservices', [invalid, ...after.get('hostelservices').slice(1)]);
+        assert.throws(() => assertOnlyPlannedIndexesAdded({ before: new Map(), after: changed, planned, names }),
+            /unplanned or incompatible index/);
+    }
+    assert.throws(() => assertOnlyPlannedIndexesAdded({
+        before: new Map([['hostelservices', []]]), after, planned, names
     }), /unplanned or incompatible index/);
 });
 
@@ -435,9 +514,9 @@ test('completed-state apply creates only the two compatible AuthSession indexes 
 });
 
 test('migration requires original indexes and plans additive housing, renewal, transfer, and complaint indexes', () => {
-    assert.equal(REQUIRED_INDEXES.length, 35);
+    assert.equal(REQUIRED_INDEXES.length, 39);
     assert.equal(ORIGINAL_INDEXES.length, 8);
-    assert.equal(HOUSING_INDEXES.length, 27);
+    assert.equal(HOUSING_INDEXES.length, 31);
     assert.equal(LEGACY_DATA_COLLECTIONS.includes('AuthSession'), false);
     const all = Object.fromEntries([...new Set(REQUIRED_INDEXES.map((item) => item.model))].map((model) => [model, []]));
     for (const requirement of ORIGINAL_INDEXES) all[requirement.model].push(compatibleIndex(requirement));
@@ -470,7 +549,11 @@ test('migration requires original indexes and plans additive housing, renewal, t
         ['FeeLiability', { studentId: 1, dueDate: 1, _id: -1 }, {}],
         ['FeeLiability', { academicSessionId: 1, dueDate: 1, _id: -1 }, {}],
         ['AuthSession', { sessionIdHash: 1 }, { unique: true }],
-        ['AuthSession', { userId: 1, revokedAt: 1, lastActivityAt: -1 }, {}]
+        ['AuthSession', { userId: 1, revokedAt: 1, lastActivityAt: -1 }, {}],
+        ['HostelService', { hostelId: 1, availability: 1, category: 1, _id: 1 }, {}],
+        ['ServiceRequest', { studentId: 1, createdAt: -1, _id: -1 }, {}],
+        ['ServiceRequest', { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, {}],
+        ['ServiceRequest', { studentId: 1, serviceId: 1 }, { unique: true, partialFilterExpression: { status: { $in: ['Pending', 'Approved', 'In Progress'] } } }]
     ];
     assert.deepEqual(HOUSING_INDEXES.map((item) => [item.model, item.keys, indexOptions(item)]), expectedHousingIndexes);
     assert.deepEqual(indexOptions(HOUSING_INDEXES.find((item) => item.model === 'Allotment' && item.keys.studentId)), {
@@ -494,7 +577,7 @@ test('dry-run performs only reads and reports planned migration work', async () 
     });
     assert.equal(result.writesPerformed, false);
     assert.equal(result.preflight.state, 'legacy');
-    assert.equal(result.preflight.housingIndexesToCreate.length, 27);
+    assert.equal(result.preflight.housingIndexesToCreate.length, 31);
     assert.deepEqual(writeAttempts, []);
 });
 
@@ -502,10 +585,10 @@ test('housing migration index preparation additively creates missing housing, re
     const { models, db, writeAttempts } = makeDryRunHarness();
     const preflight = await inspectPreflight(db, { models });
     const added = await prepareHousingIndexes(db, preflight);
-    assert.equal(added.length, 27);
-    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 27);
+    assert.equal(added.length, 31);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'index').length, 31);
     assert.deepEqual(writeAttempts.filter((item) => item.kind === 'index').map((item) => item.keys), HOUSING_INDEXES.map((item) => item.keys));
-    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 11);
+    assert.equal(writeAttempts.filter((item) => item.kind === 'collection').length, 13);
     const after = await inspectPreflight(db, { models });
     assert.equal(after.indexPlan.create.length, 0);
     assert.equal(after.classification.state, 'legacy');
@@ -553,6 +636,16 @@ test('complete canonical state allows no active allotments and preserves unresol
         allotments: [], students: [], counters: [], payments: [], maintenance: []
     };
     assert.equal(classifyInventory(emptyRoomState).state, 'complete');
+    const renamed = { ...emptyRoomState, hostels: [{ ...emptyRoomState.hostels[0], name: 'Renamed Hostel' }] };
+    assert.throws(() => classifyInventory(renamed), /exactly one active H01/);
+    assert.equal(classifyInventory(renamed, { requireInitialHostelName: false }).state, 'complete');
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [] }, { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [...renamed.hostels, ...renamed.hostels] },
+        { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, hostels: [{ ...renamed.hostels[0], archivedAt: new Date() }] },
+        { requireInitialHostelName: false }), /exactly one active H01/);
+    assert.throws(() => classifyInventory({ ...renamed, rooms: [{ ...renamed.rooms[0], hostelId: oid() }] },
+        { requireInitialHostelName: false }), /valid Hostel relationship/);
     assert.throws(() => classifyInventory({ ...emptyRoomState, hostels: [{ ...emptyRoomState.hostels[0], status: 'Inactive' }] }), /exactly one active H01/);
     const unresolved = {
         ...emptyRoomState,

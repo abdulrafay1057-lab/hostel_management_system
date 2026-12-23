@@ -43,7 +43,7 @@ const inspectAcademicDemoInitializationState = async (db) => {
         'users', 'registrationcodes', 'students', 'rooms', 'payments', 'maintenancetickets', 'checkinrecords',
         'activities', 'hostels', 'beds', 'allotments', 'renewalrequests', 'transferrequests', 'visitorvisits',
         'notices', 'complaints', 'academicsessions', 'feestructures', 'feeliabilities', 'authsessions',
-        'hostelapplications', 'identityclaims', 'identitymigrationmetadata', 'identifiercounters'
+        'hostelapplications', 'identityclaims', 'identitymigrationmetadata', 'identifiercounters', 'hostelservices', 'servicerequests'
     ]);
     if (inventory.some(({ name }) => !allowed.has(name))) throw Object.assign(
         new Error('Unexpected collection exists in the academic demo database; initialization stopped without changes.'),

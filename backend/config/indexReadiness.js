@@ -16,6 +16,8 @@ const AcademicSession = require('../models/AcademicSession');
 const FeeStructure = require('../models/FeeStructure');
 const FeeLiability = require('../models/FeeLiability');
 const AuthSession = require('../models/AuthSession');
+const HostelService = require('../models/HostelService');
+const ServiceRequest = require('../models/ServiceRequest');
 
 const REQUIRED_INDEXES = Object.freeze([
     { model: 'User', keys: { email: 1 }, unique: true, sparse: false },
@@ -52,7 +54,12 @@ const REQUIRED_INDEXES = Object.freeze([
     { model: 'FeeLiability', keys: { studentId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'FeeLiability', keys: { academicSessionId: 1, dueDate: 1, _id: -1 }, unique: false, sparse: false },
     { model: 'AuthSession', keys: { sessionIdHash: 1 }, unique: true, sparse: false },
-    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false }
+    { model: 'AuthSession', keys: { userId: 1, revokedAt: 1, lastActivityAt: -1 }, unique: false, sparse: false },
+    { model: 'HostelService', keys: { hostelId: 1, availability: 1, category: 1, _id: 1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { studentId: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { serviceId: 1, status: 1, createdAt: -1, _id: -1 }, unique: false, sparse: false },
+    { model: 'ServiceRequest', keys: { studentId: 1, serviceId: 1 }, unique: true, sparse: false,
+        partialFilterExpression: { status: { $in: ['Pending', 'Approved', 'In Progress'] } } }
 ]);
 
 const DEFAULT_COLLECTIONS = Object.freeze({
@@ -73,7 +80,9 @@ const DEFAULT_COLLECTIONS = Object.freeze({
     AcademicSession: AcademicSession.collection,
     FeeStructure: FeeStructure.collection,
     FeeLiability: FeeLiability.collection,
-    AuthSession: AuthSession.collection
+    AuthSession: AuthSession.collection,
+    HostelService: HostelService.collection,
+    ServiceRequest: ServiceRequest.collection
 });
 
 const sameOrderedObject = (left, right) => {

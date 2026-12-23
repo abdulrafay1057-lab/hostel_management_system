@@ -1,5 +1,8 @@
 # QAU HMS deployment guide
 
+For the supervisor enhancements on the populated hosted demo, follow
+[the guarded service-index preparation and deployment procedure](docs/SUPERVISOR_DEPLOYMENT.md).
+
 This guide describes required configuration. It does not verify or claim that
 any production host, TLS certificate, proxy, CSP, or HSTS configuration has
 been deployed.

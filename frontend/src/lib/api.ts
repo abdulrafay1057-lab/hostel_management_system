@@ -66,6 +66,7 @@ export type AuthUser = {
   email: string
   role: AuthUserRole
   studentId?: string
+  institutionalPosition?: InstitutionalPosition | null
 }
 
 export type AcademicSessionStatus = 'Draft' | 'Active' | 'Closed'
@@ -89,13 +90,18 @@ export type AcademicSession = {
 export type AcademicSessionInput = { name: string; startDate: string; endDate: string }
 
 export type InstitutionalRole = Extract<AuthUserRole, 'warden' | 'office_staff' | 'security_staff' | 'university_management'>
-export type ManagedAccountRole = InstitutionalRole | 'staff'
+export const INSTITUTIONAL_POSITIONS = ['Provost', 'Deputy Provost', 'Senior Warden', 'Warden', 'Assistant Warden', 'Resident Warden'] as const
+export type InstitutionalPosition = (typeof INSTITUTIONAL_POSITIONS)[number]
+export const isInstitutionalPosition = (value: unknown): value is InstitutionalPosition =>
+  typeof value === 'string' && INSTITUTIONAL_POSITIONS.some((position) => position === value)
+export type ManagedAccountRole = InstitutionalRole | 'staff' | 'admin'
 
 export type InstitutionalAccount = {
   _id: string
   name: string
   email: string
   role: ManagedAccountRole
+  institutionalPosition?: InstitutionalPosition | null
   isActive: boolean
   createdAt?: string
 }
@@ -263,7 +269,7 @@ const nullableString = (value: unknown): value is string | null => value === nul
 const validDateString = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
 
 const MANAGED_ACCOUNT_ROLES: ReadonlySet<string> = new Set([
-  'warden', 'office_staff', 'security_staff', 'university_management', 'staff',
+  'warden', 'office_staff', 'security_staff', 'university_management', 'staff', 'admin',
 ])
 
 function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
@@ -273,6 +279,7 @@ function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
     || typeof value.email !== 'string' || !value.email.trim()
     || typeof value.role !== 'string' || !MANAGED_ACCOUNT_ROLES.has(value.role)
     || typeof value.isActive !== 'boolean'
+    || (value.institutionalPosition != null && !isInstitutionalPosition(value.institutionalPosition))
     || (value.createdAt !== undefined && !validDateString(value.createdAt))) {
     throw new ApiError('The institutional account service returned an invalid account record.', { status: 502 })
   }
@@ -282,6 +289,7 @@ function parseInstitutionalAccount(value: unknown): InstitutionalAccount {
     name: value.name,
     email: value.email,
     role: value.role as ManagedAccountRole,
+    ...(value.institutionalPosition !== undefined ? { institutionalPosition: isInstitutionalPosition(value.institutionalPosition) ? value.institutionalPosition : null } : {}),
     isActive: value.isActive,
     ...(typeof value.createdAt === 'string' ? { createdAt: value.createdAt } : {}),
   }
@@ -397,6 +405,7 @@ function parseAuthUser(value: unknown): AuthUser {
   }
   const user = value as Record<string, unknown>
   if (typeof user._id !== 'string' || typeof user.name !== 'string' || typeof user.email !== 'string' || !isAuthUserRole(user.role)
+    || (user.institutionalPosition != null && !isInstitutionalPosition(user.institutionalPosition))
     || (user.studentId !== undefined && typeof user.studentId !== 'string')) {
     throw new ApiError('The authenticated account has an unsupported role or invalid account data.', { status: 502 })
   }
@@ -405,6 +414,7 @@ function parseAuthUser(value: unknown): AuthUser {
     name: user.name,
     email: user.email,
     role: user.role,
+    ...(user.institutionalPosition !== undefined ? { institutionalPosition: isInstitutionalPosition(user.institutionalPosition) ? user.institutionalPosition : null } : {}),
     ...(typeof user.studentId === 'string' ? { studentId: user.studentId } : {}),
   }
 }
@@ -581,6 +591,8 @@ export type Complaint = {
   category: ComplaintCategory
   location?: string
   status: ComplaintStatus
+  resolutionDueAt?: string | null
+  deadlineHistory?: { previousDueAt: string; dueAt: string; reason: string; changedBy: string; changedAt: string }[]
   createdAt: string
   updatedAt: string
   createdBy?: string
@@ -1041,7 +1053,7 @@ async function requestResponse(path: string, init?: RequestInit, base = API_URL,
   return res
 }
 
-async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
+export async function request(path: string, init?: RequestInit, base = API_URL, authenticated = true, tokenOverride?: string) {
   const res = await requestResponse(path, init, base, authenticated, tokenOverride)
   const text = await res.text()
   let body: any = null
@@ -1716,18 +1728,31 @@ export const applicationsApi = {
 }
 
 export const accountsApi = {
-  async listStaff(): Promise<InstitutionalAccount[]> {
-    return parseInstitutionalAccountList(await request('/accounts/staff', undefined, API_BASE))
+  async listStaff(filter?: { role?: ManagedAccountRole; institutionalPosition?: InstitutionalPosition }): Promise<InstitutionalAccount[]> {
+    const query = new URLSearchParams()
+    if (filter?.role) query.set('role', filter.role)
+    if (filter?.institutionalPosition) query.set('institutionalPosition', filter.institutionalPosition)
+    const suffix = query.size ? `?${query.toString()}` : ''
+    return parseInstitutionalAccountList(await request(`/accounts/staff${suffix}`, undefined, API_BASE))
   },
-  async createStaff(input: { name: string; email: string; password: string; role: InstitutionalRole }): Promise<InstitutionalAccount> {
-    return parseInstitutionalAccountResponse(await request('/accounts/staff', {
+  async createStaff(input: { name: string; email: string; password: string; role: InstitutionalRole; institutionalPosition?: InstitutionalPosition }): Promise<InstitutionalAccount> {
+    const account = parseInstitutionalAccountResponse(await request('/accounts/staff', {
       method: 'POST',
-      body: JSON.stringify({ name: input.name, email: input.email, password: input.password, role: input.role }),
+      body: JSON.stringify({ name: input.name, email: input.email, password: input.password, role: input.role, ...(input.institutionalPosition ? { institutionalPosition: input.institutionalPosition } : {}) }),
     }, API_BASE))
+    if (account.role !== input.role) throw new ApiError('The created account has an unexpected role.', { status: 502 })
+    return account
   },
   async disableStaff(id: string): Promise<InstitutionalAccount> {
     assertInstitutionalAccountId(id)
     return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/disable`, { method: 'PATCH' }, API_BASE))
+  },
+  async updatePosition(id: string, institutionalPosition: InstitutionalPosition | null): Promise<InstitutionalAccount> {
+    assertInstitutionalAccountId(id)
+    if (institutionalPosition !== null && !isInstitutionalPosition(institutionalPosition)) throw new ApiError('Select a valid institutional position.', { status: 400 })
+    return parseInstitutionalAccountResponse(await request(`/accounts/staff/${encodeURIComponent(id)}/position`, {
+      method: 'PATCH', body: JSON.stringify({ institutionalPosition }),
+    }, API_BASE))
   },
 }
 
@@ -1860,7 +1885,7 @@ function parseComplaintRecord(value: unknown): Complaint {
   }
   const optionalIds = ['studentId', 'createdBy', 'updatedBy', 'assignedTo', 'assignedBy', 'informationRequestedBy', 'resolvedBy', 'rejectedBy', 'cancelledBy', 'closedBy'] as const
   if (optionalIds.some((key) => value[key] !== undefined && !nullableString(value[key]))) throw new ApiError('The complaint service returned invalid complaint metadata.', { status: 502 })
-  const optionalDates = ['assignedAt', 'informationRequestedAt', 'resolvedAt', 'rejectedAt', 'cancelledAt', 'closedAt'] as const
+  const optionalDates = ['assignedAt', 'informationRequestedAt', 'resolvedAt', 'rejectedAt', 'cancelledAt', 'closedAt', 'resolutionDueAt'] as const
   if (optionalDates.some((key) => !validOptionalDate(value[key]))) throw new ApiError('The complaint service returned invalid complaint dates.', { status: 502 })
   const nullableTextFields = ['informationRequest', 'resolutionNotes', 'rejectionReason', 'reopeningReason'] as const
   if (nullableTextFields.some((key) => !validOptionalText(value[key]))) throw new ApiError('The complaint service returned invalid complaint communication.', { status: 502 })
@@ -1892,6 +1917,11 @@ function parseComplaintRecord(value: unknown): Complaint {
   if (value.assignmentHistory !== undefined && (!Array.isArray(value.assignmentHistory) || value.assignmentHistory.some((item) => !isRecord(item)
     || typeof item.assigneeId !== 'string' || typeof item.assignedBy !== 'string' || !validDateString(item.assignedAt)))) {
     throw new ApiError('The complaint assignment history is invalid.', { status: 502 })
+  }
+  if (value.deadlineHistory !== undefined && (!Array.isArray(value.deadlineHistory) || value.deadlineHistory.some((item) => !isRecord(item)
+    || !validDateString(item.previousDueAt) || !validDateString(item.dueAt) || !validDateString(item.changedAt)
+    || typeof item.reason !== 'string' || typeof item.changedBy !== 'string'))) {
+    throw new ApiError('The complaint deadline history is invalid.', { status: 502 })
   }
   return {
     ...value as unknown as Complaint,
@@ -1947,6 +1977,7 @@ export const complaintsApi = {
   async acceptResolution(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/accept-resolution`, { method: 'POST' }, API_BASE)) },
   async reopen(id: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim()) throw new ApiError('A reopening reason is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/${encodeURIComponent(id)}/reopen`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }, API_BASE)) },
   async assign(id: string, assigneeId: string): Promise<Complaint> { assertComplaintId(id); if (!OBJECT_ID_PATTERN.test(assigneeId)) throw new ApiError('Choose an eligible Admin or Warden assignee.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/assign`, { method: 'POST', body: JSON.stringify({ assigneeId }) }, API_BASE)) },
+  async extendDeadline(id: string, dueAt: string, reason: string): Promise<Complaint> { assertComplaintId(id); if (!reason.trim() || !validDateString(dueAt)) throw new ApiError('A valid deadline and reason are required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/extend-deadline`, { method: 'POST', body: JSON.stringify({ dueAt, reason: reason.trim() }) }, API_BASE)) },
   async start(id: string): Promise<Complaint> { assertComplaintId(id); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/start`, { method: 'POST' }, API_BASE)) },
   async requestInformation(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Information request content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/request-information`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },
   async addInternalNote(id: string, content: string): Promise<Complaint> { assertComplaintId(id); if (!content.trim()) throw new ApiError('Internal note content is required.', { status: 400 }); return parseComplaintMutation(await request(`/complaints/manage/${encodeURIComponent(id)}/internal-notes`, { method: 'POST', body: JSON.stringify({ content: content.trim() }) }, API_BASE)) },

@@ -110,7 +110,7 @@ const seedComplaint = ({ studentId, status = 'Submitted', overrides = {} } = {})
 });
 
 test('complaint routes authenticate first, place static paths before IDs, and deny all non-approved roles', () => {
-    const names = ['submit', 'listOwn', 'listManaged', 'eligibleAssignees', 'assign', 'start', 'requestInformation', 'addInternalNote', 'resolve', 'reject', 'detail', 'respond', 'cancel', 'acceptResolution', 'reopen'];
+    const names = ['submit', 'listOwn', 'listManaged', 'eligibleAssignees', 'assign', 'start', 'requestInformation', 'addInternalNote', 'extendDeadline', 'resolve', 'reject', 'detail', 'respond', 'cancel', 'acceptResolution', 'reopen'];
     const handlers = Object.fromEntries(names.map((name) => [name, () => {}]));
     const router = createComplaintRouter({ controller: handlers, authenticate: Object.assign((req, res, next) => next(), { marker: 'auth' }), roleGuard: (...roles) => Object.assign((req, res, next) => next(), { roles }) });
     const routes = router.stack.filter((layer) => layer.route);
@@ -121,6 +121,27 @@ test('complaint routes authenticate first, place static paths before IDs, and de
     assert.deepEqual(routes[3].route.stack[0].handle.roles, ['admin', 'warden']);
     assert.deepEqual(routes.find((layer) => layer.route.path === '/:complaintId').route.stack[0].handle.roles, ['student', 'admin', 'warden']);
     assert.ok(routes.every((layer) => layer.route.stack.length >= 2));
+});
+
+test('deadline extension is manager-only, audited and rolls back if Activity fails', async () => {
+    const student = { _id: oid(), isArchived: false, archivedAt: null };
+    const complaint = seedComplaint({ studentId: student._id, overrides: { resolutionDueAt: new Date('2026-12-10T00:00:00Z'), deadlineHistory: [] } });
+    const body = { dueAt: '2026-12-11T00:00:00.000Z', reason: 'Further investigation needed.' };
+    const { controller, state } = makeHarness({ seed: [complaint] });
+    const params = { complaintId: String(complaint._id) };
+    const denied = response();
+    await controller.extendDeadline(req(actor('student', { studentId: student._id }), { params, body }), denied);
+    assert.equal(denied.statusCode, 403);
+    const success = response();
+    await controller.extendDeadline(req(actor('warden'), { params, body }), success);
+    assert.equal(success.statusCode, 200);
+    assert.equal(state.records[0].deadlineHistory.length, 1);
+    assert.equal(state.activities[0].action, 'complaint.deadline_extend');
+    assert.equal(JSON.stringify(state.activities).includes(body.reason), false);
+    const failed = makeHarness({ seed: [complaint], failActivity: true });
+    await failed.controller.extendDeadline(req(actor('admin'), { params, body }), response());
+    assert.equal(failed.state.records[0].deadlineHistory.length, 0);
+    assert.equal(failed.state.records[0].resolutionDueAt.toISOString(), complaint.resolutionDueAt.toISOString());
 });
 
 test('Student submission derives ownership from the authenticated link, permits unassigned Students and logs no complaint content', async () => {

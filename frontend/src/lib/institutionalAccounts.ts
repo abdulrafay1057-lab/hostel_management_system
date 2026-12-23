@@ -1,4 +1,4 @@
-import type { InstitutionalRole } from './api'
+import { isInstitutionalPosition, type InstitutionalAccount, type InstitutionalPosition, type InstitutionalRole } from './api.ts'
 import { isNewPasswordValid } from './password.ts'
 
 export const PROVISIONABLE_INSTITUTIONAL_ROLES: InstitutionalRole[] = [
@@ -24,7 +24,14 @@ export type InstitutionalAccountDraft = {
   email: string
   password: string
   role: string
+  institutionalPosition?: InstitutionalPosition | ''
 }
+
+export const canHaveInstitutionalPosition = (role: string) => role === 'admin' || role === 'warden'
+export const canManageInstitutionalPositions = (role: string | undefined) => role === 'admin'
+export const institutionalPositionLabel = (position: unknown) => isInstitutionalPosition(position) ? position : 'Unassigned'
+export const filterAccountsByPosition = (accounts: InstitutionalAccount[], position: string) =>
+  position === 'all' ? accounts : accounts.filter((account) => institutionalPositionLabel(account.institutionalPosition) === position)
 
 export type PendingActionLock = { current: boolean }
 export const acquirePendingAction = (lock: PendingActionLock) => {
@@ -41,6 +48,7 @@ export const validateInstitutionalAccountDraft = (draft: InstitutionalAccountDra
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return 'Enter a valid email address.'
   if (!isNewPasswordValid(draft.password)) return 'Password must contain 15 to 128 characters.'
   if (!isInstitutionalRole(draft.role)) return 'Select an institutional role.'
+  if (draft.institutionalPosition && (!isInstitutionalPosition(draft.institutionalPosition) || !canHaveInstitutionalPosition(draft.role))) return 'This position is not available for the selected role.'
   return null
 }
 
@@ -48,5 +56,6 @@ export const institutionalAccountPayload = (draft: InstitutionalAccountDraft) =>
   if (validateInstitutionalAccountDraft(draft)) return null
   if (!isInstitutionalRole(draft.role)) return null
   const role = draft.role
-  return { name: draft.name.trim(), email: draft.email.trim(), password: draft.password, role }
+  return { name: draft.name.trim(), email: draft.email.trim(), password: draft.password, role,
+    ...(draft.institutionalPosition ? { institutionalPosition: draft.institutionalPosition } : {}) }
 }
