@@ -116,6 +116,21 @@ to the original SRS:
   expiry is evaluated at read time, without a scheduler.
 - Complaints are Student-owned; confidential internal notes are management-only
   and separate from Student-visible communication.
+- New complaints receive a configurable 48-hour resolution deadline. Admin
+  and Warden may extend unresolved deadlines with a reason and audit history.
+  Awaiting Student does not pause the deadline; historical complaints without
+  deadlines remain unchanged.
+- Notice expiry may specify a precise Pakistan-local date and time stored as a
+  UTC instant. Readers see active notices only; management retains history.
+  Countdowns update locally without polling.
+- Hostel Services provides a hostel catalogue and Student service requests.
+  Admin/Warden manage the catalogue and decisions; students use services in
+  their verified assigned Hostel. Prices are informational PKR amounts and do
+  not create financial liabilities. Requests retain lifecycle history and
+  transactional Activity records.
+- Admins may assign descriptive Provost, Deputy Provost, Senior Warden, Warden,
+  Assistant Warden and Resident Warden positions to eligible Admin/Warden
+  accounts. Positions confer no additional authorization or scope.
 - Authentication retains Bearer JWTs and seven-day absolute expiry, adds
   server-side session revocation and 30-minute inactivity expiry, and allows
   independent concurrent sessions. Legacy tokens without a session claim are
@@ -129,12 +144,12 @@ Exact role matrix and session details: [Security and roles](SECURITY_AND_ROLES.m
 ## 5. Deferred and unverified requirements
 
 The project has no approved numeric performance, availability, or recovery-time
-targets. No measured load/availability acceptance is claimed. Tablet/mobile
-acceptance, encrypted logical-backup restoration, and production deployment
-controls remain unverified. The global unique Room number index is retained;
-whether numbers may repeat across Hostels is unresolved. The separate demo
-database needs guarded preparation of the two AuthSession indexes before it
-can meet current startup readiness. See [UAT and evidence](UAT_AND_EVIDENCE.md).
+targets. No measured load/availability acceptance is claimed. Online mobile
+acceptance is owner-reported; detailed device coverage, encrypted backup
+restoration and production deployment controls remain unverified. The global
+unique Room number index is retained; whether numbers may repeat across
+Hostels is unresolved. The owner reports 39/39 hosted demo indexes ready.
+See [UAT and evidence](UAT_AND_EVIDENCE.md).
 
 Formal clause-level traceability is limited by incomplete source SRS text and
 proposed/outdated diagrams. No requirement has been invented to fill that gap.

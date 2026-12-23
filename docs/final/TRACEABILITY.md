@@ -43,6 +43,10 @@ separate decision.
 | AP-VISITOR-01 | Host-eligible visit lifecycle and privacy | `VisitorVisit.js`, visitor controller | `/api/visitors` | Visitor integration reported; owner-reported browser acceptance | Complete |
 | AP-NOTICE-01 | Audience-filtered plain-text notice lifecycle | `Notice.js`, notice controller | `/api/notices` | Notice integration reported; owner-reported browser acceptance | Complete |
 | AP-COMPLAINT-01 | Private management notes, Student-visible history | `Complaint.js`, complaint controller | `/api/complaints` | Complaint integration reported; owner-reported browser acceptance | Complete |
+| AP-COMPLAINT-02 | Configurable deadlines and reasoned extensions | complaint lifecycle/controller, countdown utility | `/api/complaints`; Complaints | J.4 focused integration; J.6 owner-reported online acceptance | Complete |
+| AP-NOTICE-02 | Precise expiry and local countdown | notice lifecycle/controller, countdown utility | `/api/notices`; Notices | J.4 focused integration; J.6 owner-reported online acceptance | Complete |
+| AP-SERVICE-01 | Hostel catalogue and transactional service requests | `HostelService.js`, `ServiceRequest.js`, service controllers | `/api/hostel-services`, `/api/service-requests`; Hostel Services | J.4 focused integration; J.5 owner-reported 39/39 indexes; J.6 online acceptance reported | Complete |
+| AP-POSITION-01 | Descriptive institutional positions without permission escalation | `User.js`, account controller, institutional positions utility | `/api/accounts`, `/api/auth`; Provost and profile | J.4 focused integration; J.6 owner-reported online acceptance | Complete |
 | AP-REPORT-01 | Role-scoped reports and safe exports | reporting controller/utilities | `/api/reports` | Reporting integration reported; performance limits remain unmeasured | Partial |
 | OUT-01 | Online payment gateway | None (explicit original exclusion) | None | Scope source explicitly excludes gateway; no gateway tests | Not Applicable |
 | OUT-02 | Native mobile application, biometric, smart card, QR pass, mess billing, inventory management | None (explicit initial-scope exclusions) | None | Original scope exclusions | Not Applicable |
@@ -67,4 +71,6 @@ checks. This is owner-reported deployment/acceptance evidence, not independent
 verification. Temporary unrestricted Atlas IP access, unverified populated
 cloud backup/restoration, and unprovided acceptance edge-case details remain
 limitations; the live deployment does not change the requirements compliance
-statuses above or establish production readiness.
+statuses above or establish production readiness. J.5.3 subsequently reported
+39/39 required indexes and preserved document fingerprints; J.6 reports
+successful online supervisor acceptance. See the evidence record.

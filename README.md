@@ -355,7 +355,7 @@ Before the backend listens, startup verifies a writable transaction-capable repl
 The owner reports the academic demo is live on Vercel Hobby:
 [QAU HMS frontend](https://hostel-management-system-ahst.vercel.app) and
 [backend API](https://qau-hms-backend-ahst.vercel.app). The owner reports
-`hms_academic_demo` is initialized with 35 required indexes, Upstash shared
+`hms_academic_demo` is initialized with 39 required indexes, Upstash shared
 rate limiting is configured for authentication and public applications, and
 functional, role-based, mobile, and public-access checks succeeded. These
 deployment and acceptance results were not independently verified for this
@@ -364,11 +364,17 @@ documentation update.
 The owner reports temporary unrestricted Atlas IP access is in use because
 Vercel Hobby functions have dynamic egress. This broad network exposure is a
 security limitation, not a production-ready network control; replace it with
-an approved restricted-egress path. A populated-cloud backup and restoration
-have not been verified. Individual acceptance edge cases and quantified
+an approved restricted-egress path. The owner reported a verified encrypted
+hosted backup; restoration remains untested. Individual acceptance edge cases and quantified
 reporting performance remain unverified. The current Vite build also emits
 native config-loader and large-chunk warnings. See [deployment guidance](DEPLOYMENT.md)
 and the [acceptance evidence](docs/final/UAT_AND_EVIDENCE.md).
+
+J.6 records owner-confirmed online acceptance of complaint deadlines and
+extensions, notice expiration countdowns, Hostel Services catalogue and request
+workflows, and Provost positions with unchanged role permissions. The owner
+reports successful frontend and backend Vercel deployments. See the
+[supervisor deployment record](docs/SUPERVISOR_DEPLOYMENT.md).
 
 ## H.8 final verification status
 
